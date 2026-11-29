@@ -1,27 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <linearGradient id="bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#226e69" />
-      <stop offset="100%" stop-color="#133f3c" />
+    <filter id="cardShadow_informal" x="56" y="64" width="912" height="920" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000000" flood-opacity="0.16"/>
+    </filter>
+    <linearGradient id="bodyWhite_informal" x1="512" y1="96" x2="512" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F5F5F7"/>
     </linearGradient>
+    <clipPath id="squircleClip_informal">
+      <rect x="96" y="96" width="832" height="832" rx="188" ry="188"/>
+    </clipPath>
   </defs>
-  <!-- Rounded geometric squircle -->
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)" />
-  <rect x="30" y="30" width="452" height="452" rx="102" stroke="#ffffff" stroke-opacity="0.14" stroke-width="12" />
-  <!-- Formal entailment turnstile (|- ) morphing into a clean 2-step digital waveform -->
-  <path
-    d="M138 144V368"
-    stroke="#fdfcfa"
-    stroke-width="38"
-    stroke-linecap="round"
-  />
-  <path
-    d="M138 256H222V180H308V332H374"
-    stroke="#fdfcfa"
-    stroke-width="36"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-  <!-- Verified terminal proof node -->
-  <circle cx="386" cy="332" r="26" fill="#6ee7b7" />
+
+  <!-- Clean white macOS squircle body with subtle depth shadow (D3 Die Keyline + Silicon Emerald) -->
+  <g filter="url(#cardShadow_informal)">
+    <g clip-path="url(#squircleClip_informal)">
+      <rect x="96" y="96" width="832" height="832" fill="url(#bodyWhite_informal)"/>
+      <!-- Subtle graphite inner die keyline -->
+      <rect x="148" y="148" width="728" height="728" rx="142" ry="142" fill="none" stroke="#1D1D1F" stroke-opacity="0.11" stroke-width="7"/>
+      <!-- Centered bold centerpiece: in⊢ -->
+      <text
+        x="512"
+        y="518"
+        text-anchor="middle"
+        dominant-baseline="central"
+        font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif"
+        font-size="240"
+        font-weight="800"
+        letter-spacing="-6.0"
+      ><tspan fill="#1D1D1F">in</tspan><tspan fill="#248A3D">⊢</tspan></text>
+    </g>
+    <!-- Crisp macOS hairline border -->
+    <rect
+      x="98"
+      y="98"
+      width="828"
+      height="828"
+      rx="186"
+      ry="186"
+      stroke="#000000"
+      stroke-opacity="0.09"
+      stroke-width="4"
+    />
+  </g>
 </svg>

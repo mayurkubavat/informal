@@ -1,27 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#226e69" />
-      <stop offset="100%" stop-color="#133f3c" />
-    </linearGradient>
+    <clipPath id="favClip_informal">
+      <rect x="3" y="3" width="58" height="58" rx="14" ry="14"/>
+    </clipPath>
   </defs>
-  <!-- Rounded geometric squircle -->
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)" />
-  <rect x="30" y="30" width="452" height="452" rx="102" stroke="#ffffff" stroke-opacity="0.14" stroke-width="12" />
-  <!-- Formal entailment turnstile (|- ) morphing into a clean 2-step digital waveform -->
-  <path
-    d="M138 144V368"
-    stroke="#fdfcfa"
-    stroke-width="38"
-    stroke-linecap="round"
-  />
-  <path
-    d="M138 256H222V180H308V332H374"
-    stroke="#fdfcfa"
-    stroke-width="36"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-  <!-- Verified terminal proof node -->
-  <circle cx="386" cy="332" r="26" fill="#6ee7b7" />
+  <g clip-path="url(#favClip_informal)">
+    <rect x="3" y="3" width="58" height="58" fill="#FFFFFF"/>
+    <rect x="7" y="7" width="50" height="50" rx="10.5" ry="10.5" fill="none" stroke="#1D1D1F" stroke-opacity="0.12" stroke-width="0.75"/>
+    <text
+      x="32"
+      y="32.5"
+      text-anchor="middle"
+      dominant-baseline="central"
+      font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif"
+      font-size="17.25"
+      font-weight="800"
+      letter-spacing="-0.45"
+    ><tspan fill="#1D1D1F">in</tspan><tspan fill="#248A3D">⊢</tspan></text>
+  </g>
+  <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" ry="13.5" stroke="#D1D1D6" stroke-width="1"/>
 </svg>
