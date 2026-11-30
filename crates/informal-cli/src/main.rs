@@ -13,6 +13,7 @@
 //!   informal split <model.aig> [--timeout S] [--jobs N]   prove a wide property term by term
 //!   informal bench <dir>   [--engines F] [--timeout S] [--each] [--jobs N] [--db runs.jsonl]
 
+mod bundle;
 mod docgen;
 mod repl;
 mod split;
@@ -385,13 +386,31 @@ fn main() -> anyhow::Result<()> {
             informal_engines_ext::isolated::serve(engine.as_ref(), &req)?;
         }
         Cmd::Info { model } => {
-            let m = read_btor2(&model)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&informal_ir::Features::of(&m))?
-            );
+            let (resolved, bundle_meta) = bundle::resolve_model_or_bundle(&model)?;
+            let m = read_btor2(&resolved)?;
+            let features = serde_json::to_value(informal_ir::Features::of(&m))?;
+            if let Some(b) = bundle_meta {
+                let out = serde_json::json!({
+                    "bundle": {
+                        "schema": b.schema,
+                        "producer": b.producer,
+                        "top": b.top,
+                        "has_aiger": b.aiger_path.is_some(),
+                        "has_svkdb": b.svkdb_path.is_some(),
+                        "has_power_intent": b.power_intent.is_some(),
+                        "stats": b.stats,
+                    },
+                    "features": features,
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&features)?);
+            }
         }
-        Cmd::Fmt { model } => print!("{}", informal_ir::print(&read_btor2(&model)?)),
+        Cmd::Fmt { model } => {
+            let (resolved, _) = bundle::resolve_model_or_bundle(&model)?;
+            print!("{}", informal_ir::print(&read_btor2(&resolved)?));
+        }
         Cmd::Check {
             model,
             engines,
@@ -399,6 +418,16 @@ fn main() -> anyhow::Result<()> {
             only,
             certificate,
         } => {
+            let (model, bundle_meta) = bundle::resolve_model_or_bundle(&model)?;
+            if let Some(b) = &bundle_meta {
+                eprintln!(
+                    "  bundle         {} (top={}, producer={}, upf={})",
+                    b.dir.display(),
+                    b.top,
+                    b.producer,
+                    b.power_intent.is_some()
+                );
+            }
             let format = ModelFormat::of_path(&model)
                 .context("unknown model extension (expected .btor2, .btor, .aig, .aag)")?;
             if format == ModelFormat::Btor2 {
