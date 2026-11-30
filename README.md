@@ -45,7 +45,7 @@ InFormal is part of a modular pure-Rust hardware verification stack built around
 
 - **[svlang](https://github.com/mayurkubavat/svlang)** — Pure-Rust IEEE 1800-2023 SystemVerilog compiler SDK (`crates.io` / `PyPI`), 475-rule static linter, and Language Server ([Research Square preprint](https://doi.org/10.21203/rs.3.rs-11813840/v1)).
 - **[svcc](https://github.com/mayurkubavat/svcc)** — Translation validation of SystemVerilog-to-SystemC RTL conversion ([arXiv:2611.31674](https://arxiv.org/abs/2611.31674)).
-- **[systemc-lp](https://github.com/mayurkubavat/systemc-lp)** — IEEE 1801 UPF power-aware simulation and formal equivalence for unmodified SystemC and SystemVerilog RTL using InFormal and Certifaiger.
+- **[systemc-lp](https://github.com/mayurkubavat/systemc-lp)** — IEEE 1801 UPF power-aware simulation and formal equivalence for unmodified SystemC and SystemVerilog RTL using InFormal and Certifaiger ([arXiv:2611.36723](https://arxiv.org/abs/2611.36723)).
 
 ## Documentation & Hands-On Labs
 
