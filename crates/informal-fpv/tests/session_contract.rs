@@ -75,6 +75,7 @@ fn canonical_session() -> Session {
         proof_core: None,
         from_assert: None,
         rtl_from_assert: false,
+        miter_backed: false,
     };
 
     // Every Status variant + Assume represented under task `Protocol` while

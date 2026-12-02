@@ -367,6 +367,7 @@ $enddefinitions $end
             proof_core: None,
             from_assert: None,
             rtl_from_assert: false,
+            miter_backed: false,
             stats: None,
         };
 

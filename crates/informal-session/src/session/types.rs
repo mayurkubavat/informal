@@ -174,6 +174,10 @@ pub struct Property {
     /// True when `from_assert` references an RTL-compiled assertion target in `l.btor2`.
     #[serde(skip)]
     pub rtl_from_assert: bool,
+    /// True when this property is proved directly via a synthetic 2-copy miter
+    /// (e.g., `lp_ret_value_preserved_*`, `lp_corrupt_*`) rather than lowered by svlang SVA.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub miter_backed: bool,
     /// What the last prove measured for this property (times, depth,
     /// invariant size, certificate): `None` before a prove, and when no
     /// engine ran on it.

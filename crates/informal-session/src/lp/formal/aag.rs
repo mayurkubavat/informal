@@ -365,7 +365,18 @@ fn prove_retention_preservation(s: &mut Session, pa: &PaModel) -> Result<(), Str
             (b, g)
         };
         let gm = parse_full_model(&guard_btor)?;
-        let short = format!("lp_ret_value_preserved_{}", reg.short_name);
+        let clean_reg: String = reg
+            .short_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let short = format!("lp_ret_value_preserved_{clean_reg}");
         let full_name = format!("{LOW_POWER_TASK}::{short}");
 
         let spec = MiterSpec {
@@ -450,6 +461,7 @@ pub(crate) fn register_and_prove_miter_prop(
             proof_core: None,
             from_assert: None,
             rtl_from_assert: false,
+            miter_backed: true,
             stats: None,
         });
         s.props.len() - 1

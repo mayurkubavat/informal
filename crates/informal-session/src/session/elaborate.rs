@@ -242,6 +242,7 @@ impl Session {
                 proof_core: None,
                 from_assert: None,
                 rtl_from_assert: false,
+                miter_backed: false,
                 stats: None,
             });
         }
@@ -382,7 +383,12 @@ impl Session {
     fn bound_properties(&self, task: &str) -> Result<Vec<(String, String)>, String> {
         let mut out = Vec::new();
         let given = |p: &&Property| {
-            !p.rtl && !p.rtl_from_assert && p.copy_of.is_none() && p.enabled && p.task == task
+            !p.rtl
+                && !p.rtl_from_assert
+                && !p.miter_backed
+                && p.copy_of.is_none()
+                && p.enabled
+                && p.task == task
         };
         for p in self.props.iter().filter(given) {
             let expr = p.expr.trim();

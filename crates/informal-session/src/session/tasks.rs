@@ -72,6 +72,7 @@ impl Session {
             proof_core: None,
             from_assert: None,
             rtl_from_assert: false,
+            miter_backed: false,
             stats: None,
         });
         Ok(name)
@@ -140,6 +141,7 @@ impl Session {
                 proof_core: None,
                 from_assert: Some(orig_target),
                 rtl_from_assert: is_rtl_src,
+                miter_backed: false,
                 stats: None,
             });
             let prov = format!("{full_name} <- {}", src.name);
