@@ -233,8 +233,64 @@ impl Reader<'_> {
     }
 }
 
+/// Lower any [`Init::Expr`] latch initializers into standard AIGER 1.9
+/// constraints using a single `init_done` latch (`init = 0`, `next = 1`),
+/// so the resulting circuit has only constant/free latch resets and can be
+/// written to `.aig`/`.aag` without losing initial-state semantics.
+pub fn lower_expr_inits(g: &Aig) -> Aig {
+    if !g.latches.iter().any(|l| matches!(l.init, Init::Expr(_))) {
+        return g.clone();
+    }
+    let mut out = g.clone();
+    let init_done = out.latch(Init::Zero);
+    out.set_next(init_done, crate::TRUE);
+    out.names
+        .insert(init_done >> 1, "__aiger_init_done".to_string());
+    let mut eq_pairs = Vec::new();
+    for l in &mut out.latches {
+        if let Init::Expr(e) = l.init {
+            eq_pairs.push((l.lit, e));
+            l.init = Init::Free;
+        }
+    }
+    for (lit, e) in eq_pairs {
+        let eq = crate::neg(out.xor(lit, e));
+        let c = out.or(init_done, eq);
+        out.constraints.push(c);
+    }
+    out
+}
+
+fn format_header(tag: &str, max_var: u32, g: &Aig) -> String {
+    let mut s = format!(
+        "{tag} {} {} {} 0 {}",
+        max_var,
+        g.inputs.len(),
+        g.latches.len(),
+        g.num_ands(),
+    );
+    let nb = g.bads.len();
+    let nc = g.constraints.len();
+    let nj = g.justice.len();
+    let nf = g.fairness.len();
+    if nb > 0 || nc > 0 || nj > 0 || nf > 0 {
+        s += &format!(" {nb}");
+    }
+    if nc > 0 || nj > 0 || nf > 0 {
+        s += &format!(" {nc}");
+    }
+    if nj > 0 || nf > 0 {
+        s += &format!(" {nj}");
+    }
+    if nf > 0 {
+        s += &format!(" {nf}");
+    }
+    s.push('\n');
+    s
+}
+
 /// ASCII AIGER 1.9 text. Latches with an [`Init::Expr`] reset are written
-/// as uninitialized (AIGER cannot express them).
+/// as uninitialized unless lowered first with [`lower_expr_inits`].
 pub fn write_ascii(g: &Aig) -> String {
     // Renumber: inputs, latches, ands.
     let mut map = vec![0u32; g.nodes.len()];
@@ -254,16 +310,7 @@ pub fn write_ascii(g: &Aig) -> String {
         }
     }
     let m = |l: Lit| 2 * map[(l >> 1) as usize] + (l & 1);
-    let na = g.num_ands();
-    let mut s = format!(
-        "aag {} {} {} 0 {} {} {}\n",
-        next - 1,
-        g.inputs.len(),
-        g.latches.len(),
-        na,
-        g.bads.len(),
-        g.constraints.len()
-    );
+    let mut s = format_header("aag", next - 1, g);
     for &i in &g.inputs {
         s += &format!("{}\n", m(i));
     }
@@ -281,6 +328,17 @@ pub fn write_ascii(g: &Aig) -> String {
     for &c in &g.constraints {
         s += &format!("{}\n", m(c));
     }
+    for j in &g.justice {
+        s += &format!("{}\n", j.len());
+    }
+    for j in &g.justice {
+        for &lit in j {
+            s += &format!("{}\n", m(lit));
+        }
+    }
+    for &f in &g.fairness {
+        s += &format!("{}\n", m(f));
+    }
     for (v, n) in g.nodes.iter().enumerate() {
         if let Node::And(a, b) = *n {
             s += &format!("{} {} {}\n", 2 * map[v], m(a), m(b));
@@ -290,7 +348,8 @@ pub fn write_ascii(g: &Aig) -> String {
 }
 
 /// Binary AIGER 1.9 (the format ABC and rIC3 read fastest). Latches with
-/// an [`Init::Expr`] reset are written as uninitialized.
+/// an [`Init::Expr`] reset are written as uninitialized unless lowered first
+/// with [`lower_expr_inits`].
 pub fn write_binary(g: &Aig) -> Vec<u8> {
     let mut map = vec![0u32; g.nodes.len()];
     let mut next = 1;
@@ -309,16 +368,7 @@ pub fn write_binary(g: &Aig) -> Vec<u8> {
         }
     }
     let m = |l: Lit| 2 * map[(l >> 1) as usize] + (l & 1);
-    let mut out = format!(
-        "aig {} {} {} 0 {} {} {}\n",
-        next - 1,
-        g.inputs.len(),
-        g.latches.len(),
-        g.num_ands(),
-        g.bads.len(),
-        g.constraints.len()
-    )
-    .into_bytes();
+    let mut out = format_header("aig", next - 1, g).into_bytes();
     for l in &g.latches {
         let r = match l.init {
             Init::Zero => String::new(),
@@ -329,6 +379,17 @@ pub fn write_binary(g: &Aig) -> Vec<u8> {
     }
     for &b in g.bads.iter().chain(&g.constraints) {
         out.extend(format!("{}\n", m(b)).bytes());
+    }
+    for j in &g.justice {
+        out.extend(format!("{}\n", j.len()).bytes());
+    }
+    for j in &g.justice {
+        for &lit in j {
+            out.extend(format!("{}\n", m(lit)).bytes());
+        }
+    }
+    for &f in &g.fairness {
+        out.extend(format!("{}\n", m(f)).bytes());
     }
     let varint = |out: &mut Vec<u8>, mut x: u32| {
         while x >= 0x80 {
@@ -405,5 +466,39 @@ mod tests {
         let l2s = read(aag).unwrap();
         assert!(l2s.justice.is_empty());
         assert_eq!(l2s.bads.len(), 1);
+
+        // Round-trip justice + fairness through both ASCII and binary writers.
+        let aag2 = write_ascii(&raw);
+        let raw2 = read_raw(aag2.as_bytes()).unwrap();
+        assert_eq!(raw2.justice, raw.justice);
+        assert_eq!(raw2.fairness, raw.fairness);
+
+        let aig_bin = write_binary(&raw);
+        let raw3 = read_raw(&aig_bin).unwrap();
+        assert_eq!(raw3.justice, raw.justice);
+        assert_eq!(raw3.fairness, raw.fairness);
+    }
+
+    #[test]
+    fn lower_expr_inits_removes_expr_resets() {
+        let mut g = Aig::new();
+        let a = g.input();
+        let l = g.latch(Init::Expr(a));
+        g.set_next(l, l);
+        let bad = g.xor(l, a);
+        g.bads.push(bad);
+        let lowered = lower_expr_inits(&g);
+        assert!(
+            !lowered
+                .latches
+                .iter()
+                .any(|q| matches!(q.init, Init::Expr(_))),
+            "all Init::Expr latches must be lowered"
+        );
+        assert_eq!(lowered.latches.len(), 2);
+        assert_eq!(lowered.constraints.len(), 1);
+        let r = read(&write_binary(&lowered)).unwrap();
+        assert_eq!(r.latches.len(), 2);
+        assert_eq!(r.constraints.len(), 1);
     }
 }

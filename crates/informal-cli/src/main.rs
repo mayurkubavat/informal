@@ -86,11 +86,21 @@ enum Cmd {
         certificate: Option<PathBuf>,
     },
     /// Load a model at bit level (AIGER, or Btor2 bit-blasted), preprocess
-    /// it and print its size before and after; `--aag` prints the result.
+    /// it and print its size before and after; `--aag` prints ASCII AIGER,
+    /// `--aig <PATH>` writes binary AIGER 1.9.
     Simp {
         model: PathBuf,
         #[arg(long)]
         aag: bool,
+        /// Write binary AIGER 1.9 to this file.
+        #[arg(long, value_name = "PATH")]
+        aig: Option<PathBuf>,
+        /// Keep raw AIGER 1.9 justice/fairness properties instead of running liveness-to-safety.
+        #[arg(long)]
+        raw: bool,
+        /// Skip AIG preprocessing (COI/constant propagation) before exporting.
+        #[arg(long)]
+        no_simp: bool,
     },
     /// Lower SystemVerilog to Btor2 with svlang; immediate assertions
     /// become bad states.
@@ -547,11 +557,27 @@ fn main() -> anyhow::Result<()> {
                 Verdict::Unknown { .. } => 0,
             });
         }
-        Cmd::Simp { model, aag } => {
+        Cmd::Simp {
+            model,
+            aag,
+            aig,
+            raw,
+            no_simp,
+        } => {
             let t0 = std::time::Instant::now();
-            let g = informal_bmc::load_aig(&model)?;
+            let g = if raw {
+                informal_aig::load_raw(&model)?
+            } else {
+                informal_bmc::load_aig(&model)?
+            };
             let t1 = t0.elapsed();
-            let (s, st) = informal_aig::preprocess::simplify(&g);
+            let (s, const_latches) = if no_simp {
+                (g.clone(), 0)
+            } else {
+                let (s, st) = informal_aig::preprocess::simplify(&g);
+                (s, st.constant_latches)
+            };
+            let s = informal_aig::aiger::lower_expr_inits(&s);
             eprintln!(
                 "loaded    {} ({:.1} ms)",
                 g.summary(),
@@ -561,8 +587,12 @@ fn main() -> anyhow::Result<()> {
                 "simplified {} ({:.1} ms, {} constant latches)",
                 s.summary(),
                 (t0.elapsed() - t1).as_secs_f64() * 1e3,
-                st.constant_latches
+                const_latches
             );
+            if let Some(out_path) = aig {
+                std::fs::write(&out_path, informal_aig::aiger::write_binary(&s))
+                    .with_context(|| format!("writing {}", out_path.display()))?;
+            }
             if aag {
                 print!("{}", informal_aig::aiger::write_ascii(&s));
             }

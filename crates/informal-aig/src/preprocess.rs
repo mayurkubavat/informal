@@ -182,6 +182,8 @@ pub fn simplify_maps_until(
         .bads
         .iter()
         .chain(&g.constraints)
+        .chain(&g.fairness)
+        .chain(g.justice.iter().flatten())
         .map(|&l| var(l))
         .collect();
     let mut pops = 0usize;
@@ -284,6 +286,17 @@ pub fn simplify_maps_until(
         .iter()
         .map(|&c| m(&map, c))
         .filter(|&c| c != TRUE)
+        .collect();
+    out.justice = g
+        .justice
+        .iter()
+        .map(|j| j.iter().map(|&l| m(&map, l)).collect())
+        .collect();
+    out.fairness = g
+        .fairness
+        .iter()
+        .map(|&f| m(&map, f))
+        .filter(|&f| f != TRUE)
         .collect();
     stats.latches_after = out.latches.len();
     stats.ands_after = out.num_ands();
