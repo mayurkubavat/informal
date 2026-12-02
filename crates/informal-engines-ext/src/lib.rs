@@ -154,6 +154,16 @@ impl ExternalEngine {
         &self.spec
     }
 
+    /// True when this engine natively reads only AIGER at bit level, so
+    /// `InFormal` can bit-blast a Btor2 input into a staged binary AIGER file
+    /// before launching it.
+    fn can_bitblast_btor2(&self) -> bool {
+        self.spec.domain == EngineDomain::BitLevel
+            && !self.spec.arrays
+            && self.spec.formats.contains(&ModelFormat::Aiger)
+            && !self.spec.formats.contains(&ModelFormat::Btor2)
+    }
+
     /// Read the verdict from an exit code and the combined output.
     /// Exit codes win over patterns; `unsafe` is checked before `safe`.
     pub fn classify(&self, code: Option<i32>, output: &str) -> Verdict {
@@ -285,24 +295,49 @@ impl Drop for Staged {
     }
 }
 
-/// Simplify the model and write it as binary AIGER to an anonymous
-/// in-memory file the child can open by `/proc/self/fd/N` (it inherits the
-/// descriptor). `None` (use the original file) when the model cannot be
-/// loaded, is cancelled, or has resets AIGER cannot express.
-fn stage_preprocessed(model: &Path, ctx: &RunContext) -> Option<Staged> {
+fn stop_reason(ctx: &RunContext) -> &'static str {
+    if ctx.cancel.is_cancelled() && !informal_engine::memory::was_shed(&ctx.cancel) {
+        "cancelled"
+    } else {
+        ctx.stop_reason()
+    }
+}
+
+fn program_exists(program: &str) -> bool {
+    let p = Path::new(program);
+    if p.components().count() > 1 {
+        return p.is_file();
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(program).is_file())
+}
+
+/// Load a model at bit level (bit-blasting Btor2 when needed), optionally
+/// simplify it, lower any expression latch resets into AIGER 1.9 constraints,
+/// and write binary AIGER to an anonymous in-memory file (Linux `memfd`) or
+/// temporary `.aig` file.
+fn stage_aiger(model: &Path, preprocess: bool, ctx: &RunContext) -> Result<Staged, String> {
     if ctx.should_stop() {
-        return None;
+        return Err(stop_reason(ctx).into());
     }
-    let g = informal_aig::load(model).ok()?;
-    let (s, _) = informal_aig::preprocess::simplify_until(&g, &|| ctx.should_stop())?;
-    if s.latches
-        .iter()
-        .any(|l| matches!(l.init, informal_aig::Init::Expr(_)))
-    {
-        return None;
+    let g = informal_aig::load(model).map_err(|e| format!("bit-blast to AIGER failed: {e:#}"))?;
+    let s = if preprocess {
+        let Some((s, _)) = informal_aig::preprocess::simplify_until(&g, &|| ctx.should_stop())
+        else {
+            return Err(stop_reason(ctx).into());
+        };
+        s
+    } else {
+        g
+    };
+    if ctx.should_stop() {
+        return Err(stop_reason(ctx).into());
     }
+    let s = informal_aig::aiger::lower_expr_inits(&s);
     let bytes = informal_aig::aiger::write_binary(&s);
-    stage_bytes(&bytes)
+    stage_bytes(&bytes).ok_or_else(|| "staging AIGER model failed".into())
 }
 
 #[cfg(target_os = "linux")]
@@ -360,8 +395,12 @@ impl Engine for ExternalEngine {
     }
 
     fn capabilities(&self) -> Capabilities {
+        let mut formats = self.spec.formats.clone();
+        if self.can_bitblast_btor2() {
+            formats.push(ModelFormat::Btor2);
+        }
         Capabilities {
-            formats: self.spec.formats.clone(),
+            formats,
             proves: self.spec.proves,
             finds_bugs: self.spec.finds_bugs,
             // Preprocessed engines receive `informal_aig::load` output, which
@@ -388,9 +427,39 @@ impl Engine for ExternalEngine {
 
     fn check(&self, req: &CheckRequest, ctx: &RunContext) -> anyhow::Result<EngineResult> {
         let start = Instant::now();
+        let needs_btor2_bitblast = req.format == ModelFormat::Btor2 && self.can_bitblast_btor2();
         // Kept alive until the child exits: the engine reads it by path.
-        let staged = if self.spec.preprocess {
-            stage_preprocessed(&req.model, ctx)
+        // Skip staging if the binary is absent so `spawn` reports the missing
+        // program immediately without spending time bit-blasting.
+        let staged = if !program_exists(&self.spec.program) {
+            None
+        } else if needs_btor2_bitblast {
+            match stage_aiger(&req.model, self.spec.preprocess, ctx) {
+                Ok(s) => Some(s),
+                Err(reason) => {
+                    return Ok(EngineResult {
+                        engine: self.spec.name.clone(),
+                        verdict: Verdict::Unknown { reason },
+                        wall_ms: start.elapsed().as_millis(),
+                        witness: None,
+                        certificate: None,
+                    });
+                }
+            }
+        } else if self.spec.preprocess {
+            match stage_aiger(&req.model, true, ctx) {
+                Ok(s) => Some(s),
+                Err(reason) if ctx.should_stop() => {
+                    return Ok(EngineResult {
+                        engine: self.spec.name.clone(),
+                        verdict: Verdict::Unknown { reason },
+                        wall_ms: start.elapsed().as_millis(),
+                        witness: None,
+                        certificate: None,
+                    });
+                }
+                Err(_) => None,
+            }
         } else {
             None
         };
@@ -398,11 +467,7 @@ impl Engine for ExternalEngine {
             return Ok(EngineResult {
                 engine: self.spec.name.clone(),
                 verdict: Verdict::Unknown {
-                    reason: if ctx.cancel.is_cancelled() {
-                        "cancelled".into()
-                    } else {
-                        ctx.stop_reason().into()
-                    },
+                    reason: stop_reason(ctx).into(),
                 },
                 wall_ms: start.elapsed().as_millis(),
                 witness: None,
@@ -413,7 +478,12 @@ impl Engine for ExternalEngine {
             Some(s) => s.path.clone(),
             None => req.model.to_string_lossy().into_owned(),
         };
-        let artifacts = validate::ArtifactFiles::for_args(&self.spec.args, req.format);
+        let effective_format = if staged.is_some() {
+            ModelFormat::Aiger
+        } else {
+            req.format
+        };
+        let artifacts = validate::ArtifactFiles::for_args(&self.spec.args, effective_format);
         let args: Vec<String> = self
             .spec
             .args
@@ -533,18 +603,15 @@ impl Engine for ExternalEngine {
         let stderr = err_t.join().unwrap_or_default();
 
         let verdict = match status {
-            None if ctx.cancel.is_cancelled() => Verdict::Unknown {
-                reason: "cancelled".into(),
-            },
             None => Verdict::Unknown {
-                reason: "timeout".into(),
+                reason: stop_reason(ctx).into(),
             },
             Some(st) => self.classify(st.code(), &format!("{stdout}\n{stderr}")),
         };
         let validated = validate::reconcile_verdict(
             verdict,
             &req.model,
-            req.format,
+            effective_format,
             staged.is_some(),
             &artifacts,
             &stdout,
@@ -570,266 +637,4 @@ impl Engine for ExternalEngine {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sh_engine(name: &str, script: &str, extra: &str) -> Arc<dyn Engine> {
-        let toml = format!(
-            "[[engine]]\nname = \"{name}\"\nprogram = \"sh\"\nargs = [\"-c\", '''{script}''', \"sh\", \"{{model}}\"]\nformats = [\"btor2\"]\n{extra}"
-        );
-        parse_config(&toml).unwrap().remove(0)
-    }
-
-    fn req(timeout_ms: u64) -> CheckRequest {
-        CheckRequest::new(
-            "x.btor2".into(),
-            ModelFormat::Btor2,
-            Duration::from_millis(timeout_ms),
-        )
-    }
-
-    #[test]
-    fn reads_verdict_from_output_patterns() {
-        let pats = "[engine.patterns]\nsafe = '(?m)^unsat$'\nunsafe = '(?m)^sat$'\n";
-        let e = sh_engine("p", "echo sat; echo b0", pats);
-        let r = e
-            .check(&req(5_000), &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        assert_eq!(r.verdict, Verdict::Unsafe { depth: None });
-        let e = sh_engine("p", "echo unsat", pats);
-        assert_eq!(
-            e.check(&req(5_000), &RunContext::new(Duration::from_secs(5)))
-                .unwrap()
-                .verdict,
-            Verdict::Safe
-        );
-    }
-
-    #[test]
-    fn streams_output_lines_while_running() {
-        let pats = "[engine.patterns]\nsafe = '(?m)^unsat$'\n";
-        // The second line only comes after the first was forwarded.
-        let e = sh_engine("s", "echo one; echo warn >&2; sleep 0.3; echo unsat", pats);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut ctx = RunContext::new(Duration::from_secs(5));
-        ctx.progress = Some(tx);
-        let t = std::thread::spawn(move || {
-            let first = rx.recv_timeout(Duration::from_millis(250)).ok();
-            let rest: Vec<_> = rx.iter().collect();
-            (first, rest)
-        });
-        let r = e.check(&req(5_000), &ctx).unwrap();
-        drop(ctx);
-        assert_eq!(r.verdict, Verdict::Safe);
-        let (first, rest) = t.join().unwrap();
-        let first = first.expect("a line before the engine exits");
-        assert_eq!(first.engine, "s");
-        let mut lines: Vec<_> = std::iter::once(first)
-            .chain(rest)
-            .filter_map(|p| p.output)
-            .collect();
-        lines.sort();
-        assert_eq!(
-            lines,
-            [
-                ("one".to_string(), false),
-                ("unsat".to_string(), false),
-                ("warn".to_string(), true)
-            ]
-        );
-    }
-
-    #[test]
-    fn exit_codes_and_depth() {
-        let extra = "witness_on_stdout = true\n[engine.exit_codes]\nsafe = [20]\nunsafe = [10]\n[engine.patterns]\ndepth = 'frame (\\d+)'\n";
-        let e = sh_engine("x", "echo asserted in frame 7; exit 10", extra);
-        let r = e
-            .check(&req(5_000), &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        assert_eq!(r.verdict, Verdict::Unsafe { depth: Some(7) });
-        assert!(r.witness.unwrap().contains("frame 7"));
-        let e = sh_engine("x", "exit 20", extra);
-        assert_eq!(
-            e.check(&req(5_000), &RunContext::new(Duration::from_secs(5)))
-                .unwrap()
-                .verdict,
-            Verdict::Safe
-        );
-    }
-
-    #[test]
-    fn model_path_is_passed_through() {
-        let e = sh_engine(
-            "echo",
-            "case \"$1\" in *x.btor2) echo unsat;; esac",
-            "[engine.patterns]\nsafe = 'unsat'\n",
-        );
-        assert_eq!(
-            e.check(&req(5_000), &RunContext::new(Duration::from_secs(5)))
-                .unwrap()
-                .verdict,
-            Verdict::Safe
-        );
-    }
-
-    #[test]
-    fn kills_the_process_at_the_deadline() {
-        let e = sh_engine("sleeper", "exec sleep 30", "");
-        let t = Instant::now();
-        let r = e
-            .check(&req(200), &RunContext::new(Duration::from_millis(200)))
-            .unwrap();
-        assert_eq!(
-            r.verdict,
-            Verdict::Unknown {
-                reason: "timeout".into()
-            }
-        );
-        assert!(t.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn kills_grandchildren_too() {
-        // `sh` forks `sleep`; killing only `sh` would leave the pipe open.
-        let e = sh_engine("forker", "sleep 30; echo done", "");
-        let t = Instant::now();
-        let r = e
-            .check(&req(200), &RunContext::new(Duration::from_millis(200)))
-            .unwrap();
-        assert_eq!(
-            r.verdict,
-            Verdict::Unknown {
-                reason: "timeout".into()
-            }
-        );
-        assert!(
-            t.elapsed() < Duration::from_secs(5),
-            "took {:?}",
-            t.elapsed()
-        );
-    }
-
-    #[test]
-    fn reports_a_missing_binary() {
-        let toml = "[[engine]]\nname = \"ghost\"\nprogram = \"/nonexistent/informal-engine\"\nformats = [\"aiger\"]\n";
-        let e = parse_config(toml).unwrap().remove(0);
-        assert!(e
-            .check(&req(100), &RunContext::new(Duration::from_millis(100)))
-            .is_err());
-    }
-
-    #[test]
-    fn shipped_config_parses() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/engines.toml");
-        let engines = load(&path).unwrap();
-        assert!(engines.len() >= 4);
-        let by = |name: &str| {
-            engines
-                .iter()
-                .find(|e| e.name() == name)
-                .unwrap_or_else(|| panic!("missing {name}"))
-                .capabilities()
-        };
-        let pono = by("pono-ic3ia");
-        assert_eq!(pono.domain, EngineDomain::WordLevel);
-        assert_eq!(pono.kind, EngineKind::Ic3);
-        assert!(pono.arrays);
-        let pono_sa = by("pono-ic3sa");
-        assert_eq!(pono_sa.domain, EngineDomain::WordLevel);
-        assert_eq!(pono_sa.kind, EngineKind::Ic3);
-        assert!(pono_sa.arrays);
-        let avr = by("avr");
-        assert_eq!(avr.domain, EngineDomain::WordLevel);
-        assert_eq!(avr.kind, EngineKind::Ic3);
-        assert!(avr.arrays);
-        let ric3 = by("ric3-ic3");
-        assert_eq!(ric3.domain, EngineDomain::BitLevel);
-        assert_eq!(ric3.kind, EngineKind::Ic3);
-        assert!(!ric3.arrays);
-        let bmc = by("btormc");
-        assert_eq!(bmc.domain, EngineDomain::WordLevel);
-        assert_eq!(bmc.kind, EngineKind::Bmc);
-        assert!(bmc.arrays);
-    }
-
-    fn models() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models")
-    }
-
-    /// A fake engine that prints a hand-written AIGER witness for the 2-bit
-    /// counter (en high for three cycles, q reaches 3): the result carries
-    /// it as a named witness, by the model's symbol table.
-    #[test]
-    fn converts_an_aiger_counterexample_to_a_named_witness() {
-        let toml = r#"
-[[engine]]
-name = "fake-aig"
-program = "sh"
-args = ["-c", "echo 'Output 0 was asserted in frame 3.'; printf '1\\nb0\\n00\\n1\\n1\\n1\\n0\\n.\\n'", "sh", "{model}"]
-formats = ["aiger"]
-finds_bugs = true
-cex_witness = true
-[engine.patterns]
-unsafe = 'was asserted in frame \d+'
-depth = 'was asserted in frame (\d+)'
-"#;
-        let e = parse_config(toml).unwrap().remove(0);
-        let req = CheckRequest::new(
-            models().join("counter2_unsafe.aag"),
-            ModelFormat::Aiger,
-            Duration::from_secs(5),
-        );
-        let r = e
-            .check(&req, &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        assert_eq!(r.verdict, Verdict::Unsafe { depth: Some(3) });
-        assert_eq!(
-            r.witness.as_deref(),
-            Some(
-                "informalw 1\ndepth 3\ninit counter.q[0]=0 counter.q[1]=0\n\
-                 @0 counter.en=1\n@1 counter.en=1\n@2 counter.en=1\n@3 counter.en=0\n"
-            )
-        );
-    }
-
-    /// The same for a Btor2 witness (rIC3 `--cex` on a .btor2 model).
-    #[test]
-    fn converts_a_btor2_counterexample_to_a_named_witness() {
-        let frames: String = (1..=7).map(|k| format!("#{k}\\n@{k}\\n")).collect();
-        let toml = format!(
-            r#"
-[[engine]]
-name = "fake-btor"
-program = "sh"
-args = ["-c", "printf 'SAT\\nsat\\nb0\\n#0\\n0 000 cnt\\n@0\\n{frames}.\\n'", "sh", "{{model}}"]
-formats = ["btor2"]
-finds_bugs = true
-cex_witness = true
-[engine.patterns]
-unsafe = '(?m)^SAT$'
-"#
-        );
-        let e = parse_config(&toml).unwrap().remove(0);
-        let req = CheckRequest::new(
-            models().join("counter.btor2"),
-            ModelFormat::Btor2,
-            Duration::from_secs(5),
-        );
-        let r = e
-            .check(&req, &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        let w = r.witness.unwrap();
-        assert!(
-            w.starts_with("informalw 1\ndepth 7\ninit cnt[0]=0 cnt[1]=0 cnt[2]=0\n@0\n@1\n"),
-            "{w}"
-        );
-        // A witness that does not fit the model is dropped (a note goes to
-        // the engine log) rather than passed on.
-        let bad = toml.replace("0 000 cnt", "0 00 cnt");
-        let e = parse_config(&bad).unwrap().remove(0);
-        let r = e
-            .check(&req, &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        assert!(matches!(r.verdict, Verdict::Unsafe { .. }) && r.witness.is_none());
-    }
-}
+mod tests;

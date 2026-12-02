@@ -130,7 +130,9 @@ unsafe = '(?m)^v\s*$'
 # outputs as properties and reports false bugs), and `logic; undc; strash;
 # zero` makes don't-care latch inits nondeterministic instead of 0. ABC's
 # ASCII reader rejects .aag files with a bad-state section; that reads as
-# unknown, not a wrong verdict.
+# unknown, not a wrong verdict. When invoked on a Btor2 model, bit-level
+# AIGER engines automatically receive a bit-blasted binary AIGER 1.9 model
+# with expression latch initializers lowered to AIGER constraints.
 [[engine]]
 name = "abc-pdr"
 program = "abc"

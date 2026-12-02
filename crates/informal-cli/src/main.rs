@@ -33,11 +33,13 @@ use std::time::Duration;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
-    /// Memory budget for in-process engines, in GB (0 = none). Default:
-    /// 90% of the cgroup's memory.max (or memory.high) when it has one,
-    /// else 75% of physical memory. Over it, they stop with unknown
-    /// "memory"; 10% over it (or near the cgroup limit), informal exits with
-    /// a memout (status 3).
+    /// Memory budget in GB (0 = none). Default: 90% of the cgroup's
+    /// memory.max (or memory.high) when running inside a limited cgroup,
+    /// else 75% of physical memory. Inside a limited cgroup this measures
+    /// cgroup non-file memory (including child/external engines sharing that
+    /// cgroup); otherwise this process's RSS. Over it, engines stop with
+    /// unknown "memory"; 10% over it (or near the cgroup limit), informal
+    /// exits with a memout (status 3).
     #[arg(long, global = true)]
     mem_gb: Option<f64>,
     /// Run each in-house engine in a process of its own (also with the
@@ -454,15 +456,35 @@ fn main() -> anyhow::Result<()> {
                 req.timeout,
             );
             informal_engine::memory::on_memout(|| println!("UNKNOWN (memout)"));
+            if !only.is_empty() && plan.schedule.is_empty() {
+                let fmt_name = match req.format {
+                    ModelFormat::Aiger => "AIGER",
+                    ModelFormat::Btor2 => "Btor2",
+                };
+                eprintln!(
+                    "  note: none of {} accepts {} models",
+                    only.join(", "),
+                    fmt_name
+                );
+            }
             let o = portfolio::run_scheduled(&plan.schedule, &req, None, None, None, plan.config);
             for r in &o.runs {
                 match r {
-                    Ok(r) => eprintln!(
-                        "  {:<14} {:<8} {:>8} ms",
-                        r.engine,
-                        r.verdict.label(),
-                        r.wall_ms
-                    ),
+                    Ok(r) => match &r.verdict {
+                        Verdict::Unknown { reason } if !reason.is_empty() => eprintln!(
+                            "  {:<14} {:<8} {:>8} ms  ({})",
+                            r.engine,
+                            r.verdict.label(),
+                            r.wall_ms,
+                            reason
+                        ),
+                        _ => eprintln!(
+                            "  {:<14} {:<8} {:>8} ms",
+                            r.engine,
+                            r.verdict.label(),
+                            r.wall_ms
+                        ),
+                    },
                     Err(e) => eprintln!("  error: {e}"),
                 }
             }
