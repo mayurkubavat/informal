@@ -238,7 +238,13 @@ fn read_nonempty(path: Option<&Path>) -> Option<(String, &Path)> {
     if !meta.is_file() || meta.len() == 0 {
         return None;
     }
-    let text = std::fs::read_to_string(p).ok()?;
+    let bytes = std::fs::read(p).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    // Binary AIGER certificates contain non-UTF-8 varint bytes; keep lossy text
+    // for header inspection while `validate_proof_cert` reads the raw file.
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     (!text.trim().is_empty()).then_some((text, p))
 }
 
@@ -272,9 +278,32 @@ pub fn convert_and_replay_witness(
         (named, g_opt)
     } else {
         let g = informal_aig::load(model).map_err(|e| format!("{}: {e:#}", model.display()))?;
-        let name = |l: u32| g.names.get(&var(l)).cloned();
-        let inputs: Vec<_> = g.inputs.iter().map(|&i| name(i)).collect();
-        let latches: Vec<_> = g.latches.iter().map(|l| name(l.lit)).collect();
+        let inputs: Vec<_> = g
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(idx, &i)| {
+                Some(
+                    g.names
+                        .get(&var(i))
+                        .cloned()
+                        .unwrap_or_else(|| format!("i{idx}")),
+                )
+            })
+            .collect();
+        let latches: Vec<_> = g
+            .latches
+            .iter()
+            .enumerate()
+            .map(|(idx, l)| {
+                Some(
+                    g.names
+                        .get(&var(l.lit))
+                        .cloned()
+                        .unwrap_or_else(|| format!("l{idx}")),
+                )
+            })
+            .collect();
         let named = informal_engine::witness::from_aiger(&raw, &inputs, &latches)?;
         (named, Some(g))
     };
@@ -406,15 +435,25 @@ fn validate_proof_cert(
                 return Err("AIGER certificate declares no bad/output property".into());
             }
             // 2. When `certifaiger` is installed, run independent certificate check!
+            // Always pass a unique temp output path so parallel runs and read-only
+            // working directories never collide on `./check.aig`.
             if let Some(cf) = find_tool("certifaiger") {
+                static CF_SEQ: AtomicU64 = AtomicU64::new(0);
+                let check_out = std::env::temp_dir().join(format!(
+                    "informal-cf-check-{}-{}.aig",
+                    std::process::id(),
+                    CF_SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
                 let out = Command::new(&cf)
                     .arg(model)
                     .arg(cert_path)
+                    .arg(&check_out)
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .output()
                     .map_err(|e| format!("running certifaiger: {e}"))?;
+                let _ = std::fs::remove_file(&check_out);
                 if !out.status.success() {
                     let msg = String::from_utf8_lossy(&out.stderr);
                     let msg = msg.trim();
