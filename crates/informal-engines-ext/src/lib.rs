@@ -580,12 +580,16 @@ impl Engine for ExternalEngine {
 
         let status = loop {
             if let Some(st) = child.try_wait()? {
-                break Some(st);
+                break Ok(st);
             }
             if ctx.should_stop() {
+                // Capture the reason BEFORE killing the child tree: once the
+                // child exits and releases its memory, the cgroup memory
+                // sampler can clear `memory::exceeded()` before we inspect it.
+                let reason = stop_reason(ctx);
                 kill_tree(&mut child);
                 let _ = child.wait();
-                break None;
+                break Err(reason);
             }
             std::thread::sleep(Duration::from_millis(10));
         };
@@ -603,10 +607,10 @@ impl Engine for ExternalEngine {
         let stderr = err_t.join().unwrap_or_default();
 
         let verdict = match status {
-            None => Verdict::Unknown {
-                reason: stop_reason(ctx).into(),
+            Err(reason) => Verdict::Unknown {
+                reason: reason.into(),
             },
-            Some(st) => self.classify(st.code(), &format!("{stdout}\n{stderr}")),
+            Ok(st) => self.classify(st.code(), &format!("{stdout}\n{stderr}")),
         };
         let validated = validate::reconcile_verdict(
             verdict,
