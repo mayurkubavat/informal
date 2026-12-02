@@ -218,9 +218,35 @@ pub fn prove_spv(
             };
             let (engine_btor, _) = informal_svlang::split_trace(&miter_btor);
             let seq = SPV_SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = s
-                .workdir
-                .join(format!("spv_{}_{seq}.btor2", std::process::id()));
+            let keep_spv = std::env::var_os("INFORMAL_KEEP_SPV_BTOR2").is_some();
+            let path = if keep_spv {
+                let safe_rule: String = rule
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let safe_sink: String = sink
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                s.workdir.join(format!("spv_{safe_rule}_{safe_sink}.btor2"))
+            } else {
+                s.workdir
+                    .join(format!("spv_{}_{seq}.btor2", std::process::id()))
+            };
             std::fs::write(&path, engine_btor).map_err(|e| format!("check_spv: {e}"))?;
             let req = CheckRequest {
                 model: path.clone(),
@@ -230,7 +256,9 @@ pub fn prove_spv(
                 max_depth: s.max_trace_length,
             };
             let run = portfolio::run_until(&engines, &req, None, Some(s.stop.as_ref()));
-            let _ = std::fs::remove_file(&path);
+            if !keep_spv {
+                let _ = std::fs::remove_file(&path);
+            }
             total_ms += run.wall_ms;
             if let Some(w) = &run.winner {
                 winner_eng = Some(w.engine.clone());
