@@ -390,6 +390,10 @@ pub struct Request {
     /// (!$isunknown(x))` then always holds and says nothing about the
     /// design. Off unless the user asks.
     pub isunknown_is_false: bool,
+    /// Model only: lower X and Z constant bits (`'x`, out-of-range array
+    /// reads) as 0 instead of fresh free `<prefix>_x_<n>` inputs, matching
+    /// synthesis refinement (e.g. CIRCT) and Verilator `--x-assign 0`.
+    pub x_is_zero: bool,
     /// Model only: beside each named assertion with an antecedent, a cover
     /// target `<name>:precondition` of an attempt that is checked (the
     /// antecedent matches, past the first ticks, `disable iff` off), with

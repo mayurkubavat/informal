@@ -1386,6 +1386,7 @@ check_sec (-setup | -map | -prove | -report | -list | -clear) [options]
 | `-imp / -imp_files <F>` | Implementation RTL file(s) (`-imp_top`, `-imp_param`, `-imp_define`, `-imp_incdir`) |
 | `-lec` | Run combinational keypoint equivalence mode (match state/outputs directly) |
 | `-latency <N>` | Retiming pipeline latency offset (`imp` delayed by N cycles relative to `spec`) |
+| `-x_mode <M>` | How to model X/Z constant bits in the miter: `free` (default), `zero`, `gold_zero`, or `share` |
 | `-clock <clk> / -reset <expr>` | Clock and reset expression for sequential equivalence |
 | `-map` | Explicitly map `-input`, `-output`, `-state`, or `-output_latency` pairs, or add `-assume` |
 | `-prove` | Prove equivalence across all mapped outputs |

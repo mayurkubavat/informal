@@ -25,6 +25,7 @@ pub(in crate::compat) fn check_sec(s: &mut Session, a: &[String]) -> Result<Valu
             ("-reset", 1),
             ("-lec", 0),
             ("-latency", 1),
+            ("-x_mode", 1),
             ("-assume", 1),
             ("-map", 0),
             ("-input", 2),
@@ -76,6 +77,10 @@ pub(in crate::compat) fn check_sec(s: &mut Session, a: &[String]) -> Result<Valu
                 .map_err(|_| format!("check_sec -setup: bad -latency `{v}`"))?,
             None => 0,
         };
+        let x_mode = match a.val("-x_mode") {
+            Some(v) => crate::sec::SecXMode::parse(v)?,
+            None => crate::sec::SecXMode::Free,
+        };
         let setup = crate::sec::SecSetup {
             spec_files: parse_files("-spec", "-spec_files"),
             spec_top: a.val("-spec_top").map(String::from),
@@ -111,6 +116,7 @@ pub(in crate::compat) fn check_sec(s: &mut Session, a: &[String]) -> Result<Valu
             reset: a.val("-reset").map(String::from),
             lec: a.flag("-lec"),
             latency,
+            x_mode,
             input_map: a
                 .all("-input")
                 .map(|p| (p[0].clone(), p[1].clone()))

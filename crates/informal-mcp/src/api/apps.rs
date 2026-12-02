@@ -344,6 +344,10 @@ impl Api {
         let reset = opt_str(args, "reset")?;
         let lec = opt_bool(args, "lec")?.unwrap_or(false);
         let latency = opt_u64(args, "latency")?.unwrap_or(0) as u32;
+        let x_mode = match opt_str(args, "x_mode")? {
+            Some(v) => informal_fpv::sec::SecXMode::parse(&v).map_err(|e| wrong("x_mode", &e))?,
+            None => informal_fpv::sec::SecXMode::Free,
+        };
         let assumptions = strings(args, "assumptions")?;
 
         self.on_shell(long, move |sh| {
@@ -364,6 +368,7 @@ impl Api {
                         reset,
                         lec,
                         latency,
+                        x_mode,
                         assumptions,
                         ..Default::default()
                     };

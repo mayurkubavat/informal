@@ -67,6 +67,45 @@ pub struct SecCheck {
     pub trace: Option<String>,
 }
 
+/// How X/Z constant bits (`'x`, out-of-range array reads) are modelled in the equivalence miter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecXMode {
+    /// Keep X/Z constant bits as independent free inputs on each side (default).
+    #[default]
+    Free,
+    /// Lower X/Z constant bits as 0 on both `spec` and `imp`.
+    Zero,
+    /// Lower X/Z constant bits as 0 on `spec` only (checks that `imp` refines `spec`'s X sites to 0).
+    GoldZero,
+    /// Keep X/Z constant bits free, but share matching `<prefix>_x_<k>` inputs of equal width
+    /// across `spec` and `imp` so identical designs agree even on X sites.
+    Share,
+}
+
+impl SecXMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "free" => Ok(Self::Free),
+            "zero" => Ok(Self::Zero),
+            "gold_zero" | "gold-zero" => Ok(Self::GoldZero),
+            "share" => Ok(Self::Share),
+            other => Err(format!(
+                "check_sec: unknown -x_mode `{other}` (expected free, zero, gold_zero, or share)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Zero => "zero",
+            Self::GoldZero => "gold_zero",
+            Self::Share => "share",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SecSetup {
     pub spec_files: Vec<PathBuf>,
@@ -83,6 +122,8 @@ pub struct SecSetup {
     pub reset: Option<String>,
     pub lec: bool,
     pub latency: u32,
+    #[serde(default)]
+    pub x_mode: SecXMode,
     pub input_map: Vec<(String, String)>,
     pub output_map: Vec<(String, String)>,
     pub state_map: Vec<(String, String)>,
@@ -118,6 +159,11 @@ fn strip_top<'a>(sym: &'a str, top: Option<&str>) -> &'a str {
             .unwrap_or(sym),
         None => sym,
     }
+}
+
+fn is_x_input(rel: &str) -> bool {
+    let leaf = rel.rsplit('.').next().unwrap_or(rel);
+    leaf.starts_with("informal_x_") || leaf.starts_with("svlang_x_")
 }
 
 fn is_internal_helper(rel: &str) -> bool {
@@ -811,6 +857,7 @@ pub fn prove_sec(
         reset: effective_reset.clone(),
         skip_initial_checks: s.design.skip_initial_checks,
         isunknown_is_false: s.design.isunknown_is_false,
+        x_is_zero: matches!(setup.x_mode, SecXMode::Zero | SecXMode::GoldZero),
         ..Default::default()
     };
     let spec_cd = informal_svlang::compile_cached(s.sec.spec_compiled.as_ref(), &base_spec)
@@ -836,6 +883,7 @@ pub fn prove_sec(
         reset: effective_reset.clone(),
         skip_initial_checks: s.design.skip_initial_checks,
         isunknown_is_false: s.design.isunknown_is_false,
+        x_is_zero: matches!(setup.x_mode, SecXMode::Zero),
         ..Default::default()
     };
     let imp_cd = informal_svlang::compile_cached(s.sec.imp_compiled.as_ref(), &base_imp)
@@ -915,13 +963,17 @@ pub(crate) fn prove_sec_from_btor(
             continue;
         };
         let rel_s = strip_top(sym_s, Some(spec_top));
-        if is_internal_helper(rel_s) {
+        let share_x = setup.x_mode == SecXMode::Share && is_x_input(rel_s);
+        if is_internal_helper(rel_s) && !share_x {
             continue;
         }
         if let Some((iid, iw, _)) = find_input_line(&m_imp, imp_top, rel_s) {
             if !paired_imp_in.contains(&iid) {
                 let sw = l_s.sort.and_then(|st| m_spec.width(st)).unwrap_or(0);
                 if sw != iw {
+                    if share_x {
+                        continue;
+                    }
                     return Err(format!(
                         "check_sec: input `{rel_s}` has width {sw} in spec vs {iw} in imp"
                     ));
@@ -1221,9 +1273,14 @@ pub fn format_report(state: &SecState) -> String {
     let mut out = String::new();
     if let Some(ref setup) = state.setup {
         let mode = if setup.lec { "LEC" } else { "SEC" };
+        let x_suffix = if setup.x_mode == SecXMode::Free {
+            String::new()
+        } else {
+            format!("   x_mode: {}", setup.x_mode.as_str())
+        };
         let _ = writeln!(
             out,
-            "mode: {mode}   spec: {}   imp: {}   latency: {}",
+            "mode: {mode}   spec: {}   imp: {}   latency: {}{x_suffix}",
             setup.spec_top.as_deref().unwrap_or("-"),
             setup.imp_top.as_deref().unwrap_or("-"),
             setup.latency,

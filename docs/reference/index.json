@@ -26,10 +26,13 @@
       "name": "check"
     },
     {
-      "about": "Load a model at bit level (AIGER, or Btor2 bit-blasted), preprocess it and print its size before and after; `--aag` prints the result",
+      "about": "Load a model at bit level (AIGER, or Btor2 bit-blasted), preprocess it and print its size before and after; `--aag` prints ASCII AIGER, `--aig <PATH>` writes binary AIGER 1.9",
       "args": [
         "<MODEL>",
-        "--aag"
+        "--aag",
+        "--aig <PATH>",
+        "--raw",
+        "--no-simp"
       ],
       "name": "simp"
     },
@@ -40,7 +43,8 @@
         "--top <TOP>",
         "-D <DEFINE>",
         "--skip-initial-checks",
-        "--isunknown-is-false"
+        "--isunknown-is-false",
+        "--x-zero"
       ],
       "name": "lower"
     },
@@ -1082,6 +1086,10 @@
         {
           "desc": "Retiming pipeline latency offset (`imp` delayed by N cycles relative to `spec`)",
           "flag": "-latency <N>"
+        },
+        {
+          "desc": "How to model X/Z constant bits in the miter: `free` (default), `zero`, `gold_zero`, or `share`",
+          "flag": "-x_mode <M>"
         },
         {
           "desc": "Clock and reset expression for sequential equivalence",

@@ -2902,6 +2902,16 @@
         "spec_top": {
           "description": "Optional spec top module name",
           "type": "string"
+        },
+        "x_mode": {
+          "description": "How to model X/Z constant bits in the miter (default: free)",
+          "enum": [
+            "free",
+            "zero",
+            "gold_zero",
+            "share"
+          ],
+          "type": "string"
         }
       },
       "required": [

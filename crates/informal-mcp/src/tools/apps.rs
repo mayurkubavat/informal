@@ -163,6 +163,13 @@ pub(super) fn all() -> Vec<Tool> {
                     ("reset", s("Active-high in-reset expression (e.g. `!rst_n`)")),
                     ("lec", b("Combinational keypoint LEC mode instead of sequential SEC")),
                     ("latency", n("Additional pipeline cycles in imp relative to spec")),
+                    (
+                        "x_mode",
+                        one_of(
+                            &["free", "zero", "gold_zero", "share"],
+                            "How to model X/Z constant bits in the miter (default: free)",
+                        ),
+                    ),
                     ("assumptions", list(s(""), "Shared SystemVerilog environment assumptions")),
                 ],
                 &["action"],

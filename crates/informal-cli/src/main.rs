@@ -120,6 +120,9 @@ enum Cmd {
         /// Lower $isunknown as 0 (otherwise not supported).
         #[arg(long)]
         isunknown_is_false: bool,
+        /// Lower X/Z constant bits ('x, out-of-range array reads) as 0 instead of fresh free inputs.
+        #[arg(long)]
+        x_zero: bool,
     },
     /// Run a JasperGold or VC Formal style Tcl script (or an interactive
     /// shell when no script is given).
@@ -642,6 +645,7 @@ fn main() -> anyhow::Result<()> {
             define,
             skip_initial_checks,
             isunknown_is_false,
+            x_zero,
         } => {
             let req = informal_svlang::Request {
                 files,
@@ -655,6 +659,7 @@ fn main() -> anyhow::Result<()> {
                     .collect(),
                 skip_initial_checks,
                 isunknown_is_false,
+                x_is_zero: x_zero,
                 ..Default::default()
             };
             let l = informal_svlang::lower(&req);

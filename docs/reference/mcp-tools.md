@@ -403,6 +403,7 @@ Server-hosted playbooks dynamically hydrated with the active session's top modul
 | `reset` | string | no | Active-high in-reset expression (e.g. `!rst_n`) |
 | `spec_files` | array\<string\> | no | Spec SystemVerilog file paths |
 | `spec_top` | string | no | Optional spec top module name |
+| `x_mode` | enum (`free` \| `zero` \| `gold_zero` \| `share`) | no | How to model X/Z constant bits in the miter (default: free) |
 
 ### `check_csr`
 

@@ -569,6 +569,7 @@ pub(crate) fn model_cancel(
     options.trace_marker = TRACE_MARKER.into();
     options.name_prefix = "informal".into();
     options.covers = req.cover_targets;
+    options.x_is_zero |= req.x_is_zero;
     // A design on both edges of its clock gets two model steps per cycle.
     options.both_edges = true;
     options.clocks = req

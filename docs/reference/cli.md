@@ -14,7 +14,7 @@ informal [GLOBAL OPTIONS] <COMMAND> [ARGS]
 
 | Option | Description |
 | --- | --- |
-| `--mem-gb <MEM_GB>` | Memory budget for in-process engines, in GB (0 = none). Default: 90% of the cgroup's memory.max (or memory.high) when it has one, else 75% of physical memory. Over it, they stop with unknown "memory"; 10% over it (or near the cgroup limit), informal exits with a memout (status 3) |
+| `--mem-gb <MEM_GB>` | Memory budget in GB (0 = none). Default: 90% of the cgroup's memory.max (or memory.high) when running inside a limited cgroup, else 75% of physical memory. Inside a limited cgroup this measures cgroup non-file memory (including child/external engines sharing that cgroup); otherwise this process's RSS. Over it, engines stop with unknown "memory"; 10% over it (or near the cgroup limit), informal exits with a memout (status 3) |
 | `--isolate` | Run each in-house engine in a process of its own (also with the environment variable INFORMAL_ISOLATE): an engine that runs out of memory or crashes ends alone. Each then loads the model itself |
 | `-h, --help` | Print help information |
 | `-V, --version` | Print version information |
@@ -26,7 +26,7 @@ informal [GLOBAL OPTIONS] <COMMAND> [ARGS]
 | [`informal info`](#informal-info) | Parse and validate a Btor2 model and print its features as JSON |
 | [`informal fmt`](#informal-fmt) | Print a Btor2 model in canonical form |
 | [`informal check`](#informal-check) | Check one model with the engine portfolio |
-| [`informal simp`](#informal-simp) | Load a model at bit level (AIGER, or Btor2 bit-blasted), preprocess it and print its size before and after; `--aag` prints the result |
+| [`informal simp`](#informal-simp) | Load a model at bit level (AIGER, or Btor2 bit-blasted), preprocess it and print its size before and after; `--aag` prints ASCII AIGER, `--aig <PATH>` writes binary AIGER 1.9 |
 | [`informal lower`](#informal-lower) | Lower SystemVerilog to Btor2 with svlang; immediate assertions become bad states |
 | [`informal shell`](#informal-shell) | Run a JasperGold or VC Formal style Tcl script (or an interactive shell when no script is given) |
 | [`informal mcp`](#informal-mcp) | Serve one FPV session to an AI model as Model Context Protocol tools on standard input and output (docs/ai-interface.md). Replies are JSON; what the session prints goes to standard error |
@@ -104,7 +104,7 @@ informal check <model> [OPTIONS]
 
 ### `informal simp`
 
-Load a model at bit level (AIGER, or Btor2 bit-blasted), preprocess it and print its size before and after; `--aag` prints the result
+Load a model at bit level (AIGER, or Btor2 bit-blasted), preprocess it and print its size before and after; `--aag` prints ASCII AIGER, `--aig <PATH>` writes binary AIGER 1.9
 
 ```sh
 informal simp <model> [OPTIONS]
@@ -114,6 +114,9 @@ informal simp <model> [OPTIONS]
 | --- | --- | --- |
 | `<MODEL>` | — |  |
 | `--aag` | — |  |
+| `--aig <PATH>` | — | Write binary AIGER 1.9 to this file |
+| `--raw` | — | Keep raw AIGER 1.9 justice/fairness properties instead of running liveness-to-safety |
+| `--no-simp` | — | Skip AIG preprocessing (COI/constant propagation) before exporting |
 
 ### `informal lower`
 
@@ -130,6 +133,7 @@ informal lower [files] [OPTIONS]
 | `-D <DEFINE>` | — | Preprocessor defines (NAME or NAME=VALUE) |
 | `--skip-initial-checks` | — | Leave out assertions in initial blocks that check a signal at time zero (otherwise not supported) |
 | `--isunknown-is-false` | — | Lower $isunknown as 0 (otherwise not supported) |
+| `--x-zero` | — | Lower X/Z constant bits ('x, out-of-range array reads) as 0 instead of fresh free inputs |
 
 ### `informal shell`
 

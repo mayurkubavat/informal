@@ -584,6 +584,7 @@ pub const COMMAND_DOCS: &[CmdDoc] = &[
             opt("-imp / -imp_files <F>", "Implementation RTL file(s) (`-imp_top`, `-imp_param`, `-imp_define`, `-imp_incdir`)"),
             opt("-lec", "Run combinational keypoint equivalence mode (match state/outputs directly)"),
             opt("-latency <N>", "Retiming pipeline latency offset (`imp` delayed by N cycles relative to `spec`)"),
+            opt("-x_mode <M>", "How to model X/Z constant bits in the miter: `free` (default), `zero`, `gold_zero`, or `share`"),
             opt("-clock <clk> / -reset <expr>", "Clock and reset expression for sequential equivalence"),
             opt("-map", "Explicitly map `-input`, `-output`, `-state`, or `-output_latency` pairs, or add `-assume`"),
             opt("-prove", "Prove equivalence across all mapped outputs"),

@@ -233,6 +233,143 @@ endmodule
 }
 
 #[test]
+fn check_sec_x_mode_free_gold_zero_zero_and_share() {
+    let Some(eng) = all_engines() else { return };
+    let dir = temp_dir("sec_x_mode");
+
+    // 1. Spec with literal `'x` don't-care vs CIRCT-refined imp (`'x -> 0`) vs buggy imp.
+    let spec_x = dir.join("spec_x.sv");
+    std::fs::write(
+        &spec_x,
+        r#"
+module x_dut (
+  input  logic       c,
+  input  logic [3:0] a,
+  output logic [3:0] y
+);
+  assign y = c ? 4'hx : a;
+endmodule
+"#,
+    )
+    .unwrap();
+
+    let imp_refined = dir.join("imp_refined.sv");
+    std::fs::write(
+        &imp_refined,
+        r#"
+module x_dut (
+  input  logic       c,
+  input  logic [3:0] a,
+  output logic [3:0] y
+);
+  assign y = c ? 4'h0 : a;
+endmodule
+"#,
+    )
+    .unwrap();
+
+    let imp_buggy = dir.join("imp_buggy.sv");
+    std::fs::write(
+        &imp_buggy,
+        r#"
+module x_dut (
+  input  logic       c,
+  input  logic [3:0] a,
+  output logic [3:0] y
+);
+  assign y = c ? 4'h0 : ~a;
+endmodule
+"#,
+    )
+    .unwrap();
+
+    // 2. Identical designs with an out-of-range array read (no literal X, generates `informal_x_0`).
+    let oob_sv = dir.join("oob_dut.sv");
+    std::fs::write(
+        &oob_sv,
+        r#"
+module oob_dut (
+  input  logic [1:0]      idx,
+  input  logic [2:0][3:0] tbl,
+  output logic [3:0]      y
+);
+  assign y = tbl[idx];
+endmodule
+"#,
+    )
+    .unwrap();
+
+    let sh = Shell::new(Session::new(eng, dir.join("work")), Flavor::Jg);
+    sh.eval("set_prove_time_limit 20s").unwrap();
+
+    // Default (`-x_mode free`): spec `'x` vs imp `0` produces a CEX.
+    sh.eval(&format!(
+        "check_sec -setup -spec {{{}}} -imp {{{}}} -prove",
+        spec_x.display(),
+        imp_refined.display()
+    ))
+    .unwrap();
+    assert!(matches!(
+        sh.session.borrow().sec.checks[0].status,
+        SecStatus::Cex { .. }
+    ));
+
+    // `-x_mode gold_zero`: refines spec X to 0 -> proves `spec ~ imp_refined`.
+    sh.eval(&format!(
+        "check_sec -setup -x_mode gold_zero -spec {{{}}} -imp {{{}}} -prove",
+        spec_x.display(),
+        imp_refined.display()
+    ))
+    .unwrap();
+    assert_eq!(sh.session.borrow().sec.checks[0].status, SecStatus::Proven);
+    let rep = sh.eval("check_sec -report").unwrap();
+    assert!(rep.contains("x_mode: gold_zero"), "{rep}");
+
+    // `-x_mode gold_zero` still catches genuine mismatches on defined inputs (`imp_buggy`).
+    sh.eval(&format!(
+        "check_sec -setup -x_mode gold_zero -spec {{{}}} -imp {{{}}} -prove",
+        spec_x.display(),
+        imp_buggy.display()
+    ))
+    .unwrap();
+    assert!(matches!(
+        sh.session.borrow().sec.checks[0].status,
+        SecStatus::Cex { .. }
+    ));
+
+    // Self-miter on out-of-range array read:
+    // - `-x_mode free` gives a CEX because each side gets its own independent `informal_x_0`.
+    sh.eval(&format!(
+        "check_sec -setup -x_mode free -spec {{{}}} -imp {{{}}} -prove",
+        oob_sv.display(),
+        oob_sv.display()
+    ))
+    .unwrap();
+    assert!(matches!(
+        sh.session.borrow().sec.checks[0].status,
+        SecStatus::Cex { .. }
+    ));
+
+    // - `-x_mode share` ties matching `informal_x_0` across copies -> proves without fixing X=0.
+    sh.eval(&format!(
+        "check_sec -setup -x_mode share -spec {{{}}} -imp {{{}}} -prove",
+        oob_sv.display(),
+        oob_sv.display()
+    ))
+    .unwrap();
+    assert_eq!(sh.session.borrow().sec.checks[0].status, SecStatus::Proven);
+
+    // - `-x_mode zero` lowers both sides' out-of-range X to 0 -> proves as well.
+    sh.eval(&format!(
+        "check_sec -setup -x_mode zero -spec {{{}}} -imp {{{}}} -prove",
+        oob_sv.display(),
+        oob_sv.display()
+    ))
+    .unwrap();
+    assert_eq!(sh.session.borrow().sec.checks[0].status, SecStatus::Proven);
+}
+
+#[test]
 fn sva_local_vars_case_xmr_assume_from_assert_complexity_and_counter_abstract() {
     let Some(eng) = all_engines() else { return };
     let dir = temp_dir("complexity");
