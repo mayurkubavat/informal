@@ -121,10 +121,18 @@ pub(crate) fn kind(
                     break 'outer Verdict::Safe;
                 }
                 Answer::Unknown => break 'outer unknown(ctx.stop_reason()),
-                Answer::Sat => match step.repeated_states(k) {
-                    Some((i, j)) => step.differ(i, j),
-                    None => break,
-                },
+                Answer::Sat => {
+                    // Under `require_cert` (HWMCC), `k = 1` simple-path is certified via
+                    // stutter-collapsed witness circuits, while `k >= 2` simple-path has no
+                    // external witness circuit yet: advance as plain k-induction instead.
+                    if ctx.require_cert && k >= 2 {
+                        break;
+                    }
+                    match step.repeated_states(k) {
+                        Some((i, j)) => step.differ(i, j),
+                        None => break,
+                    }
+                }
             }
         }
         step.sat.add_clause(&[-bad]);

@@ -396,8 +396,15 @@ pub fn kind_certified(
             let k = k.max(1);
             let mut inv = certify::lift_folded(&orig, &p.latch_map, p, strengthening, f.ok)?;
             inv.extend(certify::equalities(&p.merged));
-            let differ =
-                certify::check_kind_folded(&orig, &inv, k, &|| solver(ctx), &|| ctx.should_stop())?;
+            let allow_sp = !ctx.require_cert || k == 1;
+            let differ = certify::check_kind_folded_paths(
+                &orig,
+                &inv,
+                allow_sp,
+                k,
+                &|| solver(ctx),
+                &|| ctx.should_stop(),
+            )?;
             let clean = without_ok(inv);
             crate::hub::publish_certified_to_hub(&orig, p, &clean, ctx);
             cert = Some(Certificate::TwoStepKInduction {
@@ -411,7 +418,8 @@ pub fn kind_certified(
         inv.extend(certify::equalities(&p.merged));
         // Depth k here is the number of good frames before the bad one.
         let k = k.max(1);
-        let differ = certify::check_kind_paths(&orig, &inv, true, k, &|| solver(ctx), &|| {
+        let allow_sp = !ctx.require_cert || k == 1;
+        let differ = certify::check_kind_paths(&orig, &inv, allow_sp, k, &|| solver(ctx), &|| {
             ctx.should_stop()
         })?;
         crate::hub::publish_certified_to_hub(&orig, p, &inv, ctx);

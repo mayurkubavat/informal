@@ -160,6 +160,7 @@ pub fn run(o: &Options, engines: &[Arc<dyn Engine>]) -> anyhow::Result<Outcome> 
                         deadline: end,
                         progress: None,
                         lemma_hub: None,
+                        require_cert: false,
                     };
                     let v = match prover.check(&request(&files[i], end - now), &ctx) {
                         Ok(r) => r.verdict,

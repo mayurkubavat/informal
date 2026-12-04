@@ -1,0 +1,25 @@
+[package]
+name = "informal-hwmcc"
+description = "Lean HWMCC competition binary (certified bit-level AIGER and word-level Btor2 safety)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+word-level = ["dep:informal-bitwuzla"]
+
+[dependencies]
+anyhow.workspace = true
+informal-ir.workspace = true
+informal-aig.workspace = true
+informal-engine.workspace = true
+informal-bmc.workspace = true
+informal-liveness.workspace = true
+informal-bdd.workspace = true
+informal-imc.workspace = true
+informal-car.workspace = true
+informal-ic3.workspace = true
+informal-swarm.workspace = true
+informal-bitwuzla = { workspace = true, optional = true }

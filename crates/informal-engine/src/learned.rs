@@ -81,7 +81,7 @@ pub(crate) fn plan_sequential_safety(
     timeout: Duration,
     cap: usize,
 ) -> PortfolioPlan {
-    let config = ScheduleConfig { max_slots: cap };
+    let config = ScheduleConfig::with_slots(cap);
     let base: Vec<_> = engines
         .iter()
         .filter(|e| e.capabilities().kind != EngineKind::Liveness)

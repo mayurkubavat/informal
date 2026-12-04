@@ -68,6 +68,20 @@ impl Certificate {
             Certificate::Trace { .. } => "trace",
         }
     }
+
+    /// True when `informal_bmc::certificate` can emit an external Certifaiger
+    /// witness circuit or AIGER/Btor2 counterexample witness for this proof.
+    /// (Only `k >= 2` simple-path k-induction currently lacks a witness circuit;
+    /// `k = 1` simple-path proofs use stutter-collapsed witness circuits.)
+    pub fn is_externally_certifiable(&self) -> bool {
+        match self {
+            Certificate::Invariant { .. }
+            | Certificate::TwoStep { .. }
+            | Certificate::Trace { .. } => true,
+            Certificate::KInduction { k, simple_path, .. }
+            | Certificate::TwoStepKInduction { k, simple_path, .. } => !simple_path || *k == 1,
+        }
+    }
 }
 
 /// `0` / `1` characters for a row of values.

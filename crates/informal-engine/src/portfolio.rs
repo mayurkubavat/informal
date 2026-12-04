@@ -6,8 +6,8 @@
 //! ([`run_scheduled`]).
 
 use crate::{
-    memory, CancelToken, CheckRequest, Engine, EngineResult, HubStats, LemmaHub, Progress,
-    RunContext, Verdict,
+    memory, CancelToken, Certificate, CheckRequest, Engine, EngineResult, HubStats, LemmaHub,
+    ModelFormat, Progress, RunContext, Verdict,
 };
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
@@ -91,18 +91,26 @@ impl ScheduledEngine {
     }
 }
 
-/// Concurrency and wave-staging controls for [`run_scheduled`].
+/// Concurrency, wave-staging, and certification controls for [`run_scheduled`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduleConfig {
     /// Maximum concurrent worker slots active at once (`0` = unlimited).
     pub max_slots: usize,
+    /// When true (HWMCC competition mode), only accept a winning verdict that
+    /// carries an externally checkable certificate/witness (Certifaiger/aigsim
+    /// for AIGER; trace witness for Btor2 UNSAFE) and let sibling engines keep
+    /// running if an uncertifiable engine finishes first.
+    pub require_cert: bool,
 }
 
 impl ScheduleConfig {
     /// Unlimited concurrency (backward-compatible all-at-once mode and explicit
     /// `--only` engine filters).
     pub const fn unlimited() -> Self {
-        Self { max_slots: 0 }
+        Self {
+            max_slots: 0,
+            require_cert: false,
+        }
     }
 
     /// Core-aware slot budget for the current host. Override with
@@ -110,7 +118,10 @@ impl ScheduleConfig {
     pub fn default_for_host() -> Self {
         if let Ok(raw) = std::env::var("INFORMAL_PORTFOLIO_SLOTS") {
             if let Ok(n) = raw.trim().parse::<usize>() {
-                return Self { max_slots: n };
+                return Self {
+                    max_slots: n,
+                    require_cert: false,
+                };
             }
         }
         let cores = std::thread::available_parallelism()
@@ -119,7 +130,36 @@ impl ScheduleConfig {
         // Keep active SAT/SMT solver threads within ~2/3 of hardware threads
         // (matching P-core count on hybrid CPUs) while preserving concurrency.
         let cap = ((cores * 2) / 3).clamp(4, 12);
-        Self { max_slots: cap }
+        Self {
+            max_slots: cap,
+            require_cert: false,
+        }
+    }
+
+    /// Concurrency cap with `require_cert = false`.
+    pub const fn with_slots(max_slots: usize) -> Self {
+        Self {
+            max_slots,
+            require_cert: false,
+        }
+    }
+
+    /// Require an externally checkable certificate/witness before accepting a winner.
+    pub const fn with_require_cert(mut self, require_cert: bool) -> Self {
+        self.require_cert = require_cert;
+        self
+    }
+}
+
+fn satisfies_cert_requirement(req: &CheckRequest, res: &EngineResult) -> bool {
+    match (req.format, &res.verdict, &res.certificate) {
+        (ModelFormat::Aiger, Verdict::Safe, Some(cert)) => {
+            cert.is_externally_certifiable() && !matches!(cert, Certificate::Trace { .. })
+        }
+        (ModelFormat::Aiger, Verdict::Unsafe { .. }, Some(Certificate::Trace { .. })) => true,
+        (ModelFormat::Btor2, Verdict::Safe, _) => true,
+        (ModelFormat::Btor2, Verdict::Unsafe { .. }, Some(Certificate::Trace { .. })) => true,
+        _ => false,
     }
 }
 
@@ -207,6 +247,7 @@ pub fn run_scheduled(
     });
     let mut base_ctx = RunContext::new(req.timeout);
     base_ctx.lemma_hub = active_hub.clone();
+    base_ctx.require_cert = cfg.require_cert;
 
     let (ptx, prx) = mpsc::channel::<Progress>();
     base_ctx.progress = Some(ptx);
@@ -268,6 +309,7 @@ pub fn run_scheduled(
             lemma_stats: None,
         };
         let mut profile: Vec<RawRun> = Vec::new();
+        let mut first_definitive: Option<(String, &'static str)> = None;
 
         let launch_one = |slot: usize,
                           entry: ScheduledEngine,
@@ -367,22 +409,23 @@ pub fn run_scheduled(
                     profile.push((slot, name, ms, outcome, depth));
                     if let Ok(res) = &r {
                         if res.verdict.is_definitive() {
-                            match &out.winner {
-                                None => {
-                                    out.winner = Some(res.clone());
-                                    base_ctx.cancel.cancel();
-                                    pending.clear();
-                                }
-                                Some(w) if w.verdict.label() != res.verdict.label() => {
+                            if let Some((ref first_eng, first_label)) = first_definitive {
+                                if first_label != res.verdict.label() {
                                     out.conflicts.push(format!(
-                                        "{} says {} but {} says {}",
-                                        w.engine,
-                                        w.verdict.label(),
+                                        "{first_eng} says {first_label} but {} says {}",
                                         res.engine,
                                         res.verdict.label()
-                                    ))
+                                    ));
                                 }
-                                Some(_) => {}
+                            } else {
+                                first_definitive = Some((res.engine.clone(), res.verdict.label()));
+                            }
+                            let acceptable =
+                                !cfg.require_cert || satisfies_cert_requirement(req, res);
+                            if out.winner.is_none() && acceptable {
+                                out.winner = Some(res.clone());
+                                base_ctx.cancel.cancel();
+                                pending.clear();
                             }
                         }
                     }
@@ -439,403 +482,5 @@ pub fn verdict(o: &PortfolioOutcome) -> Verdict {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Capabilities, ModelFormat};
-    use std::sync::atomic::AtomicUsize;
-    use std::time::Duration;
-
-    /// Test engine: sleeps `delay_ms` in small steps, honoring cancel.
-    struct Fake {
-        name: &'static str,
-        delay_ms: u64,
-        verdict: Verdict,
-    }
-
-    impl Engine for Fake {
-        fn name(&self) -> &str {
-            self.name
-        }
-        fn capabilities(&self) -> Capabilities {
-            Capabilities {
-                formats: vec![ModelFormat::Btor2],
-                ..Default::default()
-            }
-        }
-        fn check(&self, _req: &CheckRequest, ctx: &RunContext) -> anyhow::Result<EngineResult> {
-            if self.name == "broken" {
-                anyhow::bail!("cannot start");
-            }
-            let t = Instant::now();
-            ctx.report(Progress {
-                engine: self.name.into(),
-                bound: Some(3),
-                note: String::new(),
-                output: None,
-            });
-            while t.elapsed() < Duration::from_millis(self.delay_ms) {
-                if ctx.should_stop() {
-                    let reason = ctx.stop_reason().to_string();
-                    return Ok(EngineResult {
-                        engine: self.name.into(),
-                        verdict: Verdict::Unknown { reason },
-                        wall_ms: t.elapsed().as_millis(),
-                        witness: None,
-                        certificate: None,
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Ok(EngineResult {
-                engine: self.name.into(),
-                verdict: self.verdict.clone(),
-                wall_ms: t.elapsed().as_millis(),
-                witness: None,
-                certificate: None,
-            })
-        }
-    }
-
-    struct CountingFake {
-        name: &'static str,
-        delay_ms: u64,
-        verdict: Verdict,
-        slots: u8,
-        launched: Arc<AtomicUsize>,
-        concurrent: Arc<AtomicUsize>,
-        peak: Arc<AtomicUsize>,
-    }
-
-    impl Engine for CountingFake {
-        fn name(&self) -> &str {
-            self.name
-        }
-        fn capabilities(&self) -> Capabilities {
-            Capabilities {
-                formats: vec![ModelFormat::Btor2],
-                worker_slots: self.slots,
-                ..Default::default()
-            }
-        }
-        fn check(&self, _req: &CheckRequest, ctx: &RunContext) -> anyhow::Result<EngineResult> {
-            let slots = usize::from(self.slots.max(1));
-            self.launched.fetch_add(1, Ordering::SeqCst);
-            let now = self.concurrent.fetch_add(slots, Ordering::SeqCst) + slots;
-            self.peak.fetch_max(now, Ordering::SeqCst);
-            let t = Instant::now();
-            let mut verdict = self.verdict.clone();
-            while t.elapsed() < Duration::from_millis(self.delay_ms) {
-                if ctx.should_stop() {
-                    verdict = Verdict::Unknown {
-                        reason: ctx.stop_reason().to_string(),
-                    };
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            self.concurrent.fetch_sub(slots, Ordering::SeqCst);
-            Ok(EngineResult {
-                engine: self.name.into(),
-                verdict,
-                wall_ms: t.elapsed().as_millis(),
-                witness: None,
-                certificate: None,
-            })
-        }
-    }
-
-    fn req() -> CheckRequest {
-        CheckRequest::new(
-            "m.btor2".into(),
-            ModelFormat::Btor2,
-            Duration::from_secs(10),
-        )
-    }
-
-    #[test]
-    fn first_definitive_verdict_wins_and_cancels_the_rest() {
-        let engines: Vec<Arc<dyn Engine>> = vec![
-            Arc::new(Fake {
-                name: "slow",
-                delay_ms: 5_000,
-                verdict: Verdict::Safe,
-            }),
-            Arc::new(Fake {
-                name: "fast",
-                delay_ms: 20,
-                verdict: Verdict::Unsafe { depth: Some(7) },
-            }),
-        ];
-        let o = run(&engines, &req(), None);
-        assert_eq!(o.winner.as_ref().unwrap().engine, "fast");
-        assert_eq!(verdict(&o), Verdict::Unsafe { depth: Some(7) });
-        assert!(
-            o.wall_ms < 2_000,
-            "slow engine was not cancelled: {} ms",
-            o.wall_ms
-        );
-        assert_eq!(o.runs.len(), 2);
-    }
-
-    #[test]
-    fn the_profile_records_each_engines_outcome_time_and_depth() {
-        let engines: Vec<Arc<dyn Engine>> = vec![
-            Arc::new(Fake {
-                name: "slow",
-                delay_ms: 5_000,
-                verdict: Verdict::Safe,
-            }),
-            Arc::new(Fake {
-                name: "fast",
-                delay_ms: 20,
-                verdict: Verdict::Unsafe { depth: Some(7) },
-            }),
-            Arc::new(Fake {
-                name: "broken",
-                delay_ms: 0,
-                verdict: Verdict::Safe,
-            }),
-        ];
-        let (tx, rx) = mpsc::channel();
-        let o = run(&engines, &req(), Some(tx));
-        let p: Vec<_> = o
-            .profile
-            .iter()
-            .map(|r| (r.engine.as_str(), r.outcome, r.depth))
-            .collect();
-        assert_eq!(
-            p,
-            [
-                ("slow", RunOutcome::Killed, Some(3)),
-                ("fast", RunOutcome::Won, Some(7)),
-                ("broken", RunOutcome::Error, None),
-            ]
-        );
-        assert!(o.profile[1].ms >= 20 && o.profile[1].ms <= o.wall_ms);
-        assert_eq!(rx.iter().filter(|p| p.bound == Some(3)).count(), 2);
-        let json = serde_json::to_value(&o.profile[2]).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({"engine": "broken", "outcome": "error", "ms": o.profile[2].ms})
-        );
-    }
-
-    #[test]
-    fn engines_out_of_time_are_timeouts() {
-        let engines: Vec<Arc<dyn Engine>> = vec![Arc::new(Fake {
-            name: "slow",
-            delay_ms: 5_000,
-            verdict: Verdict::Safe,
-        })];
-        let mut r = req();
-        r.timeout = Duration::from_millis(50);
-        let o = run(&engines, &r, None);
-        assert_eq!(o.profile[0].outcome, RunOutcome::Timeout);
-    }
-
-    #[test]
-    fn a_stop_flag_cancels_the_run_and_is_left_alone() {
-        let engines: Vec<Arc<dyn Engine>> = vec![Arc::new(Fake {
-            name: "slow",
-            delay_ms: 5_000,
-            verdict: Verdict::Safe,
-        })];
-        let stop = AtomicBool::new(false);
-        let o = std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
-                stop.store(true, Ordering::SeqCst);
-            });
-            run_until(&engines, &req(), None, Some(&stop))
-        });
-        assert!(o.winner.is_none());
-        assert!(o.wall_ms < 2_000, "stop was not honoured: {} ms", o.wall_ms);
-        assert!(matches!(verdict(&o), Verdict::Unknown { .. }));
-        let stop = AtomicBool::new(false);
-        let fast: Vec<Arc<dyn Engine>> = vec![Arc::new(Fake {
-            name: "fast",
-            delay_ms: 0,
-            verdict: Verdict::Safe,
-        })];
-        run_until(&fast, &req(), None, Some(&stop));
-        assert!(!stop.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn contradicting_engines_are_flagged() {
-        let engines: Vec<Arc<dyn Engine>> = vec![
-            Arc::new(Fake {
-                name: "a",
-                delay_ms: 0,
-                verdict: Verdict::Safe,
-            }),
-            Arc::new(Fake {
-                name: "b",
-                delay_ms: 0,
-                verdict: Verdict::Unsafe { depth: None },
-            }),
-        ];
-        let o = run(&engines, &req(), None);
-        let definitive = o
-            .runs
-            .iter()
-            .filter(|r| {
-                r.as_ref()
-                    .map(|r| r.verdict.is_definitive())
-                    .unwrap_or(false)
-            })
-            .count();
-        if definitive == 2 {
-            assert_eq!(o.conflicts.len(), 1);
-            assert!(matches!(verdict(&o), Verdict::Unknown { .. }));
-        }
-    }
-
-    #[test]
-    fn skips_engines_that_cannot_read_the_format() {
-        let engines: Vec<Arc<dyn Engine>> = vec![Arc::new(Fake {
-            name: "btor-only",
-            delay_ms: 0,
-            verdict: Verdict::Safe,
-        })];
-        let mut r = req();
-        r.format = ModelFormat::Aiger;
-        let o = run(&engines, &r, None);
-        assert!(o.runs.is_empty());
-        assert!(matches!(verdict(&o), Verdict::Unknown { .. }));
-    }
-
-    #[test]
-    fn staged_wave_skips_delayed_engines_when_wave0_wins() {
-        let w1_launched = Arc::new(AtomicUsize::new(0));
-        let zero = Arc::new(AtomicUsize::new(0));
-        let sched = vec![
-            ScheduledEngine::immediate(Arc::new(Fake {
-                name: "fast-w0",
-                delay_ms: 20,
-                verdict: Verdict::Safe,
-            })),
-            ScheduledEngine::delayed(
-                Arc::new(CountingFake {
-                    name: "reserve-w1",
-                    delay_ms: 500,
-                    verdict: Verdict::Safe,
-                    slots: 1,
-                    launched: w1_launched.clone(),
-                    concurrent: zero.clone(),
-                    peak: zero,
-                }),
-                Duration::from_millis(500),
-            ),
-        ];
-        let o = run_scheduled(
-            &sched,
-            &req(),
-            None,
-            None,
-            None,
-            ScheduleConfig { max_slots: 4 },
-        );
-        assert_eq!(verdict(&o), Verdict::Safe);
-        assert_eq!(o.winner.as_ref().unwrap().engine, "fast-w0");
-        assert_eq!(
-            w1_launched.load(Ordering::SeqCst),
-            0,
-            "Wave-1 engine must never spawn when Wave 0 wins first"
-        );
-    }
-
-    #[test]
-    fn staged_wave_launches_reserve_and_respects_slot_cap() {
-        let launched = Arc::new(AtomicUsize::new(0));
-        let conc = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let mk = |name: &'static str, delay_ms: u64, verdict: Verdict, slots: u8| {
-            Arc::new(CountingFake {
-                name,
-                delay_ms,
-                verdict,
-                slots,
-                launched: launched.clone(),
-                concurrent: conc.clone(),
-                peak: peak.clone(),
-            }) as Arc<dyn Engine>
-        };
-        let sched = vec![
-            ScheduledEngine::immediate(mk(
-                "w0-heavy",
-                60,
-                Verdict::Unknown {
-                    reason: "gave up".into(),
-                },
-                2,
-            )),
-            ScheduledEngine::immediate(mk(
-                "w0-light",
-                500,
-                Verdict::Unknown {
-                    reason: "slow".into(),
-                },
-                1,
-            )),
-            // Cannot launch until w0-heavy frees its 2 slots under max_slots=3.
-            ScheduledEngine::delayed(
-                mk("w1-winner", 20, Verdict::Safe, 2),
-                Duration::from_millis(40),
-            ),
-        ];
-        let o = run_scheduled(
-            &sched,
-            &req(),
-            None,
-            None,
-            None,
-            ScheduleConfig { max_slots: 3 },
-        );
-        assert_eq!(verdict(&o), Verdict::Safe);
-        assert_eq!(o.winner.as_ref().unwrap().engine, "w1-winner");
-        assert_eq!(launched.load(Ordering::SeqCst), 3);
-        assert!(
-            peak.load(Ordering::SeqCst) <= 3,
-            "peak concurrent slots {} exceeded cap 3",
-            peak.load(Ordering::SeqCst)
-        );
-    }
-
-    #[test]
-    fn early_wave0_exhaustion_promotes_delayed_wave_immediately() {
-        let sched = vec![
-            ScheduledEngine::immediate(Arc::new(Fake {
-                name: "w0-abort",
-                delay_ms: 10,
-                verdict: Verdict::Unknown {
-                    reason: "node cap".into(),
-                },
-            })),
-            // Large delay: must be promoted immediately once w0-abort finishes.
-            ScheduledEngine::delayed(
-                Arc::new(Fake {
-                    name: "w1-fast",
-                    delay_ms: 15,
-                    verdict: Verdict::Safe,
-                }),
-                Duration::from_secs(5),
-            ),
-        ];
-        let o = run_scheduled(
-            &sched,
-            &req(),
-            None,
-            None,
-            None,
-            ScheduleConfig { max_slots: 4 },
-        );
-        assert_eq!(verdict(&o), Verdict::Safe);
-        assert_eq!(o.winner.as_ref().unwrap().engine, "w1-fast");
-        assert!(
-            o.wall_ms < 500,
-            "must promote delayed wave when Wave 0 empties early, got {} ms",
-            o.wall_ms
-        );
-    }
-}
+#[path = "portfolio_tests.rs"]
+mod tests;

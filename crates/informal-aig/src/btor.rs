@@ -101,6 +101,136 @@ fn dead_array_lines(m: &Model) -> Result<HashSet<u32>> {
     Ok(tainted)
 }
 
+/// Bit positions of a Btor2 bit-vector `state` in the AIG returned by
+/// [`from_btor2_raw`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Btor2StateBits {
+    /// 0-based index among all `state` declarations in file order (`BtorSim` numbering).
+    pub state_idx: usize,
+    /// Btor2 line ID.
+    pub line_id: u32,
+    /// Optional symbol name from the Btor2 file (or `s<id>` fallback).
+    pub name: String,
+    /// Bit-vector width (`> 0`).
+    pub width: usize,
+    /// Whether the Btor2 file defines an `init` line for this state.
+    pub has_init: bool,
+    /// Starting index in `Aig::latches` (LSB-first: `latch_offset..latch_offset + width`).
+    pub latch_offset: usize,
+    /// If the state has no `next` line, [`from_btor2_raw`] models its free
+    /// subsequent-cycle values as synthetic inputs starting here in `Aig::inputs`.
+    pub free_next_input_offset: Option<usize>,
+}
+
+/// Bit positions of a Btor2 bit-vector `input` in the AIG returned by
+/// [`from_btor2_raw`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Btor2InputBits {
+    /// 0-based index among all `input` declarations in file order (`BtorSim` numbering).
+    pub input_idx: usize,
+    /// Btor2 line ID.
+    pub line_id: u32,
+    /// Optional symbol name from the Btor2 file (or `i<id>` fallback).
+    pub name: String,
+    /// Bit-vector width (`> 0`).
+    pub width: usize,
+    /// Starting index in `Aig::inputs` (LSB-first: `input_offset..input_offset + width`).
+    pub input_offset: usize,
+}
+
+/// Exact mapping between a Btor2 model's `state`/`input` declarations and the
+/// flat latch/input vectors produced by [`from_btor2_raw`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Btor2BitLayout {
+    pub states: Vec<Btor2StateBits>,
+    pub inputs: Vec<Btor2InputBits>,
+    pub total_latches: usize,
+    pub total_inputs: usize,
+}
+
+/// Compute the bit layout matching [`from_btor2_raw`] so a bit-level counterexample
+/// trace can be lifted back to a `BtorSim`-checkable Btor2 witness with zero drift.
+pub fn bit_layout(m: &Model) -> Result<Btor2BitLayout> {
+    let array_tainted = dead_array_lines(m)?;
+    let bb = Blaster { m };
+    let has_init: HashSet<u32> = m
+        .with_op(Op::Init)
+        .filter(|l| !array_tainted.contains(&l.id))
+        .map(|l| l.args[0] as u32)
+        .collect();
+    let has_next: HashSet<u32> = m
+        .with_op(Op::Next)
+        .filter(|l| !array_tainted.contains(&l.id))
+        .map(|l| l.args[0] as u32)
+        .collect();
+
+    let mut states = Vec::new();
+    let mut state_idx = 0usize;
+    let mut latch_offset = 0usize;
+    for l in m.lines() {
+        if l.op != Op::State {
+            continue;
+        }
+        let idx = state_idx;
+        state_idx += 1;
+        if array_tainted.contains(&l.id) {
+            continue;
+        }
+        let width = bb.width(l)? as usize;
+        let name = l.symbol.clone().unwrap_or_else(|| format!("s{}", l.id));
+        states.push(Btor2StateBits {
+            state_idx: idx,
+            line_id: l.id,
+            name,
+            width,
+            has_init: has_init.contains(&l.id),
+            latch_offset,
+            free_next_input_offset: None,
+        });
+        latch_offset += width;
+    }
+
+    let mut inputs = Vec::new();
+    let mut input_idx = 0usize;
+    let mut input_offset = 0usize;
+    for l in m.lines() {
+        if l.op != Op::Input {
+            continue;
+        }
+        let idx = input_idx;
+        input_idx += 1;
+        if array_tainted.contains(&l.id) {
+            continue;
+        }
+        let width = bb.width(l)? as usize;
+        let name = l.symbol.clone().unwrap_or_else(|| format!("i{}", l.id));
+        inputs.push(Btor2InputBits {
+            input_idx: idx,
+            line_id: l.id,
+            name,
+            width,
+            input_offset,
+        });
+        input_offset += width;
+    }
+
+    // Match lines 215-225 of `from_btor2_raw`: states without `next` receive
+    // synthetic inputs appended in declaration order after all real inputs.
+    for st in &mut states {
+        if !has_next.contains(&st.line_id) {
+            st.free_next_input_offset = Some(input_offset);
+            input_offset += st.width;
+        }
+    }
+
+    Ok(Btor2BitLayout {
+        states,
+        inputs,
+        total_latches: latch_offset,
+        total_inputs: input_offset,
+    })
+}
+
 /// Bit-blast a Btor2 model, converting any liveness (`justice` / `fair`)
 /// properties to safety via [`crate::l2s::to_safety`].
 pub fn from_btor2(m: &Model) -> Result<Aig> {

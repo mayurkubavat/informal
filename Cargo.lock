@@ -796,6 +796,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "informal-hwmcc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "informal-aig",
+ "informal-bdd",
+ "informal-bitwuzla",
+ "informal-bmc",
+ "informal-car",
+ "informal-engine",
+ "informal-ic3",
+ "informal-imc",
+ "informal-ir",
+ "informal-liveness",
+ "informal-swarm",
+]
+
+[[package]]
 name = "informal-ic3"
 version = "0.1.0"
 dependencies = [

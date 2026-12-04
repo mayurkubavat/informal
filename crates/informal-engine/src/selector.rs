@@ -287,7 +287,7 @@ pub fn plan_for_features(
         return learned::plan_sequential_safety(engines, f, effort, timeout, cap);
     }
 
-    let config = ScheduleConfig { max_slots: cap };
+    let config = ScheduleConfig::with_slots(cap);
     let mut wave0 = select_for_features(engines, f, false, effort);
     if !portfolio::staged_enabled() {
         return PortfolioPlan {

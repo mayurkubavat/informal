@@ -654,6 +654,88 @@ pub fn aiger_witness(g: &Aig, init: &str, inputs: &[String]) -> Result<String, S
     Ok(s)
 }
 
+fn msb_bits(bits: &[bool], offset: usize, width: usize) -> String {
+    (offset..offset + width)
+        .rev()
+        .map(|i| if bits[i] { '1' } else { '0' })
+        .collect()
+}
+
+fn push_btor_assignment(out: &mut String, idx: usize, val: &str, name: &str, suffix: &str) {
+    use std::fmt::Write;
+    if !name.is_empty() && name.bytes().all(|b| !b.is_ascii_whitespace()) {
+        let _ = writeln!(out, "{idx} {val} {name}{suffix}");
+    } else {
+        let _ = writeln!(out, "{idx} {val}");
+    }
+}
+
+/// An UNSAFE certificate as a native Btor2 witness for `BtorSim` (`btorsim -c`):
+/// `sat`, `b<bad>`, `#0` (uninitialized bit-vector states, MSB-first),
+/// `@0 .. @d` (inputs, plus `#k` for any state without a `next` line), `.`.
+///
+/// The bit-level trace is replayed on `g` first so only a sound trace that
+/// holds all constraints and fires `b<bad>` at the last step is emitted.
+pub fn btor2_witness(
+    model: &informal_ir::Model,
+    g: &Aig,
+    init: &str,
+    inputs: &[String],
+) -> Result<String, String> {
+    if model.lines().any(|l| l.op == informal_ir::Op::Justice) {
+        return Err("liveness (justice) Btor2 witnesses are not supported yet".into());
+    }
+    let layout = informal_aig::btor::bit_layout(model).map_err(|e| format!("{e:#}"))?;
+    if g.latches.len() != layout.total_latches || g.inputs.len() != layout.total_inputs {
+        return Err(format!(
+            "Btor2 bit layout mismatch: AIG has {} latches/{} inputs, layout has {}/{}",
+            g.latches.len(),
+            g.inputs.len(),
+            layout.total_latches,
+            layout.total_inputs
+        ));
+    }
+    let t = trace_of(g, init, inputs)?;
+    let bad = certify::replay_unsafe_bad(g, inputs.len() - 1, &t)?;
+    let has_free_next = layout
+        .states
+        .iter()
+        .any(|s| s.free_next_input_offset.is_some());
+
+    let mut out = format!("sat\nb{bad}\n#0\n");
+    for st in &layout.states {
+        if !st.has_init {
+            let val = msb_bits(&t.init, st.latch_offset, st.width);
+            push_btor_assignment(&mut out, st.state_idx, &val, &st.name, "#0");
+        }
+    }
+    for (k, frame) in t.inputs.iter().enumerate() {
+        if k > 0 && has_free_next {
+            use std::fmt::Write;
+            let _ = writeln!(out, "#{k}");
+            let prev = &t.inputs[k - 1];
+            let suffix = format!("#{k}");
+            for st in &layout.states {
+                if let Some(off) = st.free_next_input_offset {
+                    let val = msb_bits(prev, off, st.width);
+                    push_btor_assignment(&mut out, st.state_idx, &val, &st.name, &suffix);
+                }
+            }
+        }
+        {
+            use std::fmt::Write;
+            let _ = writeln!(out, "@{k}");
+        }
+        let suffix = format!("@{k}");
+        for inp in &layout.inputs {
+            let val = msb_bits(frame, inp.input_offset, inp.width);
+            push_btor_assignment(&mut out, inp.input_idx, &val, &inp.name, &suffix);
+        }
+    }
+    out += ".\n";
+    Ok(out)
+}
+
 /// What [`write`] wrote for one verdict: the summary it leaves in the
 /// certificate directory as `<model>.cert.json`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1318,5 +1400,116 @@ mod tests {
         assert_eq!(r.latches.len(), w.circuit.latches.len());
         assert_eq!((r.bads.len(), r.constraints.len()), (1, 1));
         assert_eq!(accepted(&g, &w, &r), Ok(()));
+    }
+
+    fn verify_with_btorsim(btor_text: &str, witness_text: &str) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let sim = root.join("tools/btor2tools/build/bin/btorsim");
+        if !sim.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "informal-btor2-wit-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mpath = dir.join("model.btor2");
+        let wpath = dir.join("witness.btor2");
+        std::fs::write(&mpath, btor_text).unwrap();
+        std::fs::write(&wpath, witness_text).unwrap();
+        let out = std::process::Command::new(&sim)
+            .arg("-c")
+            .arg(&mpath)
+            .arg(&wpath)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "btorsim -c rejected witness:\n{}\nstdout: {}\nstderr: {}",
+            witness_text,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    #[test]
+    fn btor2_witness_handles_free_init_multibit_and_no_next_state() {
+        // 4-bit counter with an uninitialized free start state, an expression-initialized
+        // state, a 4-bit input, and a state without `next` (free every cycle).
+        // Bad holds when x == 0b1010 and free_reg == 0b0101 after step 2.
+        let btor_text = "\
+1 sort bitvec 1
+2 sort bitvec 4
+3 zero 1
+4 one 1
+5 input 2 din
+6 state 2 x
+7 state 2 free_reg
+8 const 2 1010
+9 const 2 0101
+10 add 2 6 5
+11 next 2 6 10
+12 eq 1 6 8
+13 eq 1 7 9
+14 and 1 12 13
+15 state 1 seen
+16 init 1 15 3
+17 next 1 15 4
+18 and 1 15 14
+19 bad 18
+";
+        let model = informal_ir::parse(btor_text).unwrap();
+        let g = informal_aig::btor::from_btor2(&model).unwrap();
+        let t = certify::find_unsafe(&g, 1, &sat, &|| false).unwrap();
+        let init: String = t.init.iter().map(|&b| if b { '1' } else { '0' }).collect();
+        let inputs: Vec<String> = t
+            .inputs
+            .iter()
+            .map(|f| f.iter().map(|&b| if b { '1' } else { '0' }).collect())
+            .collect();
+        let wit = btor2_witness(&model, &g, &init, &inputs).unwrap();
+        assert!(wit.starts_with("sat\nb0\n#0\n"), "{wit}");
+        assert!(
+            wit.contains("#1\n"),
+            "expected #1 for state without next:\n{wit}"
+        );
+        assert!(wit.contains("@0\n") && wit.contains("@1\n"), "{wit}");
+        assert!(wit.ends_with(".\n"), "{wit}");
+        verify_with_btorsim(btor_text, &wit);
+
+        // A corrupted trace must be refused.
+        let bad_init = "0".repeat(g.latches.len());
+        let bad_in = vec!["0".repeat(g.inputs.len()); 2];
+        assert!(btor2_witness(&model, &g, &bad_init, &bad_in).is_err());
+    }
+
+    #[test]
+    fn btor2_witness_confirms_repo_counter_model() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tests/models/counter.btor2");
+        let btor_text = std::fs::read_to_string(&model_path).unwrap();
+        let model = informal_ir::parse(&btor_text).unwrap();
+        let g = informal_aig::btor::from_btor2(&model).unwrap();
+        let t = certify::find_unsafe(&g, 7, &sat, &|| false).unwrap();
+        let init: String = t.init.iter().map(|&b| if b { '1' } else { '0' }).collect();
+        let inputs: Vec<String> = t
+            .inputs
+            .iter()
+            .map(|f| f.iter().map(|&b| if b { '1' } else { '0' }).collect())
+            .collect();
+        let wit = btor2_witness(&model, &g, &init, &inputs).unwrap();
+        assert!(wit.starts_with("sat\nb0\n#0\n"), "{wit}");
+        verify_with_btorsim(&btor_text, &wit);
     }
 }

@@ -611,6 +611,19 @@ pub fn check_kind_folded(
     new_sat: &dyn Fn() -> Box<dyn Sat>,
     stop: &dyn Fn() -> bool,
 ) -> Result<usize, String> {
+    check_kind_folded_paths(g, inv, true, k, new_sat, stop)
+}
+
+/// [`check_kind_folded`], with `simple_path` controlling whether pairwise
+/// even-state distinctness constraints may be added to close the step.
+pub fn check_kind_folded_paths(
+    g: &Aig,
+    inv: &[Clause],
+    simple_path: bool,
+    k: usize,
+    new_sat: &dyn Fn() -> Box<dyn Sat>,
+    stop: &dyn Fn() -> bool,
+) -> Result<usize, String> {
     if k == 0 {
         return Err("k-induction at depth 0".into());
     }
@@ -679,6 +692,7 @@ pub fn check_kind_folded(
         match e.sat.solve(&[goal]) {
             Answer::Unsat => return Ok(differ),
             Answer::Unknown => return Err("step check stopped".into()),
+            Answer::Sat if !simple_path => return Err("step fails".into()),
             Answer::Sat => {}
         }
         differ += 1;

@@ -304,6 +304,9 @@ pub struct RunContext {
     pub progress: Option<Sender<Progress>>,
     /// Optional cooperative proof-sharing hub (`Phase 2 — LemmaHub`).
     pub lemma_hub: Option<Arc<LemmaHub>>,
+    /// When true (e.g. HWMCC competition mode), engines must only report
+    /// verdicts that carry an externally checkable certificate/witness.
+    pub require_cert: bool,
 }
 
 impl RunContext {
@@ -313,6 +316,7 @@ impl RunContext {
             deadline: Instant::now() + timeout,
             progress: None,
             lemma_hub: None,
+            require_cert: false,
         }
     }
     /// Attach a shared [`LemmaHub`] to this context.
