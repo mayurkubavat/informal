@@ -83,10 +83,15 @@ step (`k` good states in a row are followed by a good one), and with fewer
 it is the base (a path of fewer than `k` steps from an initial state stays
 good). The circuit grows with `k`: `k` copies of the cone.
 
-This covers k-induction without the simple-path condition. The engine
-looks for loop-free paths only when it has to; the independent check
-counts how often it had to tell two states to differ, and when that count
-is not zero the proof has no witness circuit and the summary says so.
+This covers k-induction without the simple-path condition, as well as `k = 1`
+proofs that needed the simple-path condition (standard or clock-folded). At
+`k = 1`, the only repeated-state cycle is a self-loop (`s' == s`, which matters
+for Mealy bad outputs that depend on primary inputs); the witness circuit uses a
+stutter-gated copy of the cone that freezes its predecessor memory on self-loops
+and shifts only on genuine state changes. The engine looks for loop-free paths
+only when it has to; the independent check counts how often it had to tell two
+states to differ, and when that count is non-zero at `k >= 2`, the proof has no
+witness circuit yet and the summary says so.
 
 **Two-step invariant** (IC3 on a clock-folded model, where one step is two
 of the loaded model). The circuit remembers one state and has one more
@@ -110,7 +115,7 @@ is on step 0. On an even step the last `2k + 1` states are the path of
 
 | Verdict | Why | Summary says |
 | --- | --- | --- |
-| SAFE by k-induction that needed the simple-path condition | "The path does not repeat a state" is not a property of the last `k` states alone | `the k-induction proof needs the simple-path condition` |
+| SAFE by k-induction at `k >= 2` that needed the simple-path condition | "The path does not repeat a state" at depth `k >= 2` is not a property of the last `k` states alone (`k = 1` self-loops are certified via stutter-collapsed history) | `the k-induction proof needs the simple-path condition` |
 | SAFE or UNSAFE from an external engine (rIC3, ABC) | their own certificates are not collected | `<engine> gives no certificate` |
 | Btor2 models with an initial value given by an expression | AIGER as InFormal writes it has constant initial values only | `initial values given by expressions` |
 | Word-level BMC (`informal-wbmc`), models with arrays | no bit-level model | `informal-wbmc gives no certificate` |

@@ -81,6 +81,10 @@ pub struct EngineSpec {
     /// memory through memfd on Linux) instead of the original file.
     #[serde(default)]
     pub preprocess: bool,
+    /// Convert ASCII AIGER (`.aag`) inputs to binary AIGER before launching
+    /// (needed for tools such as ABC whose `read_aiger` rejects ASCII AIGER).
+    #[serde(default)]
+    pub binary_aiger: bool,
     /// Validate structured `{cert}` / `{cex}` output files (replaying witnesses
     /// on the original model and checking proof certificates) and withdraw any
     /// conflicting or corrupt claim (decisions D1/D8).
@@ -314,15 +318,24 @@ fn program_exists(program: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(program).is_file())
 }
 
+fn is_ascii_aiger(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut hdr = [0u8; 4];
+    f.read_exact(&mut hdr).is_ok() && &hdr == b"aag "
+}
+
 /// Load a model at bit level (bit-blasting Btor2 when needed), optionally
 /// simplify it, lower any expression latch resets into AIGER 1.9 constraints,
 /// and write binary AIGER to an anonymous in-memory file (Linux `memfd`) or
-/// temporary `.aig` file.
-fn stage_aiger(model: &Path, preprocess: bool, ctx: &RunContext) -> Result<Staged, String> {
+/// temporary `.aig` file. Returns `(staged, layout_changed)`.
+fn stage_aiger(model: &Path, preprocess: bool, ctx: &RunContext) -> Result<(Staged, bool), String> {
     if ctx.should_stop() {
         return Err(stop_reason(ctx).into());
     }
     let g = informal_aig::load(model).map_err(|e| format!("bit-blast to AIGER failed: {e:#}"))?;
+    let orig_latches = g.latches.len();
     let s = if preprocess {
         let Some((s, _)) = informal_aig::preprocess::simplify_until(&g, &|| ctx.should_stop())
         else {
@@ -336,8 +349,11 @@ fn stage_aiger(model: &Path, preprocess: bool, ctx: &RunContext) -> Result<Stage
         return Err(stop_reason(ctx).into());
     }
     let s = informal_aig::aiger::lower_expr_inits(&s);
+    let layout_changed = preprocess || s.latches.len() != orig_latches;
     let bytes = informal_aig::aiger::write_binary(&s);
-    stage_bytes(&bytes).ok_or_else(|| "staging AIGER model failed".into())
+    stage_bytes(&bytes)
+        .map(|staged| (staged, layout_changed))
+        .ok_or_else(|| "staging AIGER model failed".into())
 }
 
 #[cfg(target_os = "linux")]
@@ -428,14 +444,17 @@ impl Engine for ExternalEngine {
     fn check(&self, req: &CheckRequest, ctx: &RunContext) -> anyhow::Result<EngineResult> {
         let start = Instant::now();
         let needs_btor2_bitblast = req.format == ModelFormat::Btor2 && self.can_bitblast_btor2();
+        let needs_binary_aiger = req.format == ModelFormat::Aiger
+            && self.spec.binary_aiger
+            && is_ascii_aiger(&req.model);
         // Kept alive until the child exits: the engine reads it by path.
         // Skip staging if the binary is absent so `spawn` reports the missing
         // program immediately without spending time bit-blasting.
-        let staged = if !program_exists(&self.spec.program) {
-            None
-        } else if needs_btor2_bitblast {
+        let (staged, layout_changed) = if !program_exists(&self.spec.program) {
+            (None, false)
+        } else if needs_btor2_bitblast || needs_binary_aiger {
             match stage_aiger(&req.model, self.spec.preprocess, ctx) {
-                Ok(s) => Some(s),
+                Ok((s, changed)) => (Some(s), changed || needs_btor2_bitblast),
                 Err(reason) => {
                     return Ok(EngineResult {
                         engine: self.spec.name.clone(),
@@ -448,7 +467,7 @@ impl Engine for ExternalEngine {
             }
         } else if self.spec.preprocess {
             match stage_aiger(&req.model, true, ctx) {
-                Ok(s) => Some(s),
+                Ok((s, _)) => (Some(s), true),
                 Err(reason) if ctx.should_stop() => {
                     return Ok(EngineResult {
                         engine: self.spec.name.clone(),
@@ -458,10 +477,10 @@ impl Engine for ExternalEngine {
                         certificate: None,
                     });
                 }
-                Err(_) => None,
+                Err(_) => (None, false),
             }
         } else {
-            None
+            (None, false)
         };
         if ctx.should_stop() {
             return Ok(EngineResult {
@@ -616,7 +635,7 @@ impl Engine for ExternalEngine {
             verdict,
             &req.model,
             effective_format,
-            staged.is_some(),
+            layout_changed,
             &artifacts,
             &stdout,
             self.spec.cex_witness,

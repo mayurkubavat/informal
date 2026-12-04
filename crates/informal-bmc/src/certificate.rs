@@ -55,6 +55,62 @@ fn same(w: &mut Aig, a: Lit, b: Lit) -> Lit {
     neg(w.xor(a, b))
 }
 
+fn mux(w: &mut Aig, sel: Lit, when_true: Lit, when_false: Lit) -> Lit {
+    let t = w.and(sel, when_true);
+    let f = w.and(neg(sel), when_false);
+    or(w, t, f)
+}
+
+/// Every latch of `g` in `cone` has the same value in `a` and `b`.
+fn latches_same(w: &mut Aig, g: &Aig, cone: &[bool], a: &[Lit], b: &[Lit]) -> Lit {
+    let mut all = TRUE;
+    for l in g.latches.iter().filter(|l| cone[var(l.lit) as usize]) {
+        let eq = same(w, at(a, l.lit), at(b, l.lit));
+        all = w.and(all, eq);
+    }
+    all
+}
+
+/// Some latch of `g` in `cone` differs between `a` and `b`.
+fn latches_differ(w: &mut Aig, g: &Aig, cone: &[bool], a: &[Lit], b: &[Lit]) -> Lit {
+    neg(latches_same(w, g, cone, a, b))
+}
+
+/// Every latch of `g` in `cone` stays unchanged in the next step of `m`.
+fn stutters(w: &mut Aig, g: &Aig, cone: &[bool], m: &[Lit]) -> Lit {
+    let mut all = TRUE;
+    for l in g.latches.iter().filter(|l| cone[var(l.lit) as usize]) {
+        let eq = same(w, at(m, l.lit), at(m, l.next));
+        all = w.and(all, eq);
+    }
+    all
+}
+
+/// Every latch of `g` in `cone` in the next step of `m` equals its value in `target`.
+fn next_equals_latches(w: &mut Aig, g: &Aig, cone: &[bool], m: &[Lit], target: &[Lit]) -> Lit {
+    let mut all = TRUE;
+    for l in g.latches.iter().filter(|l| cone[var(l.lit) as usize]) {
+        let eq = same(w, at(m, l.next), at(target, l.lit));
+        all = w.and(all, eq);
+    }
+    all
+}
+
+/// Latches of `w` that hold `leaf` when `hold` is false, and keep their own
+/// value when `hold` is true (stutter-gated memory of inputs and latches in `cone`).
+fn remember_if(w: &mut Aig, g: &Aig, cone: &[bool], hold: Lit, leaf: &[Lit]) -> Vec<Lit> {
+    let mut held = vec![FALSE; g.nodes.len()];
+    for (v, n) in g.nodes.iter().enumerate() {
+        if cone[v] && matches!(n, Node::Input | Node::Latch) {
+            let h = w.latch(Init::Zero);
+            let nxt = mux(w, hold, h, leaf[v]);
+            w.latches.last_mut().expect("just added").next = nxt;
+            held[v] = h;
+        }
+    }
+    held
+}
+
 /// A new latch of `w` that starts at 0 and takes `next`.
 fn latch(w: &mut Aig, next: Lit) -> Lit {
     let l = w.latch(Init::Zero);
@@ -340,11 +396,162 @@ fn two_step_circuit(g: &Aig, clauses: &[Vec<Lit>]) -> Result<Witness, String> {
     Ok(out)
 }
 
+/// Stutter-collapsed witness circuit for a `k = 1` simple-path k-induction
+/// proof (`simple_path: true`).
+///
+/// At `k = 1`, the only repeated-state cycle is a self-loop (`s' == s`, which
+/// matters when `Bad(s, i)` depends on primary inputs). The auxiliary memory
+/// holds the most recent *distinct* predecessor `(prev_s, prev_i)` and freezes
+/// whenever `s' == s`. Before the first state change (`has_prev == 0`), the
+/// current state is still an initial state (covered by the `k = 1` base);
+/// afterward (`has_prev == 1`), `prev_s != s` steps to `s` through a good,
+/// constrained state meeting `clauses`, so every input on `s` is good by the
+/// `k = 1` simple-path step condition.
+fn stutter_kind_circuit(g: &Aig, clauses: &[Vec<Lit>]) -> Result<Witness, String> {
+    latch_clauses(g, clauses)?;
+    let cone = certify::cone(g, clauses);
+    if g.latches
+        .iter()
+        .any(|l| cone[var(l.lit) as usize] && matches!(l.init, Init::Expr(_)))
+    {
+        return Err(
+            "the k-induction proof needs the simple-path condition on expression-initialized latches, \
+             which has no witness circuit yet"
+                .into(),
+        );
+    }
+    let (mut out, now) = base(g, &cone);
+    let w = &mut out.circuit;
+    let stutter = stutters(w, g, &cone, &now);
+    let has_prev = w.latch(Init::Zero);
+    let has_prev_next = or(w, has_prev, neg(stutter));
+    w.latches.last_mut().expect("just added").next = has_prev_next;
+    let held = remember_if(w, g, &cone, stutter, &now);
+    let prev = copy(w, g, &cone, &held);
+
+    let mut p = good(w, g, &now);
+    let inv_now = holds(w, clauses, &now);
+    p = w.and(p, inv_now);
+    let init_now = initial(w, g, &cone, &now);
+    let at_init = or(w, has_prev, init_now);
+    p = w.and(p, at_init);
+    let mut body = latches_differ(w, g, &cone, &prev, &now);
+    for x in [
+        steps(w, g, &cone, &prev, &now),
+        good(w, g, &prev),
+        constrained(w, g, &prev),
+        holds(w, clauses, &prev),
+    ] {
+        body = w.and(body, x);
+    }
+    let moved = or(w, neg(has_prev), body);
+    p = w.and(p, moved);
+    w.bads = vec![neg(p)];
+    Ok(out)
+}
+
+/// Stutter-collapsed witness circuit for a `k = 1` simple-path clock-folded
+/// k-induction proof ([`certify::check_kind_folded`]).
+///
+/// Tracks step parity `odd`, the current even state `cur_e`, and the most
+/// recent *distinct* even/odd predecessor pair `(hist_e, hist_o)`. On odd-to-even
+/// transitions where the next even state equals `cur_e` (a two-step self-loop),
+/// `(has_prev, hist_e, hist_o)` hold their values; otherwise they shift to
+/// `(1, cur_e, now)`.
+fn stutter_two_step_kind_circuit(g: &Aig, clauses: &[Vec<Lit>]) -> Result<Witness, String> {
+    latch_clauses(g, clauses)?;
+    let cone = certify::cone(g, clauses);
+    if g.latches
+        .iter()
+        .any(|l| cone[var(l.lit) as usize] && matches!(l.init, Init::Expr(_)))
+    {
+        return Err(
+            "the k-induction proof needs the simple-path condition on expression-initialized latches, \
+             which has no witness circuit yet"
+                .into(),
+        );
+    }
+    let (mut out, now) = base(g, &cone);
+    let w = &mut out.circuit;
+    let odd = w.latch(Init::Zero);
+    w.latches.last_mut().expect("just added").next = neg(odd);
+
+    // `cur_e` captures `now` on even steps (`odd == 0`) and holds on odd steps (`odd == 1`).
+    let cur_e_leaf = remember_if(w, g, &cone, odd, &now);
+    let cur_e = copy(w, g, &cone, &cur_e_leaf);
+
+    // On odd steps, check whether the upcoming even state repeats `cur_e`.
+    let two_step_stutter = next_equals_latches(w, g, &cone, &now, &cur_e);
+    // Hold history on even steps (`!odd`) OR on odd steps that stutter back to `cur_e`.
+    let hold_hist = or(w, neg(odd), two_step_stutter);
+    let has_prev = w.latch(Init::Zero);
+    let has_prev_next = or(w, has_prev, neg(hold_hist));
+    w.latches.last_mut().expect("just added").next = has_prev_next;
+    let hist_e_leaf = remember_if(w, g, &cone, hold_hist, &cur_e_leaf);
+    let hist_o_leaf = remember_if(w, g, &cone, hold_hist, &now);
+    let hist_e = copy(w, g, &cone, &hist_e_leaf);
+    let hist_o = copy(w, g, &cone, &hist_o_leaf);
+
+    let hist_valid_to = |w: &mut Aig, target: &[Lit]| {
+        let mut h = latches_differ(w, g, &cone, &hist_e, target);
+        for x in [
+            steps(w, g, &cone, &hist_e, &hist_o),
+            steps(w, g, &cone, &hist_o, target),
+            good(w, g, &hist_e),
+            constrained(w, g, &hist_e),
+            holds(w, clauses, &hist_e),
+            good(w, g, &hist_o),
+            constrained(w, g, &hist_o),
+        ] {
+            h = w.and(h, x);
+        }
+        h
+    };
+
+    // Even-step body (`!odd`): `now` is an even state.
+    let mut even_ok = holds(w, clauses, &now);
+    let init_even = initial(w, g, &cone, &now);
+    let even_init = or(w, has_prev, init_even);
+    even_ok = w.and(even_ok, even_init);
+    let even_hist = hist_valid_to(w, &now);
+    let even_moved = or(w, neg(has_prev), even_hist);
+    even_ok = w.and(even_ok, even_moved);
+
+    // Odd-step body (`odd`): `cur_e` led to `now`.
+    let mut odd_ok = steps(w, g, &cone, &cur_e, &now);
+    for x in [
+        good(w, g, &cur_e),
+        constrained(w, g, &cur_e),
+        holds(w, clauses, &cur_e),
+    ] {
+        odd_ok = w.and(odd_ok, x);
+    }
+    let init_cur_e = initial(w, g, &cone, &cur_e);
+    let odd_init = or(w, has_prev, init_cur_e);
+    odd_ok = w.and(odd_ok, odd_init);
+    let odd_hist = hist_valid_to(w, &cur_e);
+    let odd_moved = or(w, neg(has_prev), odd_hist);
+    odd_ok = w.and(odd_ok, odd_moved);
+
+    let mut p = good(w, g, &now);
+    let on_even = or(w, odd, even_ok);
+    let on_odd = or(w, neg(odd), odd_ok);
+    p = w.and(p, on_even);
+    p = w.and(p, on_odd);
+    w.bads = vec![neg(p)];
+    Ok(out)
+}
+
 /// The witness circuit for a SAFE certificate on the loaded model `g`, or
 /// why there is none.
 pub fn witness_circuit(g: &Aig, cert: &Certificate) -> Result<Witness, String> {
     match cert {
         Certificate::Invariant { clauses } => kind_circuit(g, clauses, 1),
+        Certificate::KInduction {
+            k: 1,
+            clauses,
+            simple_path: true,
+        } => stutter_kind_circuit(g, clauses),
         Certificate::KInduction {
             simple_path: true, ..
         } => Err("the k-induction proof needs the simple-path condition, \
@@ -352,6 +559,11 @@ pub fn witness_circuit(g: &Aig, cert: &Certificate) -> Result<Witness, String> {
             .into()),
         Certificate::KInduction { k, clauses, .. } => kind_circuit(g, clauses, *k as usize),
         Certificate::TwoStep { clauses } => two_step_circuit(g, clauses),
+        Certificate::TwoStepKInduction {
+            k: 1,
+            clauses,
+            simple_path: true,
+        } => stutter_two_step_kind_circuit(g, clauses),
         Certificate::TwoStepKInduction {
             simple_path: true, ..
         } => Err("the k-induction proof needs the simple-path condition, \
@@ -897,15 +1109,92 @@ mod tests {
         assert_eq!((check, circuit), (Ok(0), Ok(())));
         let (check, circuit) = fold(1, &g, &[vec![clk]]);
         assert!(check.is_err() && circuit.is_err());
-        // A proof that needed loop-free paths has no circuit.
+        // A proof at k >= 2 that needed loop-free paths still has no circuit.
         let sp = Certificate::TwoStepKInduction {
-            k: 1,
+            k: 2,
             clauses: vec![],
             simple_path: true,
         };
         assert!(witness_circuit(&g, &sp)
             .unwrap_err()
             .contains("simple-path"));
+    }
+
+    /// A model with a Mealy bad output (depends on input `i`) and a self-looping
+    /// unreachable latch state `x = 1`:
+    /// - `x` starts at 0; `x' = x` (so `x` stays 0 on every reachable trace,
+    ///   and `x = 1` self-loops forever).
+    /// - `bad = x & i`.
+    ///
+    /// Plain 1-induction fails (`x = 1, i = 0` is good and steps to `x = 1, i = 1`
+    /// which is bad), while `k = 1` simple-path k-induction succeeds (`x_0 != x_1`
+    /// eliminates the self-loop!). The stutter-collapsed witness circuit must
+    /// pass every Certifaiger obligation on this safe model and fail if `bad`
+    /// becomes reachable.
+    #[test]
+    fn stutter_k1_simple_path_witness_certifies_mealy_self_loop_and_rejects_unsafe() {
+        let mut g = Aig::new();
+        let i = g.input();
+        let x = g.latch(Init::Zero);
+        let toggle = g.latch(Init::Zero);
+        g.set_next(x, x);
+        // `toggle` can either stutter (`i = 0`) or flip (`i = 1`), exercising both
+        // stutter and non-stutter transitions on reachable traces.
+        let t_next = g.xor(toggle, i);
+        g.set_next(toggle, t_next);
+        let bad = g.and(x, i);
+        g.bads.push(bad);
+
+        let never = || false;
+        // Plain 1-induction fails; simple-path 1-induction succeeds with differ > 0.
+        assert!(certify::check_kind_paths(&g, &[], false, 1, &sat, &never).is_err());
+        let differ = certify::check_kind_paths(&g, &[], true, 1, &sat, &never).unwrap();
+        assert!(differ > 0, "expected simple-path constraint to be required");
+
+        // Stutter-collapsed witness circuit passes all Certifaiger checks!
+        let sp_k1 = Certificate::KInduction {
+            k: 1,
+            clauses: vec![],
+            simple_path: true,
+        };
+        assert_eq!(check(&g, &sp_k1), Ok(()));
+        // Round-trip through binary AIGER witness file.
+        let wit = witness_circuit(&g, &sp_k1).unwrap();
+        let bytes = witness_file(&g, &wit, "mealy_stutter.aig");
+        let parsed = aiger::read(&bytes).unwrap();
+        assert_eq!(accepted(&g, &wit, &parsed), Ok(()));
+
+        // If `x` can become 1 (unsafe!), the witness circuit MUST fail.
+        let mut u = g.clone();
+        u.set_next(x, i);
+        assert!(check(&u, &sp_k1).is_err());
+
+        // Folded (two-step) k = 1 simple-path variant with a toggling clock:
+        let mut gf = Aig::new();
+        let fi = gf.input();
+        let clk = gf.latch(Init::Zero);
+        let fx = gf.latch(Init::Zero);
+        let ft = gf.latch(Init::Zero);
+        gf.set_next(clk, neg(clk));
+        gf.set_next(fx, fx);
+        // `ft` updates only on odd steps (clk == 1) and can either stutter or flip.
+        let step_en = gf.and(clk, fi);
+        let ft_next = gf.xor(ft, step_en);
+        gf.set_next(ft, ft_next);
+        let fbad = gf.and(fx, fi);
+        gf.bads.push(fbad);
+        let phase = vec![vec![neg(clk)]];
+        let fdiffer = certify::check_kind_folded(&gf, &phase, 1, &sat, &never).unwrap();
+        assert!(fdiffer > 0, "expected folded simple-path to be required");
+        let sp_f1 = Certificate::TwoStepKInduction {
+            k: 1,
+            clauses: phase.clone(),
+            simple_path: true,
+        };
+        assert_eq!(check(&gf, &sp_f1), Ok(()));
+        let mut uf = gf.clone();
+        uf.set_next(fx, fi);
+        assert!(check(&uf, &sp_f1).is_err());
     }
 
     #[test]

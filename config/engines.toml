@@ -49,7 +49,9 @@ depth = 'found a counterexample at depth (\d+)'
 [[engine]]
 name = "ric3"
 program = "ric3"
-args = ["check", "--ui", "false", "--cex", "--cert", "{cert}", "{model}", "portfolio"]
+args = ["check", "--ui", "false", "--cex", "--cert", "{cert}", "{model}", "portfolio", "--config", "bl_hwmcc"]
+# --config bl_hwmcc selects rIC3's certified HWMCC portfolio (its default
+# bl_default enables `kind --simple-path`, which panics when `--cert` is set).
 # --cert writes a proof certificate on UNSAT and a counterexample witness on SAT.
 cex_witness = true
 validate_files = true
@@ -128,11 +130,11 @@ unsafe = '(?m)^v\s*$'
 # commands). The prefix is needed for HWMCC AIGER 1.9 files: `fold` turns
 # invariant constraints into the property (without it ABC checks constraint
 # outputs as properties and reports false bugs), and `logic; undc; strash;
-# zero` makes don't-care latch inits nondeterministic instead of 0. ABC's
-# ASCII reader rejects .aag files with a bad-state section; that reads as
-# unknown, not a wrong verdict. When invoked on a Btor2 model, bit-level
-# AIGER engines automatically receive a bit-blasted binary AIGER 1.9 model
-# with expression latch initializers lowered to AIGER constraints.
+# zero` makes don't-care latch inits nondeterministic instead of 0. Setting
+# `binary_aiger = true` stages ASCII `.aag` inputs as binary AIGER 1.9 for
+# `read_aiger`. When invoked on a Btor2 model, bit-level AIGER engines also
+# receive a bit-blasted binary AIGER 1.9 model with expression latch
+# initializers lowered to AIGER constraints.
 [[engine]]
 name = "abc-pdr"
 program = "abc"
@@ -141,6 +143,7 @@ args = ["-c", "read_aiger {model}; logic; undc; strash; zero; fold; pdr; write_c
 # when undc/zero/fold changed the inputs or latches it does not fit the
 # model, informal says so in the engine log and falls back to a BMC re-run.
 cex_witness = true
+binary_aiger = true
 formats = ["aiger"]
 domain = "bit-level"
 kind = "ic3"
@@ -157,6 +160,7 @@ depth = 'was asserted in frame (\d+)'
 name = "abc-pdr-pp"
 program = "abc"
 args = ["-c", "read_aiger {model}; logic; undc; strash; zero; fold; pdr"]
+binary_aiger = true
 formats = ["aiger"]
 domain = "bit-level"
 kind = "ic3"
@@ -173,6 +177,7 @@ name = "abc-bmc3"
 program = "abc"
 args = ["-c", "read_aiger {model}; logic; undc; strash; zero; fold; bmc3 -T 3600; write_cex -a -t {cex}"]
 cex_witness = true
+binary_aiger = true
 formats = ["aiger"]
 domain = "bit-level"
 kind = "bmc"
@@ -186,6 +191,7 @@ name = "abc-int"
 program = "abc"
 args = ["-c", "read_aiger {model}; logic; undc; strash; zero; fold; int; write_cex -a -t {cex}"]
 cex_witness = true
+binary_aiger = true
 formats = ["aiger"]
 domain = "bit-level"
 kind = "interpolation"

@@ -206,7 +206,22 @@ def run(args):
 
     budget = round(mem_bytes(args.mem) * 0.9 / (1 << 30), 2)
     high = str(int(mem_bytes(args.mem) * 0.9))
-    each = [] if args.config == "portfolio" else ["--each", "--only", args.config]
+    presets = {
+        "portfolio": ([], {}),
+        "inhouse": (["--engines", "/dev/null"], {}),
+        "inhouse-nofold": (["--engines", "/dev/null"], {"INFORMAL_FOLD": "0"}),
+        "inhouse-nocert": (["--engines", "/dev/null"], {"INFORMAL_NO_CERT": "1"}),
+        "inhouse-core6": (
+            [
+                "--engines", "/dev/null",
+                "--only",
+                "informal-bmc,informal-bmc-10,informal-bmc-65,informal-kind,informal-ic3-mt,informal-kind-ic3",
+            ],
+            {},
+        ),
+    }
+    each, extra_env = presets.get(args.config, (["--each", "--only", args.config], {}))
+    run_env = {**os.environ, **extra_env} if extra_env else None
     lock = threading.Lock()
     stop = threading.Event()
     work = os.path.join(out, ".work")
@@ -225,7 +240,7 @@ def run(args):
                binary, "--mem-gb", str(budget), "bench", os.path.join(d, "m"), *each,
                "--timeout", str(args.timeout), "--jobs", "1", "--db", os.path.join(d, "runs.jsonl")]
         t0 = time.time()
-        p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+        p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, env=run_env)
         # The scope lives as long as any process in it: an engine child that
         # outlived informal (seen with abc after a portfolio's time limit)
         # would hold its memory and CPU through the following models.

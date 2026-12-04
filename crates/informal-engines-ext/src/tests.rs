@@ -379,6 +379,31 @@ fn abc_checks_btor2_models_including_expr_init() {
 }
 
 #[test]
+fn stages_ascii_aiger_to_binary_when_binary_aiger_requested() {
+    let toml = r#"
+[[engine]]
+name = "fake-binary-aiger"
+program = "sh"
+args = ["-c", "head -c 4 \"$1\" | grep -qx 'aig ' && echo SAFE || echo BADHDR", "sh", "{model}"]
+formats = ["aiger"]
+binary_aiger = true
+proves = true
+[engine.patterns]
+safe = '(?m)^SAFE$'
+"#;
+    let e = parse_config(toml).unwrap().remove(0);
+    let req = CheckRequest::new(
+        models().join("clocked_safe.aag"),
+        ModelFormat::Aiger,
+        Duration::from_secs(5),
+    );
+    let r = e
+        .check(&req, &RunContext::new(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(r.verdict, Verdict::Safe);
+}
+
+#[test]
 fn stop_reason_distinguishes_cancel_from_timeout() {
     let ctx_timeout = RunContext::new(Duration::from_millis(0));
     assert_eq!(stop_reason(&ctx_timeout), "timeout");
