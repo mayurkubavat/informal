@@ -202,27 +202,14 @@ fn native_engines(only: &[String]) -> Result<Vec<Arc<dyn Engine>>> {
     Ok(engines)
 }
 
-fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
+fn write_output(dest: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
     }
-    let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("cert");
-    let tmp = dest.with_file_name(format!(
-        ".{file_name}.informal-hwmcc-{}.tmp",
-        std::process::id()
-    ));
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("writing {}", tmp.display()));
-    }
-    if let Err(e) = std::fs::rename(&tmp, dest) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("moving witness into {}", dest.display()));
-    }
-    Ok(())
+    std::fs::write(dest, bytes).with_context(|| format!("writing {}", dest.display()))
 }
 
 fn emit_unsat_cert(
@@ -245,8 +232,16 @@ fn emit_unsat_cert(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("model.aig");
-    let bytes = certificate::witness_file(&g, &w, name);
-    write_atomic(dest, &bytes)
+    let ascii = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("aag"));
+    let bytes = if ascii {
+        certificate::witness_file_ascii(&g, &w, name).into_bytes()
+    } else {
+        certificate::witness_file(&g, &w, name)
+    };
+    write_output(dest, &bytes)
 }
 
 fn emit_sat_cert(
@@ -274,7 +269,7 @@ fn emit_sat_cert(
             certificate::btor2_witness(&model, &g, init, inputs).map_err(|e| anyhow::anyhow!(e))?
         }
     };
-    write_atomic(dest, text.as_bytes())
+    write_output(dest, text.as_bytes())
 }
 
 fn run(args: Args) -> Result<&'static str> {

@@ -9,7 +9,7 @@ Self-contained competition build (`informal-hwmcc`) and Ubuntu 24.04 Docker pack
   informal-hwmcc <benchmark.aig> <cert.sat> <cert.unsat>
   ```
   Prints exactly one line to `stdout`:
-  - `unsat` — writes a Certifaiger witness circuit (`aiger` binary with `WITNESS b0` symbol mapping) to `<cert.unsat>`
+  - `unsat` — writes a Certifaiger witness circuit (`WITNESS b0` symbol mapping) to `<cert.unsat>` in binary `.aig` or ASCII `.aag` format matching the output path extension
   - `sat` — writes an `aigsim`-checkable AIGER witness trace to `<cert.sat>`
   - `unknown` — emitted on timeout, memout, conflict, or if no externally certifiable proof/witness is obtained
 
@@ -19,7 +19,9 @@ Self-contained competition build (`informal-hwmcc`) and Ubuntu 24.04 Docker pack
   ```
   Prints `unsat`, `sat` (writing a native `BtorSim` `btorsim -c` witness to `<cert.sat>`), or `unknown`.
 
-All solver diagnostics go strictly to `stderr`; `-` or empty string omits a witness path. The binary runs from any working directory without external config files and writes witnesses atomically with zero leftover temporary files.
+All solver diagnostics go strictly to `stderr`; `-` or empty string omits a witness path. The binary runs from any working directory (including read-only `/` under `benchexec`/`runexec`) without external config files and creates zero temporary files.
+
+See [SYSTEM_DESCRIPTION.md](SYSTEM_DESCRIPTION.md) for the solver description and [SUBMISSION.md](SUBMISSION.md) for the HWMCC registration playbook and official organizer test harness commands.
 
 ## Certified-Only Safety Guarantees
 

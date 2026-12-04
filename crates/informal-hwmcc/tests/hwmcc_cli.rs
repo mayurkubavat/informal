@@ -332,5 +332,27 @@ aag 4 1 1 0 2 1
     assert_eq!(String::from_utf8_lossy(&out.stdout), "unsat\n");
     assert!(unsat_out.is_file());
     verify_certifaiger(&model, &unsat_out);
+
+    // Also verify `.aag` extension produces ASCII AIGER per HWMCC CLI spec.
+    let unsat_aag = dir.join("stutter.unsat.aag");
+    let out_aag = Command::new(bin)
+        .current_dir(std::env::temp_dir())
+        .arg(&model)
+        .arg(&sat_out)
+        .arg(&unsat_aag)
+        .arg("--only")
+        .arg("informal-kind")
+        .arg("--timeout")
+        .arg("30")
+        .output()
+        .unwrap();
+    assert!(out_aag.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_aag.stdout), "unsat\n");
+    let text = std::fs::read_to_string(&unsat_aag).unwrap();
+    assert!(
+        text.starts_with("aag "),
+        "expected ASCII AIGER header for .aag output"
+    );
+    verify_certifaiger(&model, &unsat_aag);
     let _ = std::fs::remove_dir_all(&dir);
 }

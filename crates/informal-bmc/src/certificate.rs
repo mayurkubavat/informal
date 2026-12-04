@@ -576,14 +576,7 @@ pub fn witness_circuit(g: &Aig, cert: &Certificate) -> Result<Witness, String> {
     }
 }
 
-/// A witness circuit for the model `g` as a binary AIGER file for
-/// Certifaiger: the circuit, the model's literal for each shared input and
-/// latch in the symbol table (`i0 = 2`), and a comment that names the
-/// model. The literals are those of the model's file, where inputs and
-/// then latches are numbered from 2 in order: the same as in `g` for a
-/// model read from AIGER, not for one bit-blasted from Btor2.
-pub fn witness_file(g: &Aig, w: &Witness, model_name: &str) -> Vec<u8> {
-    let mut out = aiger::write_binary(&w.circuit);
+fn witness_metadata(g: &Aig, w: &Witness, model_name: &str) -> String {
     let mut in_file = std::collections::HashMap::new();
     for (k, &i) in g.inputs.iter().enumerate() {
         in_file.insert(i, 2 * (k + 1));
@@ -599,7 +592,26 @@ pub fn witness_file(g: &Aig, w: &Witness, model_name: &str) -> Vec<u8> {
         text += &format!("l{k} = {}\n", in_file[l]);
     }
     text += &format!("c\nWITNESS b0 {model_name}\nwritten by InFormal\n");
-    out.extend(text.bytes());
+    text
+}
+
+/// A witness circuit for the model `g` as a binary AIGER file for
+/// Certifaiger: the circuit, the model's literal for each shared input and
+/// latch in the symbol table (`i0 = 2`), and a comment that names the
+/// model. The literals are those of the model's file, where inputs and
+/// then latches are numbered from 2 in order: the same as in `g` for a
+/// model read from AIGER, not for one bit-blasted from Btor2.
+pub fn witness_file(g: &Aig, w: &Witness, model_name: &str) -> Vec<u8> {
+    let mut out = aiger::write_binary(&w.circuit);
+    out.extend(witness_metadata(g, w, model_name).bytes());
+    out
+}
+
+/// [`witness_file`] in ASCII AIGER (`.aag`) format, used when the HWMCC
+/// `<certificate.unsat>` output path ends in `.aag`.
+pub fn witness_file_ascii(g: &Aig, w: &Witness, model_name: &str) -> String {
+    let mut out = aiger::write_ascii(&w.circuit);
+    out += &witness_metadata(g, w, model_name);
     out
 }
 

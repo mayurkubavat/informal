@@ -193,6 +193,17 @@ run_aig_safe clocked_2step "${MODELS_DIR}/clocked_safe.aag"
 run_aig_safe delay_kind "${MODELS_DIR}/delay_safe.aag"
 run_aig_safe split_safe "${MODELS_DIR}/split_safe.aag"
 
+# Verify `.aag` output path produces ASCII AIGER per HWMCC CLI spec.
+aag_out="${WORK}/stuck_latch.unsat.aag"
+aag_res="$(cd /tmp && "$BIN" "${MODELS_DIR}/stuck_latch_safe.aag" "${WORK}/aag.sat" "$aag_out" --timeout 30)"
+if [ "$aag_res" != "unsat" ] || ! head -n 1 "$aag_out" | grep -q '^aag '; then
+    echo "FAIL: stuck_latch_aag: expected unsat + ASCII 'aag ' header" >&2
+    exit 1
+fi
+verify_certifaiger "${MODELS_DIR}/stuck_latch_safe.aag" "$aag_out"
+echo "  PASS [aiger-unsat] stuck_latch_aag (ASCII .aag + certifaiger+kissat verified)"
+passed=$((passed + 1))
+
 cat > "${WORK}/stutter_k1.aag" <<'EOF'
 aag 4 1 1 0 2 1
 2
