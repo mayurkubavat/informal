@@ -251,6 +251,51 @@ export function renderSchematicSvg(
   return out.join("\n");
 }
 
+function kindTag(kind: SchematicNodeView["kind"]): string {
+  switch (kind) {
+    case "register":
+      return "FF";
+    case "mux":
+      return "MUX";
+    case "input":
+      return "IN";
+    case "target":
+      return "CHK";
+    case "const":
+      return "CONST";
+    default:
+      return "COMB";
+  }
+}
+
+function collectCanvasPath(focusId: string | null, edges: PositionedEdge[]): { nodes: Set<string>; edges: Set<string> } {
+  const nodes = new Set<string>();
+  const edgeIds = new Set<string>();
+  if (!focusId) return { nodes, edges: edgeIds };
+  nodes.add(focusId);
+  const walk = (dir: "up" | "down") => {
+    const q = [focusId];
+    const seen = new Set<string>([focusId]);
+    while (q.length) {
+      const cur = q.shift()!;
+      for (const e of edges) {
+        const hit = dir === "up" ? e.target === cur : e.source === cur;
+        if (!hit) continue;
+        edgeIds.add(e.id);
+        const nxt = dir === "up" ? e.source : e.target;
+        nodes.add(nxt);
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          q.push(nxt);
+        }
+      }
+    }
+  };
+  walk("up");
+  walk("down");
+  return { nodes, edges: edgeIds };
+}
+
 export function SchematicView({
   tabs,
   graph,
@@ -283,6 +328,7 @@ export function SchematicView({
   const [scale, setScale] = useState(1);
   const [pan, setPan] = useState({ x: 16, y: 16 });
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const dragging = useRef<{ x0: number; y0: number; px: number; py: number } | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -384,12 +430,18 @@ export function SchematicView({
     ctx.translate(pan.x, pan.y);
     ctx.scale(scale, scale);
 
+    const focusId = hoveredNodeId ?? selectedNodeId;
+    const activePath = collectCanvasPath(focusId, laid.edges);
+
     // Draw orthogonal nets
     for (const e of laid.edges) {
       if (e.points.length < 2) continue;
-      const hi = selectedNodeId !== null && (e.source === selectedNodeId || e.target === selectedNodeId);
-      ctx.strokeStyle = hi ? valCol : e.causal ? wireCausal : wireMuted;
-      ctx.lineWidth = e.causal || hi ? 2.1 : e.width > 1 ? 1.7 : 1.15;
+      const onPath = activePath.edges.has(e.id);
+      const dimmed = hoveredNodeId !== null && !onPath;
+      ctx.save();
+      if (dimmed) ctx.globalAlpha = 0.28;
+      ctx.strokeStyle = onPath ? valCol : e.causal ? wireCausal : wireMuted;
+      ctx.lineWidth = e.causal || onPath ? 2.1 : e.width > 1 ? 1.7 : 1.15;
       ctx.beginPath();
       e.points.forEach((pt, idx) => {
         if (idx === 0) ctx!.moveTo(pt.x, pt.y);
@@ -405,15 +457,26 @@ export function SchematicView({
         ctx.fill();
         ctx.stroke();
       }
+      ctx.restore();
     }
 
     // Draw RTL symbol nodes
+    const tagBg = dark ? "#2a2926" : "#efede7";
+    const tagText = dark ? "#c9c5bc" : "#534f47";
+    const valPillBg = dark ? "rgba(92, 168, 161, 0.16)" : "#eef5f4";
+    const valPillStroke = dark ? "rgba(92, 168, 161, 0.45)" : "#b8d5d2";
+
     ctx.font = '600 11px "IBM Plex Mono", ui-monospace, monospace';
     for (const n of laid.nodes) {
       const isSel = n.id === selectedNodeId;
+      const isHov = n.id === hoveredNodeId;
+      const dimmed = hoveredNodeId !== null && !activePath.nodes.has(n.id);
+      ctx.save();
+      if (dimmed) ctx.globalAlpha = 0.45;
+
       ctx.fillStyle = n.hotspot ? hotspotFill : n.causal ? causalFill : nodeFill;
-      ctx.strokeStyle = isSel ? valCol : n.hotspot ? hotspotStroke : n.causal ? wireCausal : nodeStroke;
-      ctx.lineWidth = isSel ? 2.4 : n.hotspot || n.causal ? 1.8 : 1.2;
+      ctx.strokeStyle = isSel || isHov ? valCol : n.hotspot ? hotspotStroke : n.causal ? wireCausal : nodeStroke;
+      ctx.lineWidth = isSel ? 2.3 : isHov ? 1.9 : n.hotspot || n.causal ? 1.7 : 1.2;
 
       ctx.beginPath();
       if (n.kind === "mux") {
@@ -435,7 +498,7 @@ export function SchematicView({
         // Target check flag
         ctx.roundRect(n.x, n.y + 2, n.w, n.h - 4, 6);
       } else {
-        ctx.roundRect(n.x, n.y, n.w, n.h, n.kind === "register" ? 3 : 8);
+        ctx.roundRect(n.x, n.y, n.w, n.h, n.kind === "register" ? 4 : 7);
       }
       ctx.fill();
       ctx.stroke();
@@ -449,12 +512,39 @@ export function SchematicView({
         ctx.stroke();
       }
 
-      // Port pin labels
+      // Port pin labels & subtle terminal dots
       ctx.font = '9.5px "IBM Plex Mono", ui-monospace, monospace';
-      ctx.fillStyle = wireMuted;
       for (const p of n.laidPorts) {
+        ctx.fillStyle = bg;
+        ctx.strokeStyle = isSel || isHov ? valCol : nodeStroke;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(n.x + p.x, n.y + p.y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = wireMuted;
         ctx.textAlign = p.dir === "in" ? "left" : "right";
-        ctx.fillText(p.label, n.x + (p.dir === "in" ? 5 : n.w - 5), n.y + p.y + 3);
+        ctx.fillText(p.label, n.x + (p.dir === "in" ? 6 : n.w - 6), n.y + p.y + 3);
+      }
+
+      // Typed kind micro-badge top-left (except compact mux trapezoid)
+      if (n.kind !== "mux" && !n.power_domain) {
+        const tag = kindTag(n.kind);
+        ctx.font = '600 8px "IBM Plex Mono", ui-monospace, monospace';
+        const tw = Math.max(20, tag.length * 5.2 + 8);
+        const tx = n.x + 6;
+        const ty = n.y - 10;
+        ctx.fillStyle = tagBg;
+        ctx.strokeStyle = dark ? "#3f3d37" : "#d8d3c8";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(tx, ty, tw, 12, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = tagText;
+        ctx.textAlign = "center";
+        ctx.fillText(tag, tx + tw / 2, ty + 8.5);
       }
 
       // Node main label
@@ -484,19 +574,31 @@ export function SchematicView({
         ctx.fillText(n.power_domain, bx + bw / 2, by + 9);
       }
 
-      // Live trace value at cursor cycle
+      // Live trace value pill at cursor cycle
       const liveVal = n.signal
         ? activeTraceValues[n.signal] ?? activeTraceValues[n.signal.split(".").pop() ?? ""]
         : undefined;
       if (liveVal) {
-        ctx.font = '10px "IBM Plex Mono", ui-monospace, monospace';
+        ctx.font = '600 9.5px "IBM Plex Mono", ui-monospace, monospace';
+        const pw = Math.max(30, liveVal.length * 6 + 10);
+        const px = n.x + n.w / 2 - pw / 2;
+        const py = n.y + n.h + 4;
+        ctx.fillStyle = valPillBg;
+        ctx.strokeStyle = valPillStroke;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, 15, 3);
+        ctx.fill();
+        ctx.stroke();
         ctx.fillStyle = valCol;
-        ctx.fillText(liveVal, n.x + n.w / 2, n.y + n.h + 12);
+        ctx.textAlign = "center";
+        ctx.fillText(liveVal, n.x + n.w / 2, py + 10.5);
       }
+      ctx.restore();
     }
 
     ctx.restore();
-  }, [laid, scale, pan, selectedNodeId, activeTraceValues, darkProp]);
+  }, [laid, scale, pan, selectedNodeId, hoveredNodeId, activeTraceValues, darkProp]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!laid || !canvasRef.current) return;
@@ -518,16 +620,23 @@ export function SchematicView({
     <div className="schematic-pane">
       {tabs && <div className="strip">{tabs}</div>}
       <div className="trace-bar schematic-bar">
-        <span className="strip-summary">
-          COI Schematic{graph ? `: ${graph.property} · ${graph.nodes.length} nodes · ${maxDepth} stage${maxDepth === 1 ? "" : "s"}` : ""}
+        <span
+          className="strip-summary ellipsis"
+          title={
+            graph
+              ? `COI Schematic: ${graph.property} · ${graph.nodes.length} nodes · ${maxDepth} stage${maxDepth === 1 ? "" : "s"}`
+              : "COI Schematic"
+          }
+        >
+          {graph ? `${graph.property} · ${graph.nodes.length} nodes` : "COI Schematic"}
         </span>
         {activeTraceCycle !== null && (
-          <span className="source-live-badge mono">● Values @C{activeTraceCycle}</span>
+          <span className="source-live-badge mono">● @C{activeTraceCycle}</span>
         )}
         <span className="spacer" />
         <span className="schematic-legend small">
-          <span className="leg-dot leg-causal" /> Causal path
-          <span className="leg-dot leg-hotspot" /> Arith hotspot
+          <span className="leg-dot leg-causal" /> Causal
+          <span className="leg-dot leg-hotspot" /> Hotspot
         </span>
         <span className="zoom">
           <button
@@ -552,9 +661,6 @@ export function SchematicView({
             +
           </button>
         </span>
-        <button className="btn small" onClick={fitToView} disabled={!laid}>
-          Fit
-        </button>
         {onPopOut && (
           <button className="btn small" onClick={onPopOut} title="Pop schematic out into a secondary window">
             ↗
@@ -625,23 +731,71 @@ export function SchematicView({
           <canvas
             ref={canvasRef}
             role="img"
+            style={{ cursor: hoveredNodeId ? "pointer" : undefined }}
             aria-label={`RTL cone schematic for ${graph?.property ?? "property"}, ${laid.nodes.length} nodes`}
             onClick={handleCanvasClick}
             onPointerDown={(e) => {
               dragging.current = { x0: e.clientX, y0: e.clientY, px: pan.x, py: pan.y };
             }}
             onPointerMove={(e) => {
-              if (!dragging.current) return;
-              const dx = e.clientX - dragging.current.x0;
-              const dy = e.clientY - dragging.current.y0;
-              if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
-                setPan({ x: dragging.current.px + dx, y: dragging.current.py + dy });
+              if (dragging.current) {
+                const dx = e.clientX - dragging.current.x0;
+                const dy = e.clientY - dragging.current.y0;
+                if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+                  setPan({ x: dragging.current.px + dx, y: dragging.current.py + dy });
+                }
+                return;
               }
+              if (!laid || !canvasRef.current) return;
+              const r = canvasRef.current.getBoundingClientRect();
+              const gx = (e.clientX - r.left - pan.x) / scale;
+              const gy = (e.clientY - r.top - pan.y) / scale;
+              const hit = laid.nodes.find((n) => gx >= n.x - 10 && gx <= n.x + n.w && gy >= n.y && gy <= n.y + n.h);
+              setHoveredNodeId((prev) => (prev === (hit?.id ?? null) ? prev : (hit?.id ?? null)));
+            }}
+            onPointerLeave={() => {
+              dragging.current = null;
+              setHoveredNodeId(null);
             }}
             onPointerUp={() => {
               dragging.current = null;
             }}
           />
+          <div className="schematic-floating-zoom" role="group" aria-label="Schematic canvas zoom">
+            <button
+              type="button"
+              className="schem-zoom-btn mono"
+              aria-label="Zoom out schematic"
+              title="Zoom out"
+              onClick={() => setScale((s) => Math.max(0.25, Math.round((s / 1.15) * 100) / 100))}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="schem-zoom-btn schem-zoom-pct mono"
+              title="Reset zoom to 100%"
+              onClick={() => {
+                setScale(1);
+                setPan({ x: 16, y: 16 });
+              }}
+            >
+              {Math.round(scale * 100)}%
+            </button>
+            <button
+              type="button"
+              className="schem-zoom-btn mono"
+              aria-label="Zoom in schematic"
+              title="Zoom in"
+              onClick={() => setScale((s) => Math.min(2.5, Math.round((s * 1.15) * 100) / 100))}
+            >
+              +
+            </button>
+            <span className="schem-zoom-sep" aria-hidden="true" />
+            <button type="button" className="schem-zoom-btn schem-zoom-fit" onClick={fitToView} disabled={!laid}>
+              Fit
+            </button>
+          </div>
           {/* Accessible DOM node summary list for keyboard & screen-reader users */}
           <ul className="sr-only" aria-label="Schematic nodes">
             {laid.nodes.map((n) => (

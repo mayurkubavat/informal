@@ -145,7 +145,7 @@ export function DesignTree({
                   )}
                 </span>
                 <span className="mono sig-width">{s.width || "?"}</span>
-                <span className="sig-kind">{signalKind(s)}</span>
+                <span className="sig-kind" data-kind={signalKind(s)}>{signalKind(s)}</span>
               </div>
             );
           })}

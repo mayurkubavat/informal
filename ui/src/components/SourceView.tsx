@@ -39,17 +39,21 @@ class FocusLinePrefixWidget extends WidgetType {
 }
 
 class TraceInlineValueWidget extends WidgetType {
-  constructor(readonly summary: string) {
+  constructor(
+    readonly compact: string,
+    readonly fullTooltip: string,
+  ) {
     super();
   }
   eq(other: TraceInlineValueWidget): boolean {
-    return this.summary === other.summary;
+    return this.compact === other.compact && this.fullTooltip === other.fullTooltip;
   }
   toDOM(): HTMLElement {
     const span = document.createElement("span");
     span.className = "cm-trace-inline mono";
     span.setAttribute("data-testid", "cm-trace-inline");
-    span.textContent = `  /* ${this.summary} */`;
+    span.title = this.fullTooltip;
+    span.textContent = this.compact;
     return span;
   }
 }
@@ -240,8 +244,13 @@ export function SourceView({
             if (seen.size >= 4) break;
           }
           if (seen.size > 0) {
-            const summary = `${Array.from(seen).join(", ")} @C${activeTraceCycle}`;
-            builder.add(line.to, line.to, Decoration.widget({ widget: new TraceInlineValueWidget(summary), side: 1 }));
+            const entries = Array.from(seen);
+            const fullTooltip = `${entries.join(", ")} @C${activeTraceCycle}`;
+            const cap = codePart.length > 48 ? 1 : 2;
+            const shown = entries.slice(0, cap).join(" · ");
+            const extra = entries.length > cap ? ` +${entries.length - cap}` : "";
+            const compact = `${shown}${extra} @C${activeTraceCycle}`;
+            builder.add(line.to, line.to, Decoration.widget({ widget: new TraceInlineValueWidget(compact, fullTooltip), side: 1 }));
           }
         }
       }
