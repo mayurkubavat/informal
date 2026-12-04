@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { CommandPalette, type PaletteCommand } from "./CommandPalette";
+import { CommandPalette, splitShortcut, type PaletteCommand } from "./CommandPalette";
 
 describe("CommandPalette", () => {
   const mkCommands = (spy: () => void): PaletteCommand[] => [
@@ -67,5 +67,25 @@ describe("CommandPalette", () => {
       </div>,
     );
     expect(trigger).toHaveFocus();
+  });
+
+  it("groups commands under section headings, promotes recent commands, and splits shortcuts into keycaps", () => {
+    window.localStorage?.removeItem("informal-palette-recent");
+    const runSpy = vi.fn();
+    const closeSpy = vi.fn();
+    const { rerender } = render(<CommandPalette open={true} commands={mkCommands(runSpy)} onClose={closeSpy} />);
+
+    expect(screen.getByRole("group", { name: "Prove" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Layout" })).toBeInTheDocument();
+    expect(splitShortcut("Ctrl+Shift+A")).toEqual(["Ctrl", "Shift", "A"]);
+    expect(splitShortcut("⇧⌘R")).toEqual(["⇧", "⌘", "R"]);
+
+    // Execute c2 so it becomes Recent on next open
+    fireEvent.click(screen.getByText("Workspace Preset: CEX Debug"));
+    expect(runSpy).toHaveBeenCalledTimes(1);
+
+    rerender(<CommandPalette open={false} commands={mkCommands(runSpy)} onClose={closeSpy} />);
+    rerender(<CommandPalette open={true} commands={mkCommands(runSpy)} onClose={closeSpy} />);
+    expect(screen.getByRole("group", { name: "Recent" })).toBeInTheDocument();
   });
 });

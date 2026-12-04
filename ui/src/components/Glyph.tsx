@@ -30,10 +30,11 @@ export function Glyph({ k }: { k: string }) {
 }
 
 export function Status({ p }: { p: ViewProp }) {
+  const k = statusKey(p);
   return (
-    <span className="status">
-      <Glyph k={statusKey(p)} />
-      {statusText(p)}
+    <span className={`status status-pill st-pill-${k}`}>
+      <Glyph k={k} />
+      <span>{statusText(p)}</span>
     </span>
   );
 }

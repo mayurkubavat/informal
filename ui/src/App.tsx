@@ -5,7 +5,7 @@
 // status glyphs; the frame stays neutral. A CEX or cover with a trace opens
 // as a closable "Trace: <prop>" document tab (components/TraceView.tsx).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { backend, type AiStatus, type DesignInfo as DesignInfoData, type EffortLevel, EngineLine, Flavor, type FormalLintFindingView, type FormalQuickFixView, type GuiRequest, type GuiState, type OrchestrationMode, ProveProgress, Reply, type SchematicGraphView, SessionView, type WhyCexReport } from "./backend";
 import { mcpTraceToVcdText, type McpTracePayload } from "./mcpTrace";
 import { llmLabel, llmTip, prefill, tclWord, type InputMode, type LlmProviderEntry, type LlmStatus } from "./ask";
@@ -1996,6 +1996,16 @@ export default function App() {
       controlledSliceOnly={sliceOnlyControlled}
       onSliceOnlyChange={setSliceOnlyControlled}
       onPinContext={pinContext}
+      onJumpLocation={(f, line) => {
+        backend.readText(f).then(
+          (t) => {
+            setTexts((m) => ({ ...m, [f]: t }));
+            setSrcShow({ file: f, first: line, last: line });
+            if (layoutPreset === "triage") setCenter("source");
+          },
+          () => {},
+        );
+      }}
       onPopOut={!POPOUT_KIND ? () => void backend.popOutWindow("trace", `InFormal Trace — ${traceProp.name}`) : undefined}
       onCaptureSvgRef={traceSvgCaptureRef}
       actions={
@@ -2560,34 +2570,6 @@ export default function App() {
                 {centerTabs}
                 {center !== "source" ? (
                   <>
-                    <span className="strip-summary" title="Click a count to filter the property table">
-                      <button
-                        type="button"
-                        className={`summary-pill ${!statusFilter ? "on" : ""}`}
-                        onClick={() => {
-                          setStatusFilter(null);
-                          setHiddenNotice(null);
-                        }}
-                      >
-                        {allProps.length} properties
-                      </button>
-                      {summaryPills.map((seg) => (
-                        <span key={seg.text} style={{ display: "inline-flex", alignItems: "center" }}>
-                          <span className="summary-sep">{" · "}</span>
-                          <button
-                            type="button"
-                            className={`summary-pill tone-${seg.tone} ${statusFilter === seg.filter ? "on" : ""}`}
-                            onClick={() => {
-                              setStatusFilter((cur) => (cur === seg.filter ? null : seg.filter));
-                              setHiddenNotice(null);
-                            }}
-                            title={`Filter by ${seg.text}`}
-                          >
-                            {seg.text}
-                          </button>
-                        </span>
-                      ))}
-                    </span>
                     <span className="spacer" />
                     {(envSummary.assumeCount > 0 || envSummary.state === "conflict") && (
                       <button
@@ -2610,43 +2592,6 @@ export default function App() {
                             : `${envSummary.assumeCount} assumes`}
                       </button>
                     )}
-                    {filterChips.map((chip) => (
-                      <button
-                        key={chip.kind}
-                        type="button"
-                        className="filter-chip"
-                        aria-label={chip.ariaLabel}
-                        title={chip.title}
-                        onClick={() => {
-                          if (chip.kind === "status") setStatusFilter(null);
-                          else if (chip.kind === "task") setTaskFilter(null);
-                          else setFilter("");
-                          setHiddenNotice(null);
-                        }}
-                      >
-                        {chip.label} <span aria-hidden="true">×</span>
-                      </button>
-                    ))}
-                    {filterChips.length > 0 && (
-                      <span className="filter-count" role="status" aria-live="polite">
-                        {props.length} of {allProps.length}
-                      </span>
-                    )}
-                    <input
-                      id="prop-filter"
-                      className="filter"
-                      placeholder="Filter"
-                      title="Case-insensitive; matches name, expression or engine (Esc clears)"
-                      value={filter}
-                      onChange={(e) => setFilter(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape" && filter) {
-                          e.preventDefault();
-                          setFilter("");
-                        }
-                      }}
-                      aria-label="Filter properties"
-                    />
                     <button
                       className="btn small"
                       aria-haspopup="menu"
@@ -2663,6 +2608,118 @@ export default function App() {
                   <span className="strip-summary mono">{srcPath}{focusLine ? `:${focusLine}` : ""}</span>
                 )}
               </div>
+              {center !== "source" && (
+                <div className="prop-toolbar">
+                  <span className="strip-summary" title="Click a count to filter the property table">
+                    <button
+                      type="button"
+                      className={`summary-pill ${!statusFilter ? "on" : ""}`}
+                      onClick={() => {
+                        setStatusFilter(null);
+                        setHiddenNotice(null);
+                      }}
+                    >
+                      {allProps.length} properties
+                    </button>
+                    {summaryPills.map((seg) => (
+                      <Fragment key={seg.text}>
+                        <span className="strip-sep" aria-hidden="true"> · </span>
+                        <button
+                          type="button"
+                          className={`summary-pill tone-${seg.tone} ${statusFilter === seg.filter ? "on" : ""}`}
+                          onClick={() => {
+                            setStatusFilter((cur) => (cur === seg.filter ? null : seg.filter));
+                            setHiddenNotice(null);
+                          }}
+                          title={`Filter by ${seg.text}`}
+                        >
+                          <span className={`summary-dot dot-${seg.tone}`} aria-hidden="true" />
+                          {seg.text}
+                        </button>
+                      </Fragment>
+                    ))}
+                  </span>
+                  <span className="spacer" />
+                  <div className="prop-search">
+                    <svg
+                      className="prop-search-icon"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 12 12"
+                      aria-hidden="true"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                    >
+                      <circle cx="5.2" cy="5.2" r="3.5" />
+                      <path d="M8 8l2.5 2.5" />
+                    </svg>
+                    <input
+                      id="prop-filter"
+                      className="filter"
+                      placeholder="Filter properties..."
+                      title="Case-insensitive; matches name, expression or engine (Esc clears)"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && filter) {
+                          e.preventDefault();
+                          setFilter("");
+                        }
+                      }}
+                      aria-label="Filter properties"
+                    />
+                    {filter && (
+                      <button
+                        type="button"
+                        className="prop-search-clear"
+                        aria-label="Clear search text"
+                        title="Clear filter text"
+                        onClick={() => setFilter("")}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {center !== "source" && filterChips.length > 0 && (
+                <div className="prop-filter-bar">
+                  {filterChips.map((chip) => (
+                    <button
+                      key={chip.kind}
+                      type="button"
+                      className="filter-chip"
+                      aria-label={chip.ariaLabel}
+                      title={chip.title}
+                      onClick={() => {
+                        if (chip.kind === "status") setStatusFilter(null);
+                        else if (chip.kind === "task") setTaskFilter(null);
+                        else setFilter("");
+                        setHiddenNotice(null);
+                      }}
+                    >
+                      {chip.label} <span aria-hidden="true">×</span>
+                    </button>
+                  ))}
+                  <span className="filter-count" role="status" aria-live="polite">
+                    {props.length} of {allProps.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="filter-clear-all"
+                    onClick={() => {
+                      setStatusFilter(null);
+                      setTaskFilter(null);
+                      setFilter("");
+                      setHiddenNotice(null);
+                    }}
+                  >
+                    Clear all
+                  </button>
+                </div>
+              )}
               {center !== "source" && hiddenNotice && (
                 <div className="ux-banner tone-verdict" role="status" aria-live="polite">
                   <span className="ux-banner-text">{hiddenNotice.text}</span>

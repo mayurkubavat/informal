@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { cell, isVacuousProof, KIND_LETTER, OPTIONAL_COLS, sortValue, vacuityTooltip, type ColKey, type SortKey, type ViewProp as Property } from "../model";
+import { cell, isVacuousProof, KIND_LETTER, OPTIONAL_COLS, sortValue, statusKey, traceOf, vacuityTooltip, type ColKey, type SortKey, type ViewProp as Property } from "../model";
 import { Status } from "./Glyph";
+import { WaveIcon } from "./icons";
 
 type Col = { key: SortKey; label: string; cls?: string; title?: string; opt?: ColKey };
 // Every column in order; the optional ones show unless hidden.
@@ -143,12 +144,15 @@ export function PropTable({
     onSelect(rows[to[e.key]].name);
   };
 
-  const row = (p: Property, i: number) => (
+  const row = (p: Property, i: number) => {
+    const sk = statusKey(p);
+    const hasTrace = Boolean(traceOf(p));
+    return (
     <tr
       key={p.name}
       data-index={i}
       aria-rowindex={i + 2}
-      className={`${p.name === selected ? "sel" : ""} ${p.enabled ? "" : "off"} ${p.provisional ? "prov" : ""}`}
+      className={`st-row-${sk} ${p.name === selected ? "sel" : ""} ${p.enabled ? "" : "off"} ${p.provisional ? "prov" : ""}`}
       aria-selected={p.name === selected}
       onClick={() => onSelect(p.name)}
       onDoubleClick={() => onOpen(p)}
@@ -163,8 +167,23 @@ export function PropTable({
         {p.name}
         {p.ai && <span className="tag" title="Added through the AI interface">AI</span>}
       </td>
-      <td>
+      <td className="c-status">
         <Status p={p} />
+        {hasTrace && (
+          <button
+            type="button"
+            className={`row-trace-btn st-${p.status.status}`}
+            title="Open waveform trace (Enter or double-click)"
+            aria-label={`Open trace for ${p.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(p.name);
+              onOpen(p);
+            }}
+          >
+            <WaveIcon />
+          </button>
+        )}
         {isVacuousProof(p) && (
           <span
             className="tag tag-vacuous"
@@ -191,7 +210,8 @@ export function PropTable({
           );
         })}
     </tr>
-  );
+    );
+  };
 
   return (
     <div
@@ -210,18 +230,37 @@ export function PropTable({
           }}
         >
           <tr aria-rowindex={1}>
-            {cols.map((c) => (
+            {cols.map((c) => {
+              const sorted = sort?.key === c.key;
+              return (
               <th
                 key={c.label || "kind"}
-                className={c.cls}
-                aria-sort={sort?.key === c.key ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
+                className={`${c.cls ?? ""} ${sorted ? "sorted" : ""}`}
+                aria-sort={sorted ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
                 onClick={() => setSort((s) => (s?.key !== c.key ? { key: c.key, dir: 1 } : s.dir === 1 ? { key: c.key, dir: -1 } : null))}
                 title={c.title}
               >
                 {c.label}
-                {sort?.key === c.key && <span className="sort">{sort.dir === 1 ? "▴" : "▾"}</span>}
+                {c.label && (
+                  <svg
+                    className={`sort-icon ${sorted ? (sort.dir === 1 ? "asc" : "desc") : ""}`}
+                    width="9"
+                    height="10"
+                    viewBox="0 0 9 10"
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path className="sort-up" d="M2 4l2.5-2.5L7 4" />
+                    <path className="sort-dn" d="M2 6l2.5 2.5L7 6" />
+                  </svg>
+                )}
               </th>
-            ))}
+              );
+            })}
           </tr>
         </thead>
         <tbody>

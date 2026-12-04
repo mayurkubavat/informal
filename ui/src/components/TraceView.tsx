@@ -6,7 +6,7 @@
 // deterministic SVG capture (`gui_capture_view`).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CausalEvent, WhyCexReport } from "../backend";
+import { backend, type CausalEvent, type SignalNavView, type WhyCexReport } from "../backend";
 import { STATUS_LABEL, type ViewProp } from "../model";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import { decodeIftr, renderTraceSvg, type TraceAnnotation } from "../traceBin";
@@ -103,6 +103,7 @@ export function TraceView({
   controlledSliceOnly,
   onSliceOnlyChange,
   onPinContext,
+  onJumpLocation,
   onPopOut,
   onCaptureSvgRef,
 }: {
@@ -131,6 +132,7 @@ export function TraceView({
   controlledSliceOnly?: boolean | null;
   onSliceOnlyChange?: (v: boolean) => void;
   onPinContext?: (label: string, detail: string) => void;
+  onJumpLocation?: (file: string, line: number) => void;
   onPopOut?: () => void;
   onCaptureSvgRef?: React.MutableRefObject<(() => string | null) | null>;
 }) {
@@ -161,6 +163,9 @@ export function TraceView({
   const [px, setPx] = useState<number>(ZOOM_DEFAULT);
   const [cursor, setCursor] = useState(0);
   const [selectedSig, setSelectedSig] = useState<string | null>(null);
+  const [driverNav, setDriverNav] = useState<SignalNavView | null>(null);
+  const [driverLoading, setDriverLoading] = useState(false);
+  const [driverSig, setDriverSig] = useState<string | null>(null);
   const [shown, setShown] = useState<string[]>([]);
   const [radix, setRadix] = useState<Record<string, Radix>>({});
   const [adding, setAdding] = useState(false);
@@ -403,6 +408,18 @@ export function TraceView({
     setPx(Math.max(1, Math.min(160, avail / n)));
   };
 
+  const inspectDrivers = useCallback((sigPath: string) => {
+    setSelectedSig(sigPath);
+    setDriverSig(sigPath);
+    setDriverLoading(true);
+    const leaf = sigPath.split(".").pop() ?? sigPath;
+    backend
+      .signalNav(leaf)
+      .then((res) => setDriverNav(res))
+      .catch(() => setDriverNav({ signal: sigPath, leaf, declarations: [], drivers: [], loads: [] }))
+      .finally(() => setDriverLoading(false));
+  }, []);
+
   const exportVcd = () => {
     if (!text) {
       onExportVcd?.();
@@ -507,13 +524,21 @@ export function TraceView({
     ctx.fillRect(offsetX, 0, cw, HEAD);
     ctx.font = '11px "IBM Plex Mono", ui-monospace, monospace';
     ctx.textAlign = "center";
-    ctx.strokeStyle = colGrid;
     ctx.lineWidth = 1;
     for (let c = c0; c < c1; c += cycleStep) {
       const gx = Math.round(c * px) + 0.5;
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = colGrid;
       ctx.beginPath();
-      ctx.moveTo(gx, 0);
+      ctx.moveTo(gx, HEAD);
       ctx.lineTo(gx, offsetY + ch);
+      ctx.stroke();
+      ctx.restore();
+      ctx.strokeStyle = colGrid;
+      ctx.beginPath();
+      ctx.moveTo(gx, HEAD - 4);
+      ctx.lineTo(gx, HEAD);
       ctx.stroke();
       ctx.fillStyle = c === depth ? colStatus : colMuted;
       ctx.fillText(String(c), c * px + Math.max(8, px / 2), 15);
@@ -558,6 +583,15 @@ export function TraceView({
       const hi = y + 5;
       const lo = y + LANE - 5;
       const mid = y + LANE / 2;
+
+      // Subtle alternating row stripe + selected-signal row highlight band
+      if (selectedSig === s.path) {
+        ctx.fillStyle = dark ? "rgba(95, 179, 171, 0.13)" : "rgba(29, 95, 91, 0.08)";
+        ctx.fillRect(offsetX, y, cw, LANE);
+      } else if (li % 2 === 1) {
+        ctx.fillStyle = dark ? "rgba(255, 255, 255, 0.022)" : "rgba(34, 33, 30, 0.022)";
+        ctx.fillRect(offsetX, y, cw, LANE);
+      }
 
       // Causal highlight cells
       const cset = causalFramesBySig.get(s.path);
@@ -612,6 +646,8 @@ export function TraceView({
         }
         if (s.width === 1) ctx.stroke();
       } else if (s.width === 1) {
+        ctx.strokeStyle = dark ? "#5dbb82" : "#246640";
+        ctx.lineWidth = 1.45;
         ctx.beginPath();
         for (let c = c0; c < c1; c++) {
           const v = vcd.valuesAt(s, cycles[c]) ?? "x";
@@ -627,10 +663,13 @@ export function TraceView({
         const sRadix = radix[s.path] ?? "hex";
         let runStart = c0;
         let runVal = vcd.valuesAt(s, cycles[c0]) ?? "x".repeat(s.width);
+        const colBusStroke = dark ? "#8fa8f0" : "#2f5496";
+        const colBusFill = dark ? "rgba(143, 168, 240, 0.09)" : "rgba(47, 84, 150, 0.06)";
         const drawBusRun = (cEnd: number, val: string) => {
           const x0 = runStart * px;
           const x1 = cEnd * px;
-          const e = Math.min(3, (x1 - x0) / 4);
+          const e = Math.min(4, (x1 - x0) / 4);
+          const isUnknown = /[xz]/.test(val);
           ctx!.beginPath();
           ctx!.moveTo(x0, mid);
           ctx!.lineTo(x0 + e, hi);
@@ -639,13 +678,14 @@ export function TraceView({
           ctx!.lineTo(x1 - e, lo);
           ctx!.lineTo(x0 + e, lo);
           ctx!.closePath();
-          ctx!.fillStyle = /[xz]/.test(val) ? "rgba(180, 35, 24, 0.12)" : colSurface;
+          ctx!.fillStyle = isUnknown ? "rgba(180, 35, 24, 0.13)" : colBusFill;
           ctx!.fill();
-          ctx!.strokeStyle = colWave;
+          ctx!.strokeStyle = isUnknown ? "#b42318" : colBusStroke;
+          ctx!.lineWidth = 1.25;
           ctx!.stroke();
           const txt = formatValue(val, sRadix);
           if (txt.length * 7 + 8 <= x1 - x0) {
-            ctx!.fillStyle = colWave;
+            ctx!.fillStyle = isUnknown ? "#b42318" : colWave;
             ctx!.fillText(txt, (x0 + x1) / 2, mid + 4);
           }
         };
@@ -686,7 +726,7 @@ export function TraceView({
     ctx.stroke();
 
     ctx.restore();
-  }, [vcd, n, W, H, px, cursor, depth, cover, cycles, lanes, radix, causalFramesBySig, annotations, scrollPos, darkProp]);
+  }, [vcd, n, W, H, px, cursor, depth, cover, cycles, lanes, radix, causalFramesBySig, annotations, scrollPos, darkProp, selectedSig]);
 
   return (
     <>
@@ -700,11 +740,52 @@ export function TraceView({
           {vcd ? ` · ${n} cycles` : ""}
         </span>
         {vcd && (
-          <span className="trace-cursor mono" role="status" aria-label="Cursor">
-            cycle {cursor}
+          <span className="trace-cursor-group">
+            <span className="trace-cursor mono" role="status" aria-label="Cursor">
+              cycle {cursor}
+            </span>
+            <button
+              type="button"
+              className="tool trace-edge-btn"
+              onClick={() => jumpEdge(-1)}
+              title="Jump to previous transition edge on selected signal (P)"
+              aria-label="Previous edge"
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="tool trace-edge-btn"
+              onClick={() => jumpEdge(1)}
+              title="Jump to next transition edge on selected signal (N)"
+              aria-label="Next edge"
+            >
+              ›
+            </button>
           </span>
         )}
         <span className="spacer" />
+        {vcd && (
+          <button
+            type="button"
+            className={`btn small trace-drivers-btn ${driverSig ? "active" : ""}`}
+            disabled={!selectedSig}
+            onClick={() => selectedSig && inspectDrivers(selectedSig)}
+            title={
+              selectedSig
+                ? `Trace RTL drivers and loads of ${selectedSig} (or double-click signal row)`
+                : "Select a signal row to trace its RTL drivers"
+            }
+          >
+            <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="2.5" cy="3" r="1.4" />
+              <circle cx="2.5" cy="9" r="1.4" />
+              <circle cx="9.5" cy="6" r="1.5" />
+              <path d="M3.9 3.4L8 5.6M3.9 8.6L8 6.4" />
+            </svg>
+            Drivers
+          </button>
+        )}
         {vcd && onPinContext && (
           <button
             className="btn small"
@@ -794,6 +875,56 @@ export function TraceView({
         {actions}
       </div>
 
+      {driverSig && (
+        <div className="trace-driver-bar" role="region" aria-label="Signal drivers and loads">
+          <span className="trace-driver-title mono">
+            {driverSig}
+          </span>
+          {driverLoading ? (
+            <span className="muted small">Tracing RTL drivers…</span>
+          ) : driverNav && (driverNav.drivers.length > 0 || driverNav.loads.length > 0) ? (
+            <div className="trace-driver-chips">
+              {driverNav.drivers.map((d, idx) => (
+                <button
+                  key={`drv-${idx}`}
+                  type="button"
+                  className="trace-driver-chip drv mono"
+                  title={d.snippet}
+                  onClick={() => onJumpLocation?.(d.file, d.line)}
+                >
+                  driver · {d.file.split("/").pop()}:{d.line}
+                </button>
+              ))}
+              {driverNav.loads.slice(0, 4).map((l, idx) => (
+                <button
+                  key={`ld-${idx}`}
+                  type="button"
+                  className="trace-driver-chip mono"
+                  title={l.snippet}
+                  onClick={() => onJumpLocation?.(l.file, l.line)}
+                >
+                  load · {l.file.split("/").pop()}:{l.line}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="muted small">No RTL drivers recorded for {driverSig.split(".").pop()}.</span>
+          )}
+          <span className="spacer" />
+          <button
+            type="button"
+            className="ux-banner-close"
+            aria-label="Close driver bar"
+            onClick={() => {
+              setDriverSig(null);
+              setDriverNav(null);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {((showSlice && whyCex) || Boolean(annotations?.length)) && (
         <div className="trace-overlay-row">
           {showSlice && whyCex && (
@@ -874,7 +1005,11 @@ export function TraceView({
           aria-label={`Trace of ${prop.name} (Left / Right move the cursor, Home / End jump, N / P next/prev edge)`}
         >
           <div className="trace-names" style={{ width: NAME_W, height: H }}>
-            <div className="trace-head trace-name">Signal</div>
+            <div className="trace-head trace-name">
+              <span>Signal</span>
+              <span className="spacer" />
+              <span>Value</span>
+            </div>
             <div className={`trace-name prop-lane st-${word}`} title={prop.expr}>
               <span className="mono ellipsis">{prop.name}</span>
               <span className="trace-val mono">{cursor === depth ? (cover ? "hit" : "fail") : cover ? "" : "ok"}</span>
@@ -891,7 +1026,8 @@ export function TraceView({
                   data-causal={causal ? "true" : undefined}
                   data-lp-domain={isLp ? s.path.split(".")[2] : undefined}
                   onClick={() => setSelectedSig(s.path)}
-                  title={`${s.path}${s.width > 1 ? ` [${s.width - 1}:0]` : ""}${causal ? " (in active causal slice)" : ""}`}
+                  onDoubleClick={() => inspectDrivers(s.path)}
+                  title={`${s.path}${s.width > 1 ? ` [${s.width - 1}:0]` : ""}${causal ? " (in active causal slice)" : ""} (double-click to trace drivers)`}
                 >
                   <span className="mono ellipsis">{s.path}</span>
                   {s.width > 1 && (

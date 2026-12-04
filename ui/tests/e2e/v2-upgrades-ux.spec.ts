@@ -190,7 +190,7 @@ test.describe("InFormal v2: Standalone Launchpad, Screen Control v2, Canvas Wave
     await expect(page.locator("canvas.trace-canvas")).toBeVisible();
   });
 
-  test("CodeMirror 6 live trace values, Tcl->RTL auto-pivot & switcher, SV-FPV-003 quick-fix, Go-to-Driver, and CEX Debug multi-pane dockview", async ({ page }) => {
+  test("CodeMirror 6 live trace values, Tcl->RTL auto-pivot & switcher, SVA-FPV-003 quick-fix, Go-to-Driver, and CEX Debug multi-pane dockview", async ({ page }) => {
     await provedSession(page);
 
     // Open trace for Tcl-defined property `a_never9` at cycle 11 so activeTraceValues broadcasts q=4'h9
@@ -216,7 +216,7 @@ test.describe("InFormal v2: Standalone Launchpad, Screen Control v2, Canvas Wave
     await switcher.getByRole("button", { name: "counter.sv" }).click();
     await expect(page.getByTestId("cm-trace-inline").first()).toContainText("@C11");
 
-    // Verify split-pane headers stay compact and non-clipping (Values @C11 single-line, SV-FPV-003 single-line, compact Console)
+    // Verify split-pane headers stay compact and non-clipping (Values @C11 single-line, SVA-FPV-003 single-line, compact Console)
     const cexGeom = await page.evaluate(() => {
       const doc = document.documentElement;
       const bottom = document.querySelector("section.bottom")!.getBoundingClientRect();
@@ -240,9 +240,9 @@ test.describe("InFormal v2: Standalone Launchpad, Screen Control v2, Canvas Wave
     expect(cexGeom.lintRuleH).toBeLessThanOrEqual(24);
     expect(cexGeom.fixRight).toBeLessThanOrEqual(cexGeom.stripRight + 1);
 
-    // Verify live formal-ready lint (`SV-FPV-003`) surfaces with 1-click Quick-Fix and applies cleanly!
+    // Verify live formal-ready lint (`SVA-FPV-003`) surfaces with 1-click Quick-Fix and applies cleanly!
     const lintRegion = page.getByRole("region", { name: "Formal-readiness lint diagnostics" });
-    await expect(lintRegion).toContainText("SV-FPV-003");
+    await expect(lintRegion).toContainText("SVA-FPV-003");
     await lintRegion.getByRole("button", { name: /Quick-Fix: Insert `disable iff/ }).click();
     await expect(page.locator("main .cm-source-host")).toContainText("disable iff (!rst_n)");
     await expect(page.getByRole("region", { name: "Formal-readiness lint diagnostics" })).toHaveCount(0);

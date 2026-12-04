@@ -3,7 +3,7 @@
 // REAL compiled Rust `informal` binary (`svlang` + CaDiCaL / IC3 / k-induction / Bitwuzla)
 // with ZERO `mock.ts`, exercising pass/fail debug analysis across:
 //   1. FPV CEX Debug: Trace -> Why CEX -> RTL Live Values & Go-to-Driver -> COI Schematic -> DesignInfo -> Disable / Assume / Stopat Re-Prove
-//   2. Formal-Readiness Lint (`SV-FPV-003`) & 1-Click Quick-Fix on real RTL
+//   2. Formal-Readiness Lint (`SVA-FPV-003`) & 1-Click Quick-Fix on real RTL
 //   3. Convergence Engineering: `get_fv_complexity` + `assume -from_assert` + `abstract -counter` (1,000,000-cycle cover)
 //   4. COV / UNR App (`check_cov`): real reachable + dead-code UNR table, CodeMirror coverage gutter, and waiver
 //   5. X-Prop App (`check_xprop`): real 2-copy miter proving reconvergent mux X-clean + catching unreset flop X-leak + waiver
@@ -137,7 +137,7 @@ test.describe("Layer 5 — Per-App & Complex Debug Real-Backend E2E", () => {
     await expect(gridRow(page, "a_max")).toContainText("Proven");
   });
 
-  test("2. Formal-Readiness Lint (`SV-FPV-003`) & 1-Click Quick-Fix rewrites isolated RTL file and clears diagnostic", async ({
+  test("2. Formal-Readiness Lint (`SVA-FPV-003`) & 1-Click Quick-Fix rewrites isolated RTL file and clears diagnostic", async ({
     page,
   }) => {
     await bridge.stop();
@@ -161,7 +161,7 @@ endmodule
       await runTcl(page, `analyze -sv12 {${svFile}}; elaborate -top lint_dut; clock clk; reset -expression {!rst_n}`);
       await page.keyboard.press("F3");
       const lintStrip = page.getByRole("region", { name: "Formal-readiness lint diagnostics" });
-      await expect(lintStrip).toContainText("SV-FPV-003", { timeout: 15_000 });
+      await expect(lintStrip).toContainText("SVA-FPV-003", { timeout: 15_000 });
       await lintStrip.getByRole("button", { name: /Quick-Fix/ }).click();
 
       await expect(lintStrip).toHaveCount(0, { timeout: 15_000 });
