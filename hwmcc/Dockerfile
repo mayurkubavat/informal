@@ -107,7 +107,7 @@ RUN mkdir -p /opt/verifiers \
     && cp /opt/src/kissat/build/kissat /opt/verifiers/ \
     && git clone -q https://github.com/Boolector/btor2tools /opt/src/btor2tools \
     && git -C /opt/src/btor2tools -c advice.detachedHead=false checkout -q "${BTOR2TOOLS_COMMIT}" \
-    && (cd /opt/src/btor2tools && ./configure.sh && cd build && make -j"$(nproc)") \
+    && (cd /opt/src/btor2tools && ./configure.sh --static && cd build && make -j"$(nproc)") \
     && cp /opt/src/btor2tools/build/bin/btorsim /opt/verifiers/
 
 # ---------------------------------------------------------------------------
