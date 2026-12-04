@@ -327,6 +327,8 @@ def prop_key(name: str, top: str) -> str:
     """One spelling for a property's name across the flows: the path below
     the top module, with unnamed assertions as _assert_N."""
     name = re.sub(r"^Verilog::(\$root\.)?", "", name)
+    # Yosys prefixes escaped Verilog identifiers (such as generate blocks) with `\`.
+    name = ".".join(part.lstrip("\\").strip() for part in name.split("."))
     if name.startswith(top + "."):
         name = name[len(top) + 1:]
     name = re.sub(r"\b(assert|assume|cover)\.(\d+)$", r"_\1_\2", name)
@@ -772,17 +774,18 @@ def ebmc_bdd_liveness(recs: list[dict], c: dict) -> list[dict]:
     return out
 
 
-def merged(recs: list[dict]) -> dict:
+def merged(recs: list[dict], top: str = "") -> dict:
     """The verdict of one flow on one case, over its configurations: per
     property the definite verdict its configurations give, or `conflict`
     when two of them give different ones."""
     props: dict = {}
     for r in recs:
         for p in r["props"]:
-            cur = props.get(p["key"])
-            new = dict(p, config=r["config"])
+            key = prop_key(p["key"], top) if "\\" in p["key"] else p["key"]
+            cur = props.get(key)
+            new = dict(p, key=key, config=r["config"])
             if cur is None:
-                props[p["key"]] = new
+                props[key] = new
             elif cur.get("conflict"):
                 if p["verdict"] in DEFINITE:
                     cur["conflict"] += f", {r['config']}: {p['verdict']}"
@@ -792,7 +795,7 @@ def merged(recs: list[dict]) -> dict:
                 cur["conflict"] = f"{cur['config']}: {cur['verdict']}, {r['config']}: {p['verdict']}"
                 cur["verdict"] = "conflict"
             elif ORDER[p["verdict"]] < ORDER[cur["verdict"]]:
-                props[p["key"]] = new
+                props[key] = new
     return props
 
 
@@ -822,12 +825,18 @@ def read_results(path: Path) -> tuple[dict, list[dict]]:
 UNNAMED = re.compile(r"^(?:(.*)\.)?(?:_(assert|cover)_(\d+)|_witness_\.\S+)$")
 
 
-def align_unnamed(by_flow: dict) -> None:
+def align_unnamed(by_flow: dict, expect_map: dict | None = None) -> None:
     """One key for a property that has no label. InFormal and SymbiYosys
     give its source line, so it becomes `<scope>.<kind>@<line>`. EBMC gives
     only a running number over the statements of the design, so its
     unnamed properties are paired with those lines in source order, and
-    only when it has exactly as many of that kind as the lines known."""
+    only when it has exactly as many of that kind as the lines known (either
+    over the whole design or within one scope)."""
+    def where(key):
+        scope, _, rest = key.rpartition(".")
+        line, _, n = rest.partition("@")[2].partition("#")
+        return (int(line), scope, int(n or 1))
+
     lines: dict = {"assert": set(), "cover": set()}
     for flow in ("informal", "sby"):
         mine = by_flow.get(flow, {})
@@ -844,20 +853,49 @@ def align_unnamed(by_flow: dict) -> None:
                 n += 1
             mine[new] = mine.pop(key)
             lines[p["kind"]].add(new)
+            if flow == "informal" and expect_map is not None and key in expect_map:
+                expect_map[new] = expect_map.pop(key)
+
+    # When Yosys `flatten` strips hierarchy from SymbiYosys's `_witness_` checks
+    # (`<kind>@<line>[#n]`) while InFormal preserves instance scopes
+    # (`<scope>.<kind>@<line>[#n]`), pair them per `(kind, line)` when counts match.
+    inf_map, sby_map = by_flow.get("informal", {}), by_flow.get("sby", {})
+    if inf_map and sby_map:
+        for kind in ("assert", "cover"):
+            by_line_inf: dict[int, list[str]] = {}
+            by_line_sby: dict[int, list[str]] = {}
+            for k in inf_map:
+                if f".{kind}@" in k:
+                    ln = int(k.rpartition("@")[2].partition("#")[0])
+                    by_line_inf.setdefault(ln, []).append(k)
+            for k in sby_map:
+                if k.startswith(f"{kind}@"):
+                    ln = int(k.partition("@")[2].partition("#")[0])
+                    by_line_sby.setdefault(ln, []).append(k)
+            for ln, sby_keys in by_line_sby.items():
+                inf_keys = by_line_inf.get(ln, [])
+                if inf_keys and len(inf_keys) == len(sby_keys):
+                    for old, new in zip(sorted(sby_keys, key=where), sorted(inf_keys, key=where)):
+                        if new not in sby_map:
+                            sby_map[new] = sby_map.pop(old)
+                            lines[kind].discard(old)
+
     ebmc = by_flow.get("ebmc", {})
-
-    def where(key):
-        scope, _, rest = key.rpartition(".")
-        line, _, n = rest.partition("@")[2].partition("#")
-        return (int(line), scope, int(n or 1))
-
     for kind in ("assert", "cover"):
-        have = sorted(((int(UNNAMED.match(k).group(3)), k) for k, p in ebmc.items()
+        have = sorted(((int(UNNAMED.match(k).group(3)), UNNAMED.match(k).group(1) or "", k)
+                       for k, p in ebmc.items()
                        if p["kind"] == kind and UNNAMED.match(k) and UNNAMED.match(k).group(3)))
         want = sorted(lines[kind], key=where)
         if have and len(have) == len(want):
-            for (_, old), new in zip(have, want):
+            for (_, _, old), new in zip(have, want):
                 ebmc[new] = ebmc.pop(old)
+        elif have and want:
+            for scope in {sc for _, sc, _ in have}:
+                sub_have = [(idx, k) for idx, sc, k in have if sc == scope]
+                sub_want = [w for w in want if w.rpartition(".")[0] == scope]
+                if len(sub_have) == len(sub_want):
+                    for (_, old), new in zip(sub_have, sub_want):
+                        ebmc[new] = ebmc.pop(old)
 
 
 def cmd_report(args) -> None:
@@ -867,23 +905,30 @@ def cmd_report(args) -> None:
     cases = {c["name"]: c for c in load_cases()}
     names = [n for n in cases if any(r["case"] == n for r in recs)]
     table: dict = {}
+    expects: dict[str, dict[str, str]] = {}
     for n in names:
+        top = cases[n]["top"]
+        exp_map = {
+            (k[len(top) + 1:] if k.startswith(top + ".") else k): v
+            for k, v in cases[n].get("expect", {}).items()
+        }
         by_flow = {}
         for flow in FLOWS:
             mine = [r for r in recs if r["case"] == n and r["flow"] == flow]
             if flow == "ebmc":
                 mine = ebmc_bdd_liveness(mine, cases[n])
             if mine:
-                by_flow[flow] = merged(mine)
+                by_flow[flow] = merged(mine, top)
             # EBMC's bounded check marks the design's assumptions ASSUMED and
             # they are left out; its other engines list some of them as
             # unsupported properties. Not properties: dropped here too.
             bmc = [r for r in mine if flow == "ebmc" and r["config"] == "bmc" and r["accepted"]]
             if bmc:
-                checked = {p["key"] for p in bmc[0]["props"]}
+                checked = {prop_key(p["key"], top) if "\\" in p["key"] else p["key"] for p in bmc[0]["props"]}
                 by_flow[flow] = {k: v for k, v in by_flow[flow].items() if k in checked}
-        align_unnamed(by_flow)
+        align_unnamed(by_flow, exp_map)
         table[n] = by_flow
+        expects[n] = exp_map
     out = []
     w = out.append
     w("# InFormal, SymbiYosys and EBMC on the same SystemVerilog\n")
@@ -904,8 +949,7 @@ def cmd_report(args) -> None:
         loads = [m.get("load_at_start") for m in ms if m.get("load_at_start") is not None]
         w(f"  {k}: {n} tool runs, {ms[0].get('cpus')} CPUs, load at the start of a sitting "
           f"{min(loads)} to {max(loads)}, harness at `{', '.join(sorted({m['tools'].get('informal', '?') for m in ms}))}`.")
-    w(f"- InFormal: the tool's sources of `98b4b81` on every machine (some binaries were built from the later "
-      f"commits named above, which differ from it only in the LLM crate and one test file); {t.get('sby')}; {t.get('yosys')} "
+    w(f"- InFormal: `{t.get('informal', '?')}`; {t.get('sby')}; {t.get('yosys')} "
       f"(OSS CAD Suite {t.get('oss-cad-suite')}); {t.get('ebmc')}.")
     w(f"- Limits: {meta.get('timeout_s')} s per SymbiYosys or EBMC run (one configuration, all properties), "
       f"{meta.get('prop_timeout_s')} s per property in InFormal, "
@@ -977,7 +1021,7 @@ def cmd_report(args) -> None:
                         if vs[fa] != vs[fb]:
                             pair[1] += 1
                             conflicts.append((n, k, f"{fa}: {vs[fa]}, {fb}: {vs[fb]}"))
-            exp = cases[n].get("expect", {}).get(f"{cases[n]['top']}.{k}")
+            exp = expects[n].get(k)
             if exp:
                 for f in FLOWS:
                     if vs[f] in DEFINITE and vs[f] != exp:
