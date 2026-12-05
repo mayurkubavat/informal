@@ -73,6 +73,7 @@ impl Session {
             xprop: crate::xprop::XpropState::default(),
             spv: Vec::new(),
             sec: crate::sec::SecState::default(),
+            ag: crate::ag::AgState::default(),
             lp: crate::lp::LpState::default(),
             assumed_from_assert: Vec::new(),
             counter_abstractions: Vec::new(),

@@ -3,7 +3,7 @@ mod sec_csr_proto;
 mod xprop_spv;
 
 pub(in crate::compat) use cov_conn::{check_conn, check_cov};
-pub(in crate::compat) use sec_csr_proto::{check_csr, check_protocol, check_sec};
+pub(in crate::compat) use sec_csr_proto::{check_ag, check_csr, check_protocol, check_sec};
 pub(in crate::compat) use xprop_spv::{check_spv, check_xprop, why_cex};
 
 use super::Args;

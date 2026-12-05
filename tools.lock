@@ -8,7 +8,7 @@
 # only with the checks listed there. Licenses and roles: docs/third-party.md.
 bitwuzla    9d391d18  https://github.com/bitwuzla/bitwuzla       install/lib/x86_64-linux-gnu/libbitwuzla.a
 cadical     c607304   https://github.com/arminbiere/cadical      build/libcadical.a
-rIC3        4d63899   https://github.com/gipsyh/rIC3             target/release/ric3
+rIC3        861aa05   https://github.com/gipsyh/rIC3             target/release/ric3
 abc         77875a3b6 https://github.com/berkeley-abc/abc        abc
 btor2tools  e6941e3   https://github.com/Boolector/btor2tools    build/bin/btorsim
 aiger       039ec1a   https://github.com/arminbiere/aiger        aigsim

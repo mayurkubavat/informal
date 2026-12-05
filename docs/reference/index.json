@@ -21,6 +21,7 @@
         "--engines <ENGINES>",
         "--timeout <TIMEOUT>",
         "--only <ONLY>",
+        "--json",
         "--certificate <DIR>"
       ],
       "name": "check"
@@ -58,6 +59,9 @@
         "-c, --command <COMMANDS>",
         "--check",
         "--json",
+        "--report-json <PATH>",
+        "--junit <PATH>",
+        "--fail-on-cex",
         "--certificate <DIR>"
       ],
       "name": "shell"
@@ -112,6 +116,23 @@
         "--jobs <JOBS>"
       ],
       "name": "bench"
+    },
+    {
+      "about": "Batch equivalent-mutant filter via in-process Sequential Equivalence Checking (`check_sec`)",
+      "args": [
+        "--golden <GOLDEN>",
+        "--top <TOP>",
+        "--clock <CLOCK>",
+        "--reset <RESET>",
+        "--lec",
+        "--x-mode <X_MODE>",
+        "--timeout <TIMEOUT>",
+        "--engines <ENGINES>",
+        "--workdir <WORKDIR>",
+        "--json",
+        "<MUTANTS>"
+      ],
+      "name": "eq-filter"
     },
     {
       "about": "Generate or verify single-source-of-truth Markdown reference manuals, `docs/reference/index.json`, and `llms.txt` from CLI, Tcl, and MCP registries",
@@ -1122,6 +1143,71 @@
       ],
       "summary": "Formal Sequential (SEC) and Combinational (LEC) Equivalence Checking App",
       "usage": "check_sec (-setup | -map | -prove | -report | -list | -clear) [options]"
+    },
+    {
+      "category": "formal_apps",
+      "equivalent": "Compositional Assume-Guarantee App (`check_ag`)",
+      "example": "check_ag -add -block arb -files arb.sv -top rr_arbiter -clock clk -reset {!rst_n} -guarantees gnt_onehot\ncheck_ag -prove\ncheck_ag -report -json",
+      "flavor": "common",
+      "ignored_options": [],
+      "name": "check_ag",
+      "notes": "Rejects zero-delay combinational assume-guarantee cycles before discharging per-block obligations.",
+      "options": [
+        {
+          "desc": "Register a block contract (`-block`, `-files`, `-top`, `-clock`, `-reset`, `-assumes`, `-guarantees`)",
+          "flag": "-add"
+        },
+        {
+          "desc": "Logical block name in the composition graph",
+          "flag": "-block <name>"
+        },
+        {
+          "desc": "RTL/SVA source files for the block",
+          "flag": "-files <list>"
+        },
+        {
+          "desc": "Top module name of the block",
+          "flag": "-top <mod>"
+        },
+        {
+          "desc": "Clock and reset expression for per-block proof",
+          "flag": "-clock <clk> / -reset <expr>"
+        },
+        {
+          "desc": "Comma- or space-separated contract names",
+          "flag": "-assumes <list> / -guarantees <list>"
+        },
+        {
+          "desc": "Mark block outputs as registered cuts (default) or combinational",
+          "flag": "-registered / -combinational"
+        },
+        {
+          "desc": "Declare top-level environment assumptions",
+          "flag": "-env_assume <list>"
+        },
+        {
+          "desc": "Run static circularity and assume-discharge checks without proving",
+          "flag": "-check"
+        },
+        {
+          "desc": "Check composition soundness and prove every block's SVA guarantees",
+          "flag": "-prove"
+        },
+        {
+          "desc": "Per-block proof time limit",
+          "flag": "-time_limit <dur>"
+        },
+        {
+          "desc": "Print composed certificate summary (`-json`, `-file F [-force]`)",
+          "flag": "-report"
+        },
+        {
+          "desc": "Clear registered assume-guarantee blocks",
+          "flag": "-clear"
+        }
+      ],
+      "summary": "Compositional Assume-Guarantee Verification App with registered-cut circularity check",
+      "usage": "check_ag (-add | -env_assume | -check | -prove | -report | -clear) [options]"
     },
     {
       "category": "formal_apps",

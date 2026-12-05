@@ -10,4 +10,4 @@ use informal_app_protocol::protocol;
 use informal_debug::why_cex;
 #[cfg(test)]
 use informal_session::progress;
-use informal_session::{cache, complexity, cov, lp, sec, session, spv, xprop};
+use informal_session::{ag, cache, complexity, cov, lp, sec, session, spv, xprop};

@@ -18,7 +18,7 @@ Complete reference for all commands available in `informal shell`, generated dir
 - **Properties, Cut Points, and Tasks** (12 commands)
 - **Proving, Engines, and Reporting** (22 commands)
 - **Debugging, Complexity, and Abstraction** (12 commands)
-- **Formal Apps** (14 commands)
+- **Formal Apps** (15 commands)
 - **Environment, Vacuity, Lowering, and Proof Cache** (6 commands)
 - **Shell Utilities** (5 commands)
 
@@ -1404,6 +1404,40 @@ check_sec (-setup | -map | -prove | -report | -list | -clear) [options]
 ```tcl
 check_sec -setup -spec spec.sv -imp imp.sv -clock clk -reset {!rst_n} -prove
 check_sec -report
+```
+
+### `check_ag` (`common`)
+
+Compositional Assume-Guarantee Verification App with registered-cut circularity check
+
+```tcl
+check_ag (-add | -env_assume | -check | -prove | -report | -clear) [options]
+```
+
+| Option | Description |
+| --- | --- |
+| `-add` | Register a block contract (`-block`, `-files`, `-top`, `-clock`, `-reset`, `-assumes`, `-guarantees`) |
+| `-block <name>` | Logical block name in the composition graph |
+| `-files <list>` | RTL/SVA source files for the block |
+| `-top <mod>` | Top module name of the block |
+| `-clock <clk> / -reset <expr>` | Clock and reset expression for per-block proof |
+| `-assumes <list> / -guarantees <list>` | Comma- or space-separated contract names |
+| `-registered / -combinational` | Mark block outputs as registered cuts (default) or combinational |
+| `-env_assume <list>` | Declare top-level environment assumptions |
+| `-check` | Run static circularity and assume-discharge checks without proving |
+| `-prove` | Check composition soundness and prove every block's SVA guarantees |
+| `-time_limit <dur>` | Per-block proof time limit |
+| `-report` | Print composed certificate summary (`-json`, `-file F [-force]`) |
+| `-clear` | Clear registered assume-guarantee blocks |
+
+**Cross-flavor equivalent:** Compositional Assume-Guarantee App (`check_ag`)
+
+**Notes:** Rejects zero-delay combinational assume-guarantee cycles before discharging per-block obligations.
+
+```tcl
+check_ag -add -block arb -files arb.sv -top rr_arbiter -clock clk -reset {!rst_n} -guarantees gnt_onehot
+check_ag -prove
+check_ag -report -json
 ```
 
 ### `check_csr` (`common`)

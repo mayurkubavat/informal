@@ -15,8 +15,8 @@ pub use informal_app_protocol::protocol;
 pub use informal_compat::compat;
 pub use informal_debug::why_cex;
 pub use informal_session::{
-    cache, complexity, cov, lp, miter, progress, proof_core, sec, session, snapshot, spv, stats,
-    xprop,
+    ag, cache, complexity, cov, lp, miter, progress, proof_core, sec, session, snapshot, spv,
+    stats, xprop,
 };
 pub use informal_trace as trace;
 

@@ -449,6 +449,7 @@ const COMMON: &[(&str, Body)] = &[
     ("check_xprop", apps::check_xprop),
     ("check_spv", apps::check_spv),
     ("check_sec", apps::check_sec),
+    ("check_ag", apps::check_ag),
     ("check_csr", apps::check_csr),
     ("check_protocol", apps::check_protocol),
     ("why_cex", apps::why_cex),

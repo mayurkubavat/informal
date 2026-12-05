@@ -33,6 +33,7 @@ informal [GLOBAL OPTIONS] <COMMAND> [ARGS]
 | [`informal reduce`](#informal-reduce) | Shrink an AIGER model while two engines keep disagreeing on it, or while a test command keeps exiting 0 (delta debugging) |
 | [`informal split`](#informal-split) | Prove a property whose bad output is an OR of several terms part by part: one model per term, proved a few at a time with the invariant store carrying each certified invariant to the others, then the original with all of them (see docs/engines.md) |
 | [`informal bench`](#informal-bench) | Run engines over every model in a directory and log to the run database |
+| [`informal eq-filter`](#informal-eq-filter) | Batch equivalent-mutant filter via in-process Sequential Equivalence Checking (`check_sec`) |
 | [`informal docgen`](#informal-docgen) | Generate or verify single-source-of-truth Markdown reference manuals, `docs/reference/index.json`, and `llms.txt` from CLI, Tcl, and MCP registries |
 
 ## Exit Codes
@@ -97,9 +98,10 @@ informal check <model> [OPTIONS]
 | Argument / Option | Default | Description |
 | --- | --- | --- |
 | `<MODEL>` | — |  |
-| `--engines <ENGINES>` | `config/engines.toml` |  |
+| `--engines <ENGINES>` | — | Engine configuration TOML (default: $INFORMAL_ENGINES, ./config/engines.toml, ~/.config/informal/engines.toml, or built-in embedded defaults) |
 | `--timeout <TIMEOUT>` | `60` | Wall-clock budget in seconds |
 | `--only <ONLY>` | — | Only use these engines (comma-separated names) |
+| `--json` | — | Print structured JSON verdict summary to stdout |
 | `--certificate <DIR>` | — | Write the verdict's certificate into this directory, for a checker that shares no code with InFormal: a counterexample as an AIGER witness (aigsim), a proof as a witness circuit (Certifaiger), and `<model>.cert.json`, which says what was written (see docs/certificates.md) |
 
 ### `informal simp`
@@ -147,11 +149,14 @@ informal shell [script] [OPTIONS]
 | --- | --- | --- |
 | `<SCRIPT>` | — |  |
 | `--flavor <FLAVOR>` | — | Command set: jg or vcf (default: detected from the script) |
-| `--engines <ENGINES>` | `config/engines.toml` |  |
+| `--engines <ENGINES>` | — | Engine configuration TOML (default: $INFORMAL_ENGINES, ./config/engines.toml, ~/.config/informal/engines.toml, or built-in embedded defaults) |
 | `--workdir <WORKDIR>` | `informal_work` | Scratch directory for generated models |
 | `-c, --command <COMMANDS>` | — | Evaluate this Tcl before the script (repeatable) |
 | `--check` | — | Check the script instead of running it: nothing is elaborated or proved; every command and option informal would reject, ignore or does not know is listed with its line. Exit status 1 when the script would not run to its end |
 | `--json` | — | With --check: print the report as JSON |
+| `--report-json <PATH>` | — | Write structured JSON summary of proved/falsified/covered properties after executing the script (use `-` for stdout) |
+| `--junit <PATH>` | — | Write JUnit XML summary of proved/falsified/covered properties after executing the script |
+| `--fail-on-cex` | — | Exit with status 10 if any assertion has a counterexample (or cover is unreachable) |
 | `--certificate <DIR>` | — | Write the certificate of every property the in-house engines settle into this directory, as `check --certificate` does for a model (docs/certificates.md) |
 
 ### `informal mcp`
@@ -166,7 +171,7 @@ informal mcp [OPTIONS]
 | --- | --- | --- |
 | `--mode <MODE>` | `propose` | What the model may do: read-only (read and prove), propose (changes wait for a person) or auto (changes apply at once, tagged AI-added; for an evaluation sandbox) |
 | `--root <ROOT>` | `.` | Scripts and design files are only opened below this directory |
-| `--engines <ENGINES>` | `config/engines.toml` |  |
+| `--engines <ENGINES>` | — |  |
 | `--workdir <WORKDIR>` | `informal_work` | Scratch directory for generated models and traces |
 | `--max-time <MAX_TIME>` | `300` | The longest time limit, in seconds, a prove call may ask for |
 | `--connect <SOCKET>` | — | Do not start a session: connect to the one a running desktop app serves and pass the messages through, so the model works on the session a person is looking at. Without a socket path, the most recently started app's. The app sets the mode; the other options are not used |
@@ -184,7 +189,7 @@ informal reduce <model> [OPTIONS]
 | `<MODEL>` | — |  |
 | `--disagree <DISAGREE>` | — | Two engine names; the model is kept interesting while they give the same two conflicting definitive verdicts as on the original |
 | `--test <TEST>` | — | A shell command run on each candidate; `{}` is replaced by the candidate's path (else the path is appended). Exit 0 = keep |
-| `--engines <ENGINES>` | `config/engines.toml` |  |
+| `--engines <ENGINES>` | — |  |
 | `--timeout <TIMEOUT>` | `10` | Seconds per engine run (with --disagree) |
 | `-o, --out <OUT>` | `reduced.aag` | Where the reduced model is written (ASCII AIGER) |
 | `--workdir <WORKDIR>` | `informal_work/reduce` | Scratch directory for candidates |
@@ -218,12 +223,34 @@ informal bench <dir> [OPTIONS]
 | Argument / Option | Default | Description |
 | --- | --- | --- |
 | `<DIR>` | — |  |
-| `--engines <ENGINES>` | `config/engines.toml` |  |
+| `--engines <ENGINES>` | — |  |
 | `--timeout <TIMEOUT>` | `60` |  |
 | `--each` | — | Run every engine alone instead of the portfolio |
 | `--db <DB>` | `bench/runs.jsonl` |  |
 | `--only <ONLY>` | — |  |
 | `--jobs <JOBS>` | `1` | Models checked at once. Keep it low with the rIC3 portfolio, which already uses 16 threads per model |
+
+### `informal eq-filter`
+
+Batch equivalent-mutant filter via in-process Sequential Equivalence Checking (`check_sec`)
+
+```sh
+informal eq-filter [mutants] [OPTIONS]
+```
+
+| Argument / Option | Default | Description |
+| --- | --- | --- |
+| `--golden <GOLDEN>` | — | Golden reference SystemVerilog file |
+| `--top <TOP>` | — | Top module name in both golden and mutant files |
+| `--clock <CLOCK>` | `clk` | Clock signal name (empty for purely combinational modules) |
+| `--reset <RESET>` | — | Optional reset expression (e.g. `!rst_n`) |
+| `--lec` | — | Use combinational keypoint LEC instead of full sequential SEC |
+| `--x-mode <X_MODE>` | `zero` | X/Z modeling mode: `free`, `zero`, `gold_zero`, or `share` |
+| `--timeout <TIMEOUT>` | `10` | Per-mutant timeout in seconds |
+| `--engines <ENGINES>` | — | Engine configuration TOML (default: embedded defaults) |
+| `--workdir <WORKDIR>` | `informal_work/eq_filter` | Scratch directory for miter models |
+| `--json` | — | Emit machine-readable JSON report to stdout |
+| `<MUTANTS>` | — | Mutant SystemVerilog files to classify against `--golden` |
 
 ### `informal docgen`
 

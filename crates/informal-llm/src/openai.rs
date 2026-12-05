@@ -21,15 +21,39 @@ pub struct OpenAiCompat {
     client: reqwest::Client,
 }
 
+/// True when `base_url` targets a loopback host (`localhost`, `127.0.0.1`,
+/// `[::1]`, etc.), so local model servers and test mocks bypass `HTTP_PROXY`.
+pub(crate) fn is_loopback_url(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// A client with rustls on ring and the given whole-request timeout.
-pub(crate) fn http_client(timeout: Duration) -> Result<reqwest::Client> {
+///
+/// Loopback base URLs (`localhost`, `127.0.0.1`, `[::1]`) bypass `HTTP_PROXY`
+/// so local Ollama / llama-server / vLLM endpoints and mock test servers are
+/// never misrouted to a corporate proxy, while remote endpoints keep honoring
+/// system proxy settings.
+pub(crate) fn http_client(timeout: Duration, base_url: &str) -> Result<reqwest::Client> {
     // Ignore the error: another part of the process installed one first.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10).min(timeout))
-        .timeout(timeout)
-        .build()
-        .context("http client")
+        .timeout(timeout);
+    if is_loopback_url(base_url) {
+        builder = builder.no_proxy();
+    }
+    builder.build().context("http client")
 }
 
 impl OpenAiCompat {
@@ -42,7 +66,7 @@ impl OpenAiCompat {
             headers: BTreeMap::new(),
             max_tokens: None,
             temperature: None,
-            client: http_client(Duration::from_secs(120))?,
+            client: http_client(Duration::from_secs(120), base_url)?,
         })
     }
 
@@ -59,7 +83,7 @@ impl OpenAiCompat {
             headers: cfg.headers.clone(),
             max_tokens: cfg.max_tokens,
             temperature: cfg.temperature,
-            client: http_client(Duration::from_secs(cfg.timeout_s.max(1)))?,
+            client: http_client(Duration::from_secs(cfg.timeout_s.max(1)), &cfg.base_url)?,
             ..OpenAiCompat::new(name, &cfg.base_url, &cfg.model)?
         })
     }
@@ -308,5 +332,19 @@ pub(crate) fn short(e: &reqwest::Error) -> String {
         "timed out".into()
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_url;
+
+    #[test]
+    fn loopback_urls_detected_without_matching_remote_apis() {
+        assert!(is_loopback_url("http://127.0.0.1:11434/v1"));
+        assert!(is_loopback_url("http://localhost:8080/v1"));
+        assert!(is_loopback_url("http://[::1]:8000/v1"));
+        assert!(!is_loopback_url("https://api.openai.com/v1"));
+        assert!(!is_loopback_url("https://api.anthropic.com/v1"));
     }
 }

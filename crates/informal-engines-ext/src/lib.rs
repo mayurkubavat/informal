@@ -391,10 +391,45 @@ fn stage_bytes(bytes: &[u8]) -> Option<Staged> {
 }
 
 /// Load every `[[engine]]` from a TOML file.
+/// Built-in default engine portfolio configuration embedded from `config/engines.toml`.
+///
+/// Used automatically by [`load_or_default`] when `informal` is invoked outside the
+/// repository root (e.g., from a Bazel sandbox, CI workspace, or installed binary) and
+/// neither `--engines` nor `$INFORMAL_ENGINES` nor a local/user config file is present.
+pub const DEFAULT_ENGINES_TOML: &str = include_str!("../../../config/engines.toml");
+
 pub fn load(path: &Path) -> anyhow::Result<Vec<Arc<dyn Engine>>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     parse_config(&text).with_context(|| format!("in {}", path.display()))
+}
+
+/// Loads external engines from the highest-priority configuration source:
+/// 1. Explicit `--engines <path>` (fail-closed if missing or invalid).
+/// 2. `$INFORMAL_ENGINES` environment variable when set and non-empty (fail-closed).
+/// 3. `./config/engines.toml` in the current working directory if present.
+/// 4. `$HOME/.config/informal/engines.toml` if present.
+/// 5. Built-in embedded [`DEFAULT_ENGINES_TOML`].
+pub fn load_or_default(explicit: Option<&Path>) -> anyhow::Result<Vec<Arc<dyn Engine>>> {
+    if let Some(p) = explicit {
+        return load(p);
+    }
+    if let Some(env_path) = std::env::var_os("INFORMAL_ENGINES") {
+        if !env_path.is_empty() {
+            return load(Path::new(&env_path));
+        }
+    }
+    let local = Path::new("config/engines.toml");
+    if local.is_file() {
+        return load(local);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let user_cfg = Path::new(&home).join(".config/informal/engines.toml");
+        if user_cfg.is_file() {
+            return load(&user_cfg);
+        }
+    }
+    parse_config(DEFAULT_ENGINES_TOML).context("in built-in default engines.toml")
 }
 
 pub fn parse_config(text: &str) -> anyhow::Result<Vec<Arc<dyn Engine>>> {

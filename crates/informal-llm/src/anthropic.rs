@@ -56,7 +56,7 @@ impl Anthropic {
                 .and_then(|v| std::env::var(v).ok())
                 .filter(|k| !k.is_empty()),
             max_tokens: cfg.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
-            client: http_client(Duration::from_secs(cfg.timeout_s.max(1)))?,
+            client: http_client(Duration::from_secs(cfg.timeout_s.max(1)), base)?,
         })
     }
 

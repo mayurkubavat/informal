@@ -16,6 +16,7 @@
 mod bundle;
 mod docgen;
 mod repl;
+mod report;
 mod split;
 
 use anyhow::{bail, Context};
@@ -71,14 +72,19 @@ enum Cmd {
     /// Check one model with the engine portfolio.
     Check {
         model: PathBuf,
-        #[arg(long, default_value = "config/engines.toml")]
-        engines: PathBuf,
+        /// Engine configuration TOML (default: $INFORMAL_ENGINES, ./config/engines.toml,
+        /// ~/.config/informal/engines.toml, or built-in embedded defaults).
+        #[arg(long)]
+        engines: Option<PathBuf>,
         /// Wall-clock budget in seconds.
         #[arg(long, default_value_t = 60)]
         timeout: u64,
         /// Only use these engines (comma-separated names).
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
+        /// Print structured JSON verdict summary to stdout.
+        #[arg(long)]
+        json: bool,
         /// Write the verdict's certificate into this directory, for a
         /// checker that shares no code with InFormal: a counterexample as
         /// an AIGER witness (aigsim), a proof as a witness circuit
@@ -131,8 +137,10 @@ enum Cmd {
         /// Command set: jg or vcf (default: detected from the script).
         #[arg(long)]
         flavor: Option<String>,
-        #[arg(long, default_value = "config/engines.toml")]
-        engines: PathBuf,
+        /// Engine configuration TOML (default: $INFORMAL_ENGINES, ./config/engines.toml,
+        /// ~/.config/informal/engines.toml, or built-in embedded defaults).
+        #[arg(long)]
+        engines: Option<PathBuf>,
         /// Scratch directory for generated models.
         #[arg(long, default_value = "informal_work")]
         workdir: PathBuf,
@@ -148,6 +156,17 @@ enum Cmd {
         /// With --check: print the report as JSON.
         #[arg(long, requires = "check")]
         json: bool,
+        /// Write structured JSON summary of proved/falsified/covered properties
+        /// after executing the script (use `-` for stdout).
+        #[arg(long, value_name = "PATH", conflicts_with = "check")]
+        report_json: Option<PathBuf>,
+        /// Write JUnit XML summary of proved/falsified/covered properties
+        /// after executing the script.
+        #[arg(long, value_name = "PATH", conflicts_with = "check")]
+        junit: Option<PathBuf>,
+        /// Exit with status 10 if any assertion has a counterexample (or cover is unreachable).
+        #[arg(long, conflicts_with = "check")]
+        fail_on_cex: bool,
         /// Write the certificate of every property the in-house engines
         /// settle into this directory, as `check --certificate` does for a
         /// model (docs/certificates.md).
@@ -166,8 +185,8 @@ enum Cmd {
         /// Scripts and design files are only opened below this directory.
         #[arg(long, default_value = ".")]
         root: PathBuf,
-        #[arg(long, default_value = "config/engines.toml")]
-        engines: PathBuf,
+        #[arg(long)]
+        engines: Option<PathBuf>,
         /// Scratch directory for generated models and traces.
         #[arg(long, default_value = "informal_work")]
         workdir: PathBuf,
@@ -194,8 +213,8 @@ enum Cmd {
         /// candidate's path (else the path is appended). Exit 0 = keep.
         #[arg(long)]
         test: Option<String>,
-        #[arg(long, default_value = "config/engines.toml")]
-        engines: PathBuf,
+        #[arg(long)]
+        engines: Option<PathBuf>,
         /// Seconds per engine run (with --disagree).
         #[arg(long, default_value_t = 10)]
         timeout: u64,
@@ -234,8 +253,8 @@ enum Cmd {
     /// Run engines over every model in a directory and log to the run database.
     Bench {
         dir: PathBuf,
-        #[arg(long, default_value = "config/engines.toml")]
-        engines: PathBuf,
+        #[arg(long)]
+        engines: Option<PathBuf>,
         #[arg(long, default_value_t = 60)]
         timeout: u64,
         /// Run every engine alone instead of the portfolio.
@@ -249,6 +268,41 @@ enum Cmd {
         /// which already uses 16 threads per model.
         #[arg(long, default_value_t = 1)]
         jobs: usize,
+    },
+    /// Batch equivalent-mutant filter via in-process Sequential Equivalence Checking (`check_sec`).
+    EqFilter {
+        /// Golden reference SystemVerilog file.
+        #[arg(long)]
+        golden: PathBuf,
+        /// Top module name in both golden and mutant files.
+        #[arg(long)]
+        top: String,
+        /// Clock signal name (empty for purely combinational modules).
+        #[arg(long, default_value = "clk")]
+        clock: String,
+        /// Optional reset expression (e.g. `!rst_n`).
+        #[arg(long)]
+        reset: Option<String>,
+        /// Use combinational keypoint LEC instead of full sequential SEC.
+        #[arg(long)]
+        lec: bool,
+        /// X/Z modeling mode: `free`, `zero`, `gold_zero`, or `share`.
+        #[arg(long, default_value = "zero")]
+        x_mode: String,
+        /// Per-mutant timeout in seconds.
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+        /// Engine configuration TOML (default: embedded defaults).
+        #[arg(long)]
+        engines: Option<PathBuf>,
+        /// Scratch directory for miter models.
+        #[arg(long, default_value = "informal_work/eq_filter")]
+        workdir: PathBuf,
+        /// Emit machine-readable JSON report to stdout.
+        #[arg(long)]
+        json: bool,
+        /// Mutant SystemVerilog files to classify against `--golden`.
+        mutants: Vec<PathBuf>,
     },
     /// Generate or verify single-source-of-truth Markdown reference manuals,
     /// `docs/reference/index.json`, and `llms.txt` from CLI, Tcl, and MCP registries.
@@ -284,16 +338,22 @@ fn in_house(isolate: bool) -> anyhow::Result<Vec<std::sync::Arc<dyn informal_eng
 }
 
 fn load_engines(
-    path: &Path,
+    path: Option<&Path>,
     only: &[String],
     isolate: bool,
 ) -> anyhow::Result<Vec<std::sync::Arc<dyn informal_engine::Engine>>> {
-    let mut engines = informal_engines_ext::load(path)?;
+    let mut engines = informal_engines_ext::load_or_default(path)?;
     engines.extend(in_house(isolate)?);
     if !only.is_empty() {
         engines.retain(|e| only.iter().any(|n| n == e.name()));
         if engines.is_empty() {
-            bail!("none of {only:?} is defined in {}", path.display());
+            bail!(
+                "none of {only:?} is defined in {}",
+                path.map_or_else(
+                    || "built-in engines.toml".to_string(),
+                    |p| p.display().to_string()
+                )
+            );
         }
     }
     Ok(engines)
@@ -431,6 +491,7 @@ fn main() -> anyhow::Result<()> {
             engines,
             timeout,
             only,
+            json,
             certificate,
         } => {
             let (model, bundle_meta) = bundle::resolve_model_or_bundle(&model)?;
@@ -448,7 +509,7 @@ fn main() -> anyhow::Result<()> {
             if format == ModelFormat::Btor2 {
                 read_btor2(&model)?; // fail fast on malformed input
             }
-            let engines = load_engines(&engines, &only, isolate)?;
+            let engines = load_engines(engines.as_deref(), &only, isolate)?;
             let req = CheckRequest::new(model, format, Duration::from_secs(timeout));
             let plan = informal_engine::selector::plan_for_model(
                 &engines,
@@ -492,20 +553,25 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             let v = portfolio::verdict(&o);
-            match (&v, &o.winner) {
-                (Verdict::Unsafe { depth }, Some(w)) => {
-                    println!(
-                        "UNSAFE (by {}, depth {})",
-                        w.engine,
-                        depth.map_or("?".into(), |d| d.to_string())
-                    );
-                    if let Some(wit) = &w.witness {
-                        print!("{wit}");
+            if json {
+                let rep = report::format_check_json(&req.model, &o, &v);
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                match (&v, &o.winner) {
+                    (Verdict::Unsafe { depth }, Some(w)) => {
+                        println!(
+                            "UNSAFE (by {}, depth {})",
+                            w.engine,
+                            depth.map_or("?".into(), |d| d.to_string())
+                        );
+                        if let Some(wit) = &w.witness {
+                            print!("{wit}");
+                        }
                     }
+                    (Verdict::Safe, Some(w)) => println!("SAFE (by {})", w.engine),
+                    (Verdict::Unknown { reason }, _) => println!("UNKNOWN ({reason})"),
+                    _ => unreachable!(),
                 }
-                (Verdict::Safe, Some(w)) => println!("SAFE (by {})", w.engine),
-                (Verdict::Unknown { reason }, _) => println!("UNKNOWN ({reason})"),
-                _ => unreachable!(),
             }
             if let (Some(dir), Some(w), true) = (&certificate, &o.winner, v.is_definitive()) {
                 let s = informal_bmc::certificate::write(
@@ -515,7 +581,9 @@ fn main() -> anyhow::Result<()> {
                     &v,
                     w.certificate.as_ref(),
                 )?;
-                println!("{}", s.line());
+                if !json {
+                    println!("{}", s.line());
+                }
             }
             std::process::exit(match v {
                 Verdict::Unsafe { .. } => 10,
@@ -634,7 +702,7 @@ fn main() -> anyhow::Result<()> {
             &model,
             &disagree,
             test.as_deref(),
-            &engines,
+            engines.as_deref(),
             timeout,
             &out,
             &workdir,
@@ -679,6 +747,9 @@ fn main() -> anyhow::Result<()> {
             commands,
             check,
             json,
+            report_json,
+            junit,
+            fail_on_cex,
             certificate,
         } => {
             let text = match &script {
@@ -703,7 +774,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 std::process::exit(if report.clean() { 0 } else { 1 });
             }
-            let mut engines = informal_engines_ext::load(&engines)?;
+            let mut engines = informal_engines_ext::load_or_default(engines.as_deref())?;
             engines.extend(in_house(isolate)?);
             let mut session = informal_fpv::Session::new(engines, workdir);
             session.certificates = certificate;
@@ -721,6 +792,14 @@ fn main() -> anyhow::Result<()> {
                     if let Err(e) = shell.source(p) {
                         eprintln!("{e}");
                         std::process::exit(1);
+                    }
+                }
+                if report_json.is_some() || junit.is_some() || fail_on_cex {
+                    let s = shell.session.borrow();
+                    let rep =
+                        report::write_shell_reports(&s, report_json.as_deref(), junit.as_deref())?;
+                    if fail_on_cex && (rep.summary.cex > 0 || rep.summary.unreachable > 0) {
+                        std::process::exit(10);
                     }
                 }
             }
@@ -747,17 +826,15 @@ fn main() -> anyhow::Result<()> {
             }
             let mode = informal_mcp::Mode::parse(&mode)
                 .with_context(|| format!("unknown mode {mode} (read-only, propose or auto)"))?;
-            // The external engines are optional here: without their
-            // configuration the in-house ones serve.
-            let mut all = match engines.is_file() {
-                true => informal_engines_ext::load(&engines)?,
-                false => {
+            let mut all = match &engines {
+                Some(p) if !p.is_file() => {
                     eprintln!(
                         "informal: no {}: using the in-house engines only",
-                        engines.display()
+                        p.display()
                     );
                     Vec::new()
                 }
+                other => informal_engines_ext::load_or_default(other.as_deref())?,
             };
             all.extend(in_house(isolate)?);
             let out = protocol_output()?;
@@ -782,7 +859,7 @@ fn main() -> anyhow::Result<()> {
             only,
             jobs,
         } => {
-            let engines = load_engines(&engines, &only, isolate)?;
+            let engines = load_engines(engines.as_deref(), &only, isolate)?;
             let models = informal_bench::collect_models(&dir)?;
             if models.is_empty() {
                 bail!("no .btor2/.aig/.aag models under {}", dir.display());
@@ -836,6 +913,34 @@ fn main() -> anyhow::Result<()> {
                 );
             }
         }
+        Cmd::EqFilter {
+            golden,
+            top,
+            clock,
+            reset,
+            lec,
+            x_mode,
+            timeout,
+            engines,
+            workdir,
+            json,
+            mutants,
+        } => {
+            let engines = load_engines(engines.as_deref(), &[], isolate)?;
+            report::run_eq_filter(
+                &golden,
+                &mutants,
+                &top,
+                &clock,
+                reset.as_deref(),
+                lec,
+                &x_mode,
+                timeout,
+                &workdir,
+                engines,
+                json,
+            )?;
+        }
         Cmd::Docgen {
             out,
             llms_out,
@@ -857,7 +962,7 @@ fn reduce(
     model: &Path,
     disagree: &[String],
     test: Option<&str>,
-    engines: &Path,
+    engines: Option<&Path>,
     timeout: u64,
     out: &Path,
     workdir: &Path,

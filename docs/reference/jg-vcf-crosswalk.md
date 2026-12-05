@@ -24,6 +24,7 @@ Quick-reference matrix mapping JasperGold (`jg`), VC Formal (`vcf`), and flavor-
 | `check_xprop` | Formal Apps | Exact 2-copy self-composition Formal X-Propagation App |
 | `check_spv` | Formal Apps | Formal Security Path Verification (SPV) App: 2-safety non-interference and taint flow |
 | `check_sec` | Formal Apps | Formal Sequential (SEC) and Combinational (LEC) Equivalence Checking App |
+| `check_ag` | Formal Apps | Compositional Assume-Guarantee Verification App with registered-cut circularity check |
 | `check_csr` | Formal Apps | Formal CSR / RAL Verification App from OpenTitan HJSON, CSV, or UVM RAL `.sv` |
 | `check_protocol` | Formal Apps | 1-command Formal Bus Protocol VIP Generator (`tlul`, `axi4lite`, `apb`) |
 | `why_cex` | Debugging, Complexity, and Abstraction | Compute a dynamic backward causal root-cause slice of a CEX or cover trace |

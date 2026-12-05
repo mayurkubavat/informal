@@ -450,6 +450,9 @@ pub struct Session {
     /// Formal Sequential & Combinational Equivalence Checking state (`check_sec`).
     #[serde(default, skip_serializing_if = "crate::sec::SecState::is_empty")]
     pub sec: crate::sec::SecState,
+    /// Compositional Assume-Guarantee Verification state (`check_ag`).
+    #[serde(default, skip_serializing_if = "crate::ag::AgState::is_empty")]
+    pub ag: crate::ag::AgState,
     /// Low-Power Verification (`lp_static` / `lp_formal`) state (`load_upf`, `check_lp`).
     #[serde(default, skip_serializing_if = "crate::lp::LpState::is_empty")]
     pub lp: crate::lp::LpState,

@@ -477,3 +477,120 @@ pub(in crate::compat) fn check_protocol(s: &mut Session, a: &[String]) -> Result
     }
     Err("check_protocol: expected -create, -prove, -list, -report or -clear".into())
 }
+
+pub(in crate::compat) fn check_ag(s: &mut Session, a: &[String]) -> Result<Value, String> {
+    let a = Args::parse(
+        a,
+        &[
+            ("-add", 0),
+            ("-block", 1),
+            ("-files", 1),
+            ("-top", 1),
+            ("-clock", 1),
+            ("-reset", 1),
+            ("-assumes", 1),
+            ("-guarantees", 1),
+            ("-registered", 0),
+            ("-combinational", 0),
+            ("-env_assume", 1),
+            ("-check", 0),
+            ("-prove", 0),
+            ("-time_limit", 1),
+            ("-report", 0),
+            ("-json", 0),
+            ("-file", 1),
+            ("-force", 0),
+            ("-clear", 0),
+        ],
+        &[],
+    )?;
+    if a.flag("-clear") {
+        s.ag = crate::ag::AgState::default();
+        return Ok(().into());
+    }
+    for env_a in a.all("-env_assume") {
+        for tok in env_a[0].split([',', ' ']).filter(|t| !t.is_empty()) {
+            if !s.ag.env_assumes.iter().any(|x| x == tok) {
+                s.ag.env_assumes.push(tok.to_string());
+            }
+        }
+    }
+    if a.flag("-add") {
+        let name = a
+            .val("-block")
+            .ok_or("check_ag -add: requires -block <name>")?
+            .to_string();
+        let top = a.val("-top").unwrap_or(name.as_str()).to_string();
+        let mut files = Vec::new();
+        for fspec in a.all("-files") {
+            for tok in fspec[0].split([',', ' ']).filter(|t| !t.is_empty()) {
+                files.push(PathBuf::from(expand_env(tok)));
+            }
+        }
+        let split_list = |opt: &str| -> Vec<String> {
+            let mut out = Vec::new();
+            for v in a.all(opt) {
+                for tok in v[0].split([',', ' ']).filter(|t| !t.is_empty()) {
+                    out.push(tok.to_string());
+                }
+            }
+            out
+        };
+        let blk = crate::ag::AgBlock {
+            name: name.clone(),
+            files,
+            top,
+            clock: a.val("-clock").unwrap_or("clk").to_string(),
+            reset: a.val("-reset").unwrap_or("").to_string(),
+            assumes: split_list("-assumes"),
+            guarantees: split_list("-guarantees"),
+            registered_outputs: !a.flag("-combinational"),
+            status: crate::ag::AgBlockStatus::Unprocessed,
+        };
+        s.ag.blocks.retain(|b| b.name != name);
+        s.ag.blocks.push(blk);
+        if !a.flag("-check") && !a.flag("-prove") && !a.flag("-report") {
+            return Ok(name.into());
+        }
+    }
+    if s.dry_run {
+        return Ok(().into());
+    }
+    if a.flag("-check") && !a.flag("-prove") {
+        match crate::ag::analyze_composition(&mut s.ag) {
+            Ok(()) => {
+                println!(
+                    "check_ag: composition acyclic and all {} edge(s) discharged",
+                    s.ag.edges.len()
+                );
+                return Ok("acyclic".into());
+            }
+            Err(v) => return Err(format!("check_ag -check failed: {v:?}")),
+        }
+    }
+    if a.flag("-prove") {
+        let limit = match a.val("-time_limit") {
+            Some(v) => Some(parse_duration(v).map_err(|e| format!("check_ag -time_limit: {e}"))?),
+            None => None,
+        };
+        let v = crate::ag::prove_all(s, limit)?;
+        if !a.flag("-report") {
+            println!("{}", crate::ag::render_report(&s.ag, a.flag("-json")));
+            return Ok(format!("{v:?}").into());
+        }
+    }
+    if a.flag("-report") {
+        let text = crate::ag::render_report(&s.ag, a.flag("-json"));
+        if let Some(f) = a.val("-file") {
+            let path = Path::new(f);
+            if path.exists() && !a.flag("-force") {
+                return Err(format!("check_ag: {f} exists; add -force to overwrite it"));
+            }
+            std::fs::write(path, &text).map_err(|e| format!("check_ag: {f}: {e}"))?;
+        } else if !a.flag("-json") {
+            print!("{text}");
+        }
+        return Ok(text.into());
+    }
+    Err("check_ag: expected -add, -env_assume, -check, -prove, -report, or -clear".into())
+}

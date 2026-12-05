@@ -7,6 +7,7 @@
 //! so they are one crate until their state moves out of the session type.
 //! `informal-fpv` re-exports every module here at its old path.
 
+pub mod ag;
 pub mod cache;
 pub mod complexity;
 pub mod cov;
