@@ -112,6 +112,10 @@ pub(in crate::compat) fn check_cov(s: &mut Session, a: &[String]) -> Result<Valu
             ("-type", 1),
             ("-enable_prove_based_proof_core", 0),
             ("-waiver", 0),
+            ("-security", 0),
+            ("-security_instances", 1),
+            ("-import_coverage", 1),
+            ("-export_unr", 1),
             ("-add", 0),
             ("-clear", 0),
             ("-remove", 1),
@@ -152,16 +156,48 @@ pub(in crate::compat) fn check_cov(s: &mut Session, a: &[String]) -> Result<Valu
         }
     }
 
-    if a.flag("-init") {
-        s.cov = crate::cov::CovState {
-            initialized: true,
-            models: parsed_models,
-            prove_based: a.flag("-enable_prove_based_proof_core"),
-            waivers: Vec::new(),
-            items: Vec::new(),
-            measured: false,
-        };
+    if a.flag("-clear") && !a.flag("-waiver") && !a.flag("-security") {
+        s.cov = crate::cov::CovState::default();
         return Ok(().into());
+    }
+
+    if a.flag("-security") {
+        if a.flag("-clear") {
+            s.cov.security_patterns.clear();
+            return Ok(().into());
+        }
+        if a.flag("-list") && !a.flag("-add") {
+            return Ok(Value::List(s.cov.security_patterns.clone()));
+        }
+        if a.flag("-add") {
+            let mut pats: Vec<String> = Vec::new();
+            for raw in a
+                .pos
+                .iter()
+                .map(String::as_str)
+                .chain(a.all("-instance").map(|v| v[0].as_str()))
+                .chain(a.all("-security_instances").map(|v| v[0].as_str()))
+            {
+                for tok in raw.split(|c: char| c.is_whitespace() || c == ',') {
+                    if !tok.is_empty() {
+                        pats.push(tok.to_string());
+                    }
+                }
+            }
+            if pats.is_empty() {
+                return Err(
+                    "check_cov -security -add: expected one or more instance glob patterns".into(),
+                );
+            }
+            for pat in pats {
+                if !s.cov.security_patterns.contains(&pat) {
+                    s.cov.security_patterns.push(pat);
+                }
+            }
+            s.cov.reapply_security_tags();
+            return Ok(Value::List(s.cov.security_patterns.clone()));
+        }
+        return Err("check_cov -security: expected -add <glob>, -list, or -clear".into());
     }
 
     if a.flag("-waiver") {
@@ -211,6 +247,52 @@ pub(in crate::compat) fn check_cov(s: &mut Session, a: &[String]) -> Result<Valu
         return Err("check_cov -waiver: expected -add, -list, -remove or -clear".into());
     }
 
+    let mut did_setup = false;
+    if a.flag("-init") {
+        let imported_hits = std::mem::take(&mut s.cov.imported_hits);
+        let security_patterns = std::mem::take(&mut s.cov.security_patterns);
+        s.cov = crate::cov::CovState {
+            initialized: true,
+            models: parsed_models.clone(),
+            prove_based: a.flag("-enable_prove_based_proof_core"),
+            waivers: Vec::new(),
+            items: Vec::new(),
+            measured: false,
+            imported_hits,
+            security_patterns,
+            formal_checks_run: 0,
+            sim_skipped: 0,
+        };
+        did_setup = true;
+    }
+
+    for sec_arg in a.all("-security_instances") {
+        for tok in sec_arg[0].split(|c: char| c.is_whitespace() || c == ',') {
+            if !tok.is_empty() && !s.cov.security_patterns.iter().any(|p| p == tok) {
+                s.cov.security_patterns.push(tok.to_string());
+            }
+        }
+        s.cov.reapply_security_tags();
+        did_setup = true;
+    }
+
+    let mut imported_count: Option<usize> = None;
+    for imp in a.all("-import_coverage") {
+        let p = PathBuf::from(expand_env(&imp[0]));
+        let resolved = match informal_tcl::current_script()
+            .and_then(|sc| Path::new(&sc).parent().map(Path::to_path_buf))
+        {
+            Some(base) if p.is_relative() && !p.exists() && base.join(&p).exists() => base.join(&p),
+            _ => p,
+        };
+        if s.dry_run {
+            imported_count = Some(imported_count.unwrap_or(0));
+            continue;
+        }
+        let n = crate::cov::import_coverage_file(s, &resolved)?;
+        imported_count = Some(imported_count.unwrap_or(0) + n);
+    }
+
     let tasks: Vec<String> = a
         .all("-task")
         .chain(a.all("-tasks"))
@@ -232,11 +314,40 @@ pub(in crate::compat) fn check_cov(s: &mut Session, a: &[String]) -> Result<Valu
 
     if a.flag("-measure") {
         let timeout = a.val("-time_limit").map(parse_duration).transpose()?;
+        if !s.dry_run {
+            crate::cov::measure(s, &tasks, &parsed_models, timeout)?;
+        }
+        if a.val("-export_unr").is_none() && !a.flag("-list") && !a.flag("-report") {
+            return Ok(().into());
+        }
+    }
+
+    if let Some(f) = a.val("-export_unr") {
         if s.dry_run {
             return Ok(().into());
         }
-        crate::cov::measure(s, &tasks, &parsed_models, timeout)?;
-        return Ok(().into());
+        if !s.cov.measured && s.elaborated {
+            crate::cov::measure(s, &tasks, &parsed_models, None)?;
+        }
+        let model_filter = (!parsed_models.is_empty()).then_some(parsed_models.as_slice());
+        let task_filter = (!tasks.is_empty()).then_some(tasks.as_slice());
+        let json = crate::cov::export_unr_json(s, model_filter, task_filter, &excludes)?;
+        let path = PathBuf::from(expand_env(f));
+        if path.exists() && !a.flag("-force") {
+            return Err(format!(
+                "check_cov: {} exists; add -force to overwrite it",
+                path.display()
+            ));
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("check_cov: {}: {e}", path.display()))?;
+        }
+        std::fs::write(&path, &json).map_err(|e| format!("check_cov: {}: {e}", path.display()))?;
+        if a.flag("-no_return") {
+            return Ok(().into());
+        }
+        return Ok(json.into());
     }
 
     if a.flag("-list") {
@@ -303,5 +414,12 @@ pub(in crate::compat) fn check_cov(s: &mut Session, a: &[String]) -> Result<Valu
         return Ok(report.into());
     }
 
-    Err("check_cov: expected -init, -waiver, -measure, -list or -report".into())
+    if let Some(n) = imported_count {
+        return Ok(n.to_string().into());
+    }
+    if did_setup {
+        return Ok(().into());
+    }
+
+    Err("check_cov: expected -init, -waiver, -security, -import_coverage, -measure, -export_unr, -list, -report or -clear".into())
 }

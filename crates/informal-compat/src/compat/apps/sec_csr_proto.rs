@@ -35,6 +35,10 @@ pub(in crate::compat) fn check_sec(s: &mut Session, a: &[String]) -> Result<Valu
             ("-prove", 0),
             ("-name", 1),
             ("-time_limit", 1),
+            ("-mutants", 1),
+            ("-no_lec_first", 0),
+            ("-trim_ratio", 1),
+            ("-report_out", 1),
             ("-list", 0),
             ("-report", 0),
             ("-file", 1),
@@ -47,6 +51,80 @@ pub(in crate::compat) fn check_sec(s: &mut Session, a: &[String]) -> Result<Valu
     if a.flag("-clear") {
         s.sec = crate::sec::SecState::default();
         return Ok(().into());
+    }
+    if let Some(batch_arg) = a.val("-mutants") {
+        if a.flag("-lec") && a.flag("-no_lec_first") {
+            return Err("check_sec -mutants: cannot combine -lec and -no_lec_first".into());
+        }
+        let trim_ratio_override = match a.val("-trim_ratio") {
+            Some(v) => {
+                let r: f64 = v
+                    .parse()
+                    .map_err(|_| format!("check_sec -mutants: bad -trim_ratio `{v}`"))?;
+                if !r.is_finite() || r <= 0.0 || r > 1.0 {
+                    return Err(format!(
+                        "check_sec -mutants: -trim_ratio `{v}` must be in (0.0, 1.0]"
+                    ));
+                }
+                Some(r)
+            }
+            None => None,
+        };
+        let time_limit_override = a.val("-time_limit").map(parse_duration).transpose()?;
+        let report_out_path = a.val("-report_out").map(|f| PathBuf::from(expand_env(f)));
+        if let Some(ref out_path) = report_out_path {
+            if out_path.exists() && !a.flag("-force") {
+                return Err(format!(
+                    "check_sec -mutants: {} exists; add -force to overwrite it",
+                    out_path.display()
+                ));
+            }
+        }
+        if s.dry_run {
+            return Ok(().into());
+        }
+        let raw_path = PathBuf::from(expand_env(batch_arg));
+        let batch_path = match informal_tcl::current_script()
+            .and_then(|sc| Path::new(&sc).parent().map(Path::to_path_buf))
+        {
+            Some(base)
+                if raw_path.is_relative()
+                    && !raw_path.exists()
+                    && base.join(&raw_path).exists() =>
+            {
+                base.join(&raw_path)
+            }
+            _ => raw_path,
+        };
+        let raw_json = std::fs::read_to_string(&batch_path)
+            .map_err(|e| format!("check_sec -mutants: {}: {e}", batch_path.display()))?;
+        let batch_spec: crate::sec::MutantBatchSpec = serde_json::from_str(&raw_json)
+            .map_err(|e| format!("check_sec -mutants: {}: {e}", batch_path.display()))?;
+        let opts = crate::sec::MutantBatchOptions {
+            lec_only: a.flag("-lec"),
+            lec_first_override: if a.flag("-no_lec_first") {
+                Some(false)
+            } else {
+                None
+            },
+            trim_ratio_override,
+            time_limit_override,
+            base_dir: batch_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf),
+        };
+        let report = crate::sec::run_mutant_batch_with_options(s, &batch_spec, &opts)?;
+        let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        if let Some(out_path) = report_out_path {
+            if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("check_sec -mutants: {}: {e}", out_path.display()))?;
+            }
+            std::fs::write(&out_path, &json)
+                .map_err(|e| format!("check_sec -mutants: {}: {e}", out_path.display()))?;
+        }
+        return Ok(json.into());
     }
     let parse_defines = |opt: &str| -> Vec<(String, Option<String>)> {
         let mut out = Vec::new();
@@ -195,7 +273,7 @@ pub(in crate::compat) fn check_sec(s: &mut Session, a: &[String]) -> Result<Valu
         }
         return Ok(text.into());
     }
-    Err("check_sec: expected -setup, -map, -prove, -list, -report or -clear".into())
+    Err("check_sec: expected -setup, -map, -prove, -mutants, -list, -report or -clear".into())
 }
 
 pub(in crate::compat) fn check_csr(s: &mut Session, a: &[String]) -> Result<Value, String> {
