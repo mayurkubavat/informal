@@ -168,10 +168,12 @@ If you use InFormal in academic research, benchmarks, or verification flows, ple
 ```bibtex
 @misc{kubavat2026informal,
   author       = {Mayur Kubavat},
-  title        = {{InFormal}: An Open-Source Formal Property Verifier for {SystemVerilog} with Checked Verdicts},
-  howpublished = {Tech.\ Rep., Nov.\ 2026, doi: 10.5281/zenodo.24261270},
+  title        = {{InFormal}: An Open-Source Formal Verifier for {SystemVerilog}},
+  howpublished = {arXiv:2612.05161},
   year         = {2026},
-  url          = {https://github.com/mayurkubavat/informal}
+  month        = dec,
+  doi          = {10.48550/arXiv.2612.05161},
+  url          = {https://arxiv.org/abs/2612.05161}
 }
 ```
 

@@ -82,7 +82,7 @@ The HWMCC organizers publish an Ubuntu 24.04 + `benchexec` test container (`hwmc
 >   - Bit-level: `informal-hwmcc <benchmark> <cert.sat> <cert.unsat>`
 >   - Word-level: `informal-hwmcc <benchmark> <cert.sat>`
 > - **Source / License:** https://github.com/mayurkubavat/informal (Apache-2.0)
-> - **Preprint:** `<insert arXiv URL>`
+> - **Preprint:** https://arxiv.org/abs/2612.05161
 > - **Attachment / Download:** `informal-hwmcc-linux-x86_64.tar.gz` (tested in the Ubuntu 24.04 HWMCC test setup; `SYSTEM_DESCRIPTION.md` included)
 >
 > Best regards,
