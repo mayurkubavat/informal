@@ -10,7 +10,9 @@
 pub mod assist;
 pub mod cache;
 mod compile_lower;
+pub mod filelist;
 pub mod gate_fast;
+pub mod macro_attr;
 pub mod ral;
 pub mod struct_graph;
 mod types;
@@ -35,8 +37,9 @@ pub use struct_graph::{
 pub use svlang::semantic::PortDir;
 use svlang::{ElaboratedDesign, ScopeNode, SymbolKind};
 pub use types::{
-    split_trace, ClockInfo, Design, DesignStats, Diagnostic, Instance, Lowered, MemoryInfo,
-    Request, ResetInfo, RtlProperty, Scope, ScopeSignal, Signal, TickReset, TRACE_MARKER,
+    split_trace, ClockInfo, Design, DesignStats, Diagnostic, Instance, Lowered, MacroArgInfo,
+    MacroCallSite, MemoryInfo, Request, ResetInfo, RtlProperty, Scope, ScopeSignal, Signal,
+    SourceSpan, TickReset, TRACE_MARKER,
 };
 
 /// Memories up to this many words become one register per word; larger
@@ -85,6 +88,8 @@ pub fn compile(req: &Request) -> Design {
                 file: None,
                 line: None,
                 column: None,
+                span: None,
+                macro_call: None,
             }],
             ..Default::default()
         },

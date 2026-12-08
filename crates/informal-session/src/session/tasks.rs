@@ -73,6 +73,8 @@ impl Session {
             from_assert: None,
             rtl_from_assert: false,
             miter_backed: false,
+            macro_call: None,
+            span: None,
             stats: None,
         });
         Ok(name)
@@ -142,6 +144,8 @@ impl Session {
                 from_assert: Some(orig_target),
                 rtl_from_assert: is_rtl_src,
                 miter_backed: false,
+                macro_call: src.macro_call.clone(),
+                span: src.span.clone(),
                 stats: None,
             });
             let prov = format!("{full_name} <- {}", src.name);

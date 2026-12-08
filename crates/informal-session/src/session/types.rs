@@ -178,6 +178,12 @@ pub struct Property {
     /// (e.g., `lp_ret_value_preserved_*`, `lp_corrupt_*`) rather than lowered by svlang SVA.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub miter_backed: bool,
+    /// Macro call-site attribution when an RTL property came from a macro expansion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_call: Option<informal_svlang::MacroCallSite>,
+    /// Source span for an RTL property when resolved from the CST/preprocessor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<informal_svlang::SourceSpan>,
     /// What the last prove measured for this property (times, depth,
     /// invariant size, certificate): `None` before a prove, and when no
     /// engine ran on it.
@@ -326,6 +332,14 @@ pub struct Design {
     pub files: Vec<PathBuf>,
     pub defines: Vec<(String, Option<String>)>,
     pub incdirs: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_dirs: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_files: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_exts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timescale: Option<String>,
     pub top: Option<String>,
     pub params: Vec<(String, String)>,
     /// Black boxes by module name (`elaborate -bbox_m`): instances of these

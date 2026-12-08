@@ -5,6 +5,37 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSpan {
+    pub file: String,
+    pub start_line: u32,
+    pub start_column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+    pub start_offset: u32,
+    pub end_offset: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroArgInfo {
+    pub text: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroCallSite {
+    pub macro_name: String,
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub span: SourceSpan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<MacroArgInfo>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: String,
@@ -15,6 +46,10 @@ pub struct Diagnostic {
     pub line: Option<u32>,
     #[serde(default)]
     pub column: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_call: Option<MacroCallSite>,
 }
 
 impl std::fmt::Display for Diagnostic {
@@ -341,6 +376,9 @@ pub struct Request {
     pub files: Vec<PathBuf>,
     pub defines: Vec<(String, Option<String>)>,
     pub incdirs: Vec<PathBuf>,
+    pub library_dirs: Vec<PathBuf>,
+    pub library_files: Vec<PathBuf>,
+    pub library_exts: Vec<String>,
     pub top: Option<String>,
     pub params: Vec<(String, String)>,
     /// Model only: append the named-output section for traces (see
@@ -463,6 +501,10 @@ pub struct RtlProperty {
     pub text: Option<String>,
     pub file: Option<String>,
     pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_call: Option<MacroCallSite>,
 }
 
 /// The comment line that starts [`lower`]'s trace section: `output` lines

@@ -410,11 +410,11 @@ impl Args {
     }
 }
 
-/// Expand `$VAR` and `${VAR}` from the environment, as filelists allow.
+/// Expand `$VAR`, `${VAR}`, and `$(VAR)` from the environment, as filelists allow.
 pub(super) fn expand_env(s: &str) -> String {
-    let re = regex::Regex::new(r"\$\{(\w+)\}|\$(\w+)").unwrap();
+    let re = regex::Regex::new(r"\$\{(\w+)\}|\$\((\w+)\)|\$(\w+)").unwrap();
     re.replace_all(s, |c: &regex::Captures| {
-        let k = c.get(1).or(c.get(2)).unwrap().as_str();
+        let k = c.get(1).or(c.get(2)).or(c.get(3)).unwrap().as_str();
         std::env::var(k).unwrap_or_default()
     })
     .into_owned()
@@ -866,6 +866,7 @@ mod tests {
     #[test]
     fn filelists_defines_and_incdirs() {
         let dir = std::env::temp_dir().join(format!("informal-fl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("inc")).unwrap();
         std::fs::write(dir.join("a.sv"), "module a; endmodule\n").unwrap();
         std::fs::write(
@@ -874,7 +875,7 @@ mod tests {
         )
         .unwrap();
         let sh = shell(Flavor::Jg);
-        sh.eval(&format!("analyze -sv -f {}", dir.join("files.f").display()))
+        sh.eval(&format!("analyze -sv -F {}", dir.join("files.f").display()))
             .unwrap();
         let s = sh.session.borrow();
         assert_eq!(
@@ -892,6 +893,96 @@ mod tests {
                 ("FAST".to_string(), None)
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filelist_resolves_dash_f_dash_c_libs_timescale_and_env() {
+        let dir = std::env::temp_dir().join(format!("informal-fl-adv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("sub");
+        let libdir = dir.join("libs");
+        let incdir = sub.join("inc");
+        std::fs::create_dir_all(&incdir).unwrap();
+        std::fs::create_dir_all(&libdir).unwrap();
+
+        let lib_file = dir.join("lib_cells.sv");
+        let leaf_v = libdir.join("leaf_mod.v");
+        let top_sv = sub.join("top.sv");
+        let sub_f = sub.join("sub.f");
+        let top_f = dir.join("top.f");
+
+        std::fs::write(&lib_file, "module lib_cell; endmodule\n").unwrap();
+        std::fs::write(&leaf_v, "module leaf_mod; endmodule\n").unwrap();
+        std::fs::write(
+            &top_sv,
+            "module top #(parameter int P = 1) (input logic clk); leaf_mod u0(); endmodule\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &sub_f,
+            "+incdir+inc\n+define+A=1+DROP_ME\n+undefine+DROP_ME\ntop.sv\n",
+        )
+        .unwrap();
+        // Use env var inside top.f via `$(...)` and `${...}`, `-C`, `-f`, `-v`, `-y`, `+libext+`, `-timescale`.
+        let key = format!("INFORMAL_FL_TEST_{}", std::process::id());
+        std::env::set_var(&key, dir.display().to_string());
+        std::fs::write(
+            &top_f,
+            format!(
+                "-C ${key}/sub\n-f sub.f\n-v $({key})/lib_cells.sv\n-y ${key}/libs\n+libext+.v\n-timescale 1ns/1ps\n"
+            ),
+        )
+        .unwrap();
+
+        let sh = shell(Flavor::Jg);
+        sh.eval(&format!(
+            "analyze -sv09 -bbox_m {{stub_mod}} -f {}",
+            top_f.display()
+        ))
+        .unwrap();
+        {
+            let s = sh.session.borrow();
+            assert_eq!(s.design.files, [std::fs::canonicalize(&top_sv).unwrap()]);
+            assert_eq!(s.design.incdirs, [std::fs::canonicalize(&incdir).unwrap()]);
+            assert_eq!(s.design.defines, [("A".to_string(), Some("1".to_string()))]);
+            assert_eq!(
+                s.design.library_dirs,
+                [std::fs::canonicalize(&libdir).unwrap()]
+            );
+            assert_eq!(
+                s.design.library_files,
+                [std::fs::canonicalize(&lib_file).unwrap()]
+            );
+            assert_eq!(s.design.library_exts, [".v"]);
+            assert_eq!(s.design.timescale.as_deref(), Some("1ns/1ps"));
+            assert_eq!(s.design.bbox, ["stub_mod"]);
+        }
+
+        // End-to-end elaboration resolves `leaf_mod` from `-y` / `+libext+.v`!
+        sh.eval("elaborate -top top").unwrap();
+        assert!(sh.session.borrow().elaborated);
+
+        // VCF `-vcs` also uses FileList (`-F`, `-y`, `+libext+`, `-pvalue+`).
+        let vcf_f = sub.join("vcf_rel.f");
+        std::fs::write(&vcf_f, "top.sv\n").unwrap();
+        let vcf_sh = shell(Flavor::Vcf);
+        vcf_sh
+            .eval(&format!(
+                "read_file -top top -format sverilog -sva -vcs {{-F {} -y {} +libext+.v -pvalue+P=4}}",
+                vcf_f.display(),
+                libdir.display()
+            ))
+            .unwrap();
+        {
+            let s = vcf_sh.session.borrow();
+            assert!(s.elaborated);
+            assert_eq!(s.design.files, [std::fs::canonicalize(&top_sv).unwrap()]);
+            assert_eq!(s.design.params, [("P".to_string(), "4".to_string())]);
+        }
+
+        std::env::remove_var(&key);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

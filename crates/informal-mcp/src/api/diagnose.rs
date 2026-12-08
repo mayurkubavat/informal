@@ -267,11 +267,14 @@ impl Api {
                 if let Some(prev) = &ev.prev_value {
                     o.insert("prev_value".into(), json!(prev));
                 }
+                if let Some(mc) = &ev.macro_call {
+                    o.insert("macro_call".into(), json!(mc));
+                }
                 o.insert("reason".into(), json!(ev.reason));
                 Value::Object(o)
             })
             .collect();
-        Ok(json!({
+        let mut reply = json!({
             "schema": "informal.why_cex/1",
             "property": rep.property,
             "status": rep.status,
@@ -281,7 +284,17 @@ impl Api {
             "active_slice_signals": rep.active_slice_signals,
             "active_signals": rep.active_signals,
             "events": events,
-        }))
+        });
+        if let Some(src) = &rep.source {
+            reply["source"] = json!(src);
+        }
+        if let Some(sp) = &rep.span {
+            reply["span"] = json!(sp);
+        }
+        if let Some(mc) = &rep.macro_call {
+            reply["macro_call"] = json!(mc);
+        }
+        Ok(reply)
     }
 
     /// High-signal single-call CEX dossier: fuses property status, backward
@@ -293,7 +306,7 @@ impl Api {
         let max_events = opt_u64(args, "max_events")?.unwrap_or(24).min(64) as usize;
         let ctx_lines = opt_u64(args, "source_context_lines")?.unwrap_or(4).min(12) as usize;
 
-        let (prop_clone, view, rep, vcd_text, scopes, sv_req, rst) =
+        let (prop_clone, view, rep, vcd_text, scopes, sv_req, rst, compiled) =
             self.on_shell(false, move |sh| {
                 let s = sh.session.borrow();
                 let i = find(&s, &name)?;
@@ -309,6 +322,9 @@ impl Api {
                     files: s.design.files.clone(),
                     defines: s.design.defines.clone(),
                     incdirs: s.design.incdirs.clone(),
+                    library_dirs: s.design.library_dirs.clone(),
+                    library_files: s.design.library_files.clone(),
+                    library_exts: s.design.library_exts.clone(),
                     top: s.design.top.clone(),
                     params: s.design.params.clone(),
                     black_box_modules: s.design.bbox.clone(),
@@ -322,6 +338,7 @@ impl Api {
                     s.design.hierarchy.clone(),
                     sv_req,
                     s.reset.clone(),
+                    s.compiled.clone(),
                 ))
             })??;
 
@@ -386,13 +403,14 @@ impl Api {
         });
         let mut driver_snippets = Vec::new();
         for sig in driver_targets.into_iter().take(6) {
+            let sig_macro = compiled.as_ref().and_then(|c| c.macro_call_for_signal(sig));
+            let mut entries = Vec::new();
             if let Ok(nav) = informal_svlang::assist::navigate_signal(&sv_req, sig) {
                 let refs = if !nav.drivers.is_empty() {
                     &nav.drivers
                 } else {
                     &nav.declarations
                 };
-                let mut entries = Vec::new();
                 for r in refs.iter().take(2) {
                     let mut entry = json!({
                         "file": r.file,
@@ -407,13 +425,35 @@ impl Api {
                     }
                     entries.push(entry);
                 }
-                if !entries.is_empty() {
-                    driver_snippets.push(json!({
-                        "signal": sig,
-                        "role": signal_roles.get(sig).cloned().unwrap_or_else(|| "unknown".into()),
-                        "drivers": entries,
-                    }));
+            }
+            if entries.is_empty() {
+                if let Some(ref mc) = sig_macro {
+                    let mut entry = json!({
+                        "file": mc.file,
+                        "line": mc.line,
+                        "role": "driver",
+                        "kind": "macro",
+                        "macro_call": mc,
+                    });
+                    if let Some(sn) = diagnose::read_snippet(&mc.file, mc.line as usize, ctx_lines)
+                    {
+                        entry["snippet"] = sn["snippet"].clone();
+                    } else if let Some(ref ct) = mc.call_text {
+                        entry["snippet"] = json!(ct);
+                    }
+                    entries.push(entry);
                 }
+            }
+            if !entries.is_empty() {
+                let mut item = json!({
+                    "signal": sig,
+                    "role": signal_roles.get(sig).cloned().unwrap_or_else(|| "unknown".into()),
+                    "drivers": entries,
+                });
+                if let Some(mc) = sig_macro {
+                    item["macro_call"] = json!(mc);
+                }
+                driver_snippets.push(item);
             }
         }
 
@@ -447,6 +487,9 @@ impl Api {
                 o.insert("value".into(), json!(ev.value));
                 if let Some(prev) = &ev.prev_value {
                     o.insert("prev_value".into(), json!(prev));
+                }
+                if let Some(mc) = &ev.macro_call {
+                    o.insert("macro_call".into(), json!(mc));
                 }
                 o.insert("reason".into(), json!(ev.reason));
                 Value::Object(o)

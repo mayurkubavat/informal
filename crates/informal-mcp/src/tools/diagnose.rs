@@ -1,4 +1,7 @@
-use super::{b, list, n, obj, one_of, property, proposal, s, schema, Tool};
+use super::{
+    b, list, macro_call_schema, n, obj, one_of, property, proposal, s, schema, source_span_schema,
+    Tool,
+};
 use serde_json::json;
 
 pub(super) fn cex_and_convergence() -> Vec<Tool> {
@@ -24,6 +27,9 @@ pub(super) fn cex_and_convergence() -> Vec<Tool> {
                     ("static_cone_signals", n("")),
                     ("active_slice_signals", n("")),
                     ("active_signals", list(s(""), "")),
+                    ("source", obj(&[("file", s("")), ("line", n(""))], &["file", "line"])),
+                    ("span", source_span_schema()),
+                    ("macro_call", macro_call_schema()),
                     (
                         "events",
                         list(
@@ -35,6 +41,7 @@ pub(super) fn cex_and_convergence() -> Vec<Tool> {
                                     ("width", n("")),
                                     ("value", s("")),
                                     ("prev_value", s("")),
+                                    ("macro_call", macro_call_schema()),
                                     ("reason", s("")),
                                 ],
                                 &["frame", "signal", "kind", "width", "value", "reason"],

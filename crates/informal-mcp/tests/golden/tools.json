@@ -563,6 +563,100 @@
                 ],
                 "type": "string"
               },
+              "macro_call": {
+                "properties": {
+                  "args": {
+                    "items": {
+                      "properties": {
+                        "column": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "line": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "line",
+                        "column"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "call_text": {
+                    "type": "string"
+                  },
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "macro_name": {
+                    "type": "string"
+                  },
+                  "span": {
+                    "properties": {
+                      "end_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "start_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "start_line",
+                      "start_column",
+                      "end_line",
+                      "end_column",
+                      "start_offset",
+                      "end_offset"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "macro_name",
+                  "file",
+                  "line",
+                  "column",
+                  "span"
+                ],
+                "type": "object"
+              },
               "name": {
                 "type": "string"
               },
@@ -588,6 +682,47 @@
                 "required": [
                   "file",
                   "line"
+                ],
+                "type": "object"
+              },
+              "span": {
+                "properties": {
+                  "end_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "start_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "file",
+                  "start_line",
+                  "start_column",
+                  "end_line",
+                  "end_column",
+                  "start_offset",
+                  "end_offset"
                 ],
                 "type": "object"
               },
@@ -701,6 +836,100 @@
               ],
               "type": "string"
             },
+            "macro_call": {
+              "properties": {
+                "args": {
+                  "items": {
+                    "properties": {
+                      "column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "line",
+                      "column"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "call_text": {
+                  "type": "string"
+                },
+                "column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "macro_name": {
+                  "type": "string"
+                },
+                "span": {
+                  "properties": {
+                    "end_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "start_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "start_line",
+                    "start_column",
+                    "end_line",
+                    "end_column",
+                    "start_offset",
+                    "end_offset"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "macro_name",
+                "file",
+                "line",
+                "column",
+                "span"
+              ],
+              "type": "object"
+            },
             "name": {
               "type": "string"
             },
@@ -726,6 +955,47 @@
               "required": [
                 "file",
                 "line"
+              ],
+              "type": "object"
+            },
+            "span": {
+              "properties": {
+                "end_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "start_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "file",
+                "start_line",
+                "start_column",
+                "end_line",
+                "end_column",
+                "start_offset",
+                "end_offset"
               ],
               "type": "object"
             },
@@ -998,6 +1268,104 @@
           },
           "type": "array"
         },
+        "macro_calls": {
+          "description": "Top-level preprocessor macro invocations overlapping the returned line range",
+          "items": {
+            "properties": {
+              "args": {
+                "items": {
+                  "properties": {
+                    "column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "line",
+                    "column"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "call_text": {
+                "type": "string"
+              },
+              "column": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "macro_name": {
+                "type": "string"
+              },
+              "span": {
+                "properties": {
+                  "end_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "start_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "file",
+                  "start_line",
+                  "start_column",
+                  "end_line",
+                  "end_column",
+                  "start_offset",
+                  "end_offset"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "macro_name",
+              "file",
+              "line",
+              "column",
+              "span"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "schema": {
           "const": "informal.source/1",
           "type": "string"
@@ -1114,6 +1482,100 @@
               ],
               "type": "string"
             },
+            "macro_call": {
+              "properties": {
+                "args": {
+                  "items": {
+                    "properties": {
+                      "column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "line",
+                      "column"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "call_text": {
+                  "type": "string"
+                },
+                "column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "macro_name": {
+                  "type": "string"
+                },
+                "span": {
+                  "properties": {
+                    "end_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "start_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "start_line",
+                    "start_column",
+                    "end_line",
+                    "end_column",
+                    "start_offset",
+                    "end_offset"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "macro_name",
+                "file",
+                "line",
+                "column",
+                "span"
+              ],
+              "type": "object"
+            },
             "name": {
               "type": "string"
             },
@@ -1139,6 +1601,47 @@
               "required": [
                 "file",
                 "line"
+              ],
+              "type": "object"
+            },
+            "span": {
+              "properties": {
+                "end_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "start_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "file",
+                "start_line",
+                "start_column",
+                "end_line",
+                "end_column",
+                "start_offset",
+                "end_offset"
               ],
               "type": "object"
             },
@@ -1309,6 +1812,100 @@
                 ],
                 "type": "string"
               },
+              "macro_call": {
+                "properties": {
+                  "args": {
+                    "items": {
+                      "properties": {
+                        "column": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "line": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "line",
+                        "column"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "call_text": {
+                    "type": "string"
+                  },
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "macro_name": {
+                    "type": "string"
+                  },
+                  "span": {
+                    "properties": {
+                      "end_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "start_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "start_line",
+                      "start_column",
+                      "end_line",
+                      "end_column",
+                      "start_offset",
+                      "end_offset"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "macro_name",
+                  "file",
+                  "line",
+                  "column",
+                  "span"
+                ],
+                "type": "object"
+              },
               "name": {
                 "type": "string"
               },
@@ -1334,6 +1931,47 @@
                 "required": [
                   "file",
                   "line"
+                ],
+                "type": "object"
+              },
+              "span": {
+                "properties": {
+                  "end_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "start_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "file",
+                  "start_line",
+                  "start_column",
+                  "end_line",
+                  "end_column",
+                  "start_offset",
+                  "end_offset"
                 ],
                 "type": "object"
               },
@@ -1927,6 +2565,100 @@
                 ],
                 "type": "string"
               },
+              "macro_call": {
+                "properties": {
+                  "args": {
+                    "items": {
+                      "properties": {
+                        "column": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "line": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "line",
+                        "column"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "call_text": {
+                    "type": "string"
+                  },
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "macro_name": {
+                    "type": "string"
+                  },
+                  "span": {
+                    "properties": {
+                      "end_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "start_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "start_line",
+                      "start_column",
+                      "end_line",
+                      "end_column",
+                      "start_offset",
+                      "end_offset"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "macro_name",
+                  "file",
+                  "line",
+                  "column",
+                  "span"
+                ],
+                "type": "object"
+              },
               "prev_value": {
                 "type": "string"
               },
@@ -1960,12 +2692,163 @@
           "minimum": 0,
           "type": "integer"
         },
+        "macro_call": {
+          "properties": {
+            "args": {
+              "items": {
+                "properties": {
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "line",
+                  "column"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "call_text": {
+              "type": "string"
+            },
+            "column": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "file": {
+              "type": "string"
+            },
+            "line": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "macro_name": {
+              "type": "string"
+            },
+            "span": {
+              "properties": {
+                "end_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "start_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "file",
+                "start_line",
+                "start_column",
+                "end_line",
+                "end_column",
+                "start_offset",
+                "end_offset"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "macro_name",
+            "file",
+            "line",
+            "column",
+            "span"
+          ],
+          "type": "object"
+        },
         "property": {
           "type": "string"
         },
         "schema": {
           "const": "informal.why_cex/1",
           "type": "string"
+        },
+        "source": {
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "line": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "file",
+            "line"
+          ],
+          "type": "object"
+        },
+        "span": {
+          "properties": {
+            "end_column": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "end_line": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "end_offset": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "file": {
+              "type": "string"
+            },
+            "start_column": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "start_line": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "start_offset": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "file",
+            "start_line",
+            "start_column",
+            "end_line",
+            "end_column",
+            "start_offset",
+            "end_offset"
+          ],
+          "type": "object"
         },
         "static_cone_signals": {
           "minimum": 0,
@@ -2081,6 +2964,100 @@
               ],
               "type": "string"
             },
+            "macro_call": {
+              "properties": {
+                "args": {
+                  "items": {
+                    "properties": {
+                      "column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "line",
+                      "column"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "call_text": {
+                  "type": "string"
+                },
+                "column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "macro_name": {
+                  "type": "string"
+                },
+                "span": {
+                  "properties": {
+                    "end_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "start_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "start_line",
+                    "start_column",
+                    "end_line",
+                    "end_column",
+                    "start_offset",
+                    "end_offset"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "macro_name",
+                "file",
+                "line",
+                "column",
+                "span"
+              ],
+              "type": "object"
+            },
             "name": {
               "type": "string"
             },
@@ -2106,6 +3083,47 @@
               "required": [
                 "file",
                 "line"
+              ],
+              "type": "object"
+            },
+            "span": {
+              "properties": {
+                "end_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "start_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "file",
+                "start_line",
+                "start_column",
+                "end_line",
+                "end_column",
+                "start_offset",
+                "end_offset"
               ],
               "type": "object"
             },
@@ -2243,6 +3261,100 @@
               ],
               "type": "string"
             },
+            "macro_call": {
+              "properties": {
+                "args": {
+                  "items": {
+                    "properties": {
+                      "column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "line",
+                      "column"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "call_text": {
+                  "type": "string"
+                },
+                "column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "macro_name": {
+                  "type": "string"
+                },
+                "span": {
+                  "properties": {
+                    "end_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "start_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start_offset": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "start_line",
+                    "start_column",
+                    "end_line",
+                    "end_column",
+                    "start_offset",
+                    "end_offset"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "macro_name",
+                "file",
+                "line",
+                "column",
+                "span"
+              ],
+              "type": "object"
+            },
             "name": {
               "type": "string"
             },
@@ -2268,6 +3380,47 @@
               "required": [
                 "file",
                 "line"
+              ],
+              "type": "object"
+            },
+            "span": {
+              "properties": {
+                "end_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "end_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "start_column": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "start_offset": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "file",
+                "start_line",
+                "start_column",
+                "end_line",
+                "end_column",
+                "start_offset",
+                "end_offset"
               ],
               "type": "object"
             },
@@ -2560,6 +3713,100 @@
                 ],
                 "type": "string"
               },
+              "macro_call": {
+                "properties": {
+                  "args": {
+                    "items": {
+                      "properties": {
+                        "column": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "line": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "line",
+                        "column"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "call_text": {
+                    "type": "string"
+                  },
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "macro_name": {
+                    "type": "string"
+                  },
+                  "span": {
+                    "properties": {
+                      "end_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "start_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "start_line",
+                      "start_column",
+                      "end_line",
+                      "end_column",
+                      "start_offset",
+                      "end_offset"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "macro_name",
+                  "file",
+                  "line",
+                  "column",
+                  "span"
+                ],
+                "type": "object"
+              },
               "name": {
                 "type": "string"
               },
@@ -2585,6 +3832,47 @@
                 "required": [
                   "file",
                   "line"
+                ],
+                "type": "object"
+              },
+              "span": {
+                "properties": {
+                  "end_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "start_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "file",
+                  "start_line",
+                  "start_column",
+                  "end_line",
+                  "end_column",
+                  "start_offset",
+                  "end_offset"
                 ],
                 "type": "object"
               },
@@ -3082,6 +4370,100 @@
                 ],
                 "type": "string"
               },
+              "macro_call": {
+                "properties": {
+                  "args": {
+                    "items": {
+                      "properties": {
+                        "column": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "line": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "line",
+                        "column"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "call_text": {
+                    "type": "string"
+                  },
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "macro_name": {
+                    "type": "string"
+                  },
+                  "span": {
+                    "properties": {
+                      "end_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "start_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "start_line",
+                      "start_column",
+                      "end_line",
+                      "end_column",
+                      "start_offset",
+                      "end_offset"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "macro_name",
+                  "file",
+                  "line",
+                  "column",
+                  "span"
+                ],
+                "type": "object"
+              },
               "name": {
                 "type": "string"
               },
@@ -3107,6 +4489,47 @@
                 "required": [
                   "file",
                   "line"
+                ],
+                "type": "object"
+              },
+              "span": {
+                "properties": {
+                  "end_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "start_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "file",
+                  "start_line",
+                  "start_column",
+                  "end_line",
+                  "end_column",
+                  "start_offset",
+                  "end_offset"
                 ],
                 "type": "object"
               },
@@ -3251,6 +4674,100 @@
                 ],
                 "type": "string"
               },
+              "macro_call": {
+                "properties": {
+                  "args": {
+                    "items": {
+                      "properties": {
+                        "column": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "line": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "line",
+                        "column"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "call_text": {
+                    "type": "string"
+                  },
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "macro_name": {
+                    "type": "string"
+                  },
+                  "span": {
+                    "properties": {
+                      "end_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "end_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "start_column": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_line": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start_offset": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "start_line",
+                      "start_column",
+                      "end_line",
+                      "end_column",
+                      "start_offset",
+                      "end_offset"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "macro_name",
+                  "file",
+                  "line",
+                  "column",
+                  "span"
+                ],
+                "type": "object"
+              },
               "name": {
                 "type": "string"
               },
@@ -3276,6 +4793,47 @@
                 "required": [
                   "file",
                   "line"
+                ],
+                "type": "object"
+              },
+              "span": {
+                "properties": {
+                  "end_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "end_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "start_column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_line": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "file",
+                  "start_line",
+                  "start_column",
+                  "end_line",
+                  "end_column",
+                  "start_offset",
+                  "end_offset"
                 ],
                 "type": "object"
               },

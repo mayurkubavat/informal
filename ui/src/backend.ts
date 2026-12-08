@@ -287,12 +287,19 @@ export interface CovItemView {
   status: string;
   file?: string;
   line?: number;
+  provenance?: string;
+  unr_kind?: string;
+  sim_hits?: number;
+  assume_core?: string[];
+  abstractions_used?: string[];
 }
 
 export interface CovStateView {
   initialized: boolean;
   measured: boolean;
   items: CovItemView[];
+  formal_checks_run?: number;
+  sim_skipped?: number;
 }
 
 export interface XpropItemView {

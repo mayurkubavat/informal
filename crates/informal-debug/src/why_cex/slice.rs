@@ -505,6 +505,7 @@ pub(super) fn analyze_model_and_vcd(
                     value: format_bv(&cur_bv),
                     prev_value: None,
                     reason: "initial_state",
+                    macro_call: None,
                 });
             } else {
                 let prev_bv = frame_vals[f - 1].get(&sid).cloned().unwrap_or_default();
@@ -517,6 +518,7 @@ pub(super) fn analyze_model_and_vcd(
                         value: format_bv(&cur_bv),
                         prev_value: Some(format_bv(&prev_bv)),
                         reason: "register_transition",
+                        macro_call: None,
                     });
                 } else if f == fail_frame {
                     events.push(CausalEvent {
@@ -527,6 +529,7 @@ pub(super) fn analyze_model_and_vcd(
                         value: format_bv(&cur_bv),
                         prev_value: None,
                         reason: "failure_operand",
+                        macro_call: None,
                     });
                 }
             }
@@ -555,6 +558,7 @@ pub(super) fn analyze_model_and_vcd(
                     } else {
                         "active_input"
                     },
+                    macro_call: None,
                 });
                 last_bv = Some(cur_bv);
             }
@@ -572,6 +576,7 @@ pub(super) fn analyze_model_and_vcd(
                 value: format_bv(&bv),
                 prev_value: None,
                 reason: "failure_operand",
+                macro_call: None,
             });
         }
     }
@@ -592,6 +597,9 @@ pub(super) fn analyze_model_and_vcd(
         static_cone_signals,
         active_slice_signals: active_signals.len(),
         active_signals,
+        source: None,
+        span: None,
+        macro_call: None,
         events,
     })
 }

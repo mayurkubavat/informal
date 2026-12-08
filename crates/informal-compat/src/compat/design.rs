@@ -1,85 +1,77 @@
-use super::{expand_env, note, Args};
+use super::{note, Args};
 use crate::session::{glob, Clock, Session};
 use informal_tcl::Value;
 use std::path::{Path, PathBuf};
 
-/// Apply VCS / Jasper style compile words: files, `+define+`, `+incdir+`,
-/// `-f list`, `-incdir d`, `-define X`.
-fn apply_compile_words(
-    s: &mut Session,
-    words: &[String],
-    base: Option<&Path>,
-) -> Result<(), String> {
-    // Absolute paths, so that files resolve the same from the work directory.
-    let resolve = |w: &str| -> PathBuf {
-        let p = PathBuf::from(expand_env(w));
-        let p = match base {
-            Some(b) if p.is_relative() && !p.exists() && b.join(&p).exists() => b.join(p),
-            _ => p,
-        };
-        std::fs::canonicalize(&p).unwrap_or(p)
+/// Apply VCS / Jasper style compile words (`-f`, `-F`, `-C`, `+incdir+`,
+/// `+define+`, `+undefine+`, `-v`, `-y`, `+libext+`, `-timescale`, `-G`,
+/// `-pvalue+`, `$VAR` expansion) using `svlang::source::FileList`.
+fn apply_compile_words(s: &mut Session, words: &[String]) -> Result<(), String> {
+    let normalized: Vec<String> = words
+        .iter()
+        .map(|w| {
+            if w == "-file" {
+                "-f".to_string()
+            } else {
+                w.clone()
+            }
+        })
+        .collect();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let fl = informal_svlang::filelist::parse_filelist_args(&normalized, &cwd);
+    let is_missing_diag = |msg: &str| {
+        msg.contains("not found:")
+            || msg.contains("is not a directory:")
+            || msg.starts_with("cannot read file list ")
+            || msg.starts_with("undefined variable ")
     };
-    let mut i = 0;
-    while i < words.len() {
-        let w = words[i].as_str();
-        if let Some(rest) = w.strip_prefix("+define+") {
-            for d in rest.split('+').filter(|d| !d.is_empty()) {
-                let (k, v) = d
-                    .split_once('=')
-                    .map_or((d, None), |(k, v)| (k, Some(v.to_string())));
-                s.design.defines.push((k.to_string(), v));
-            }
-        } else if let Some(rest) = w.strip_prefix("+incdir+") {
-            for d in rest.split('+').filter(|d| !d.is_empty()) {
-                s.design.incdirs.push(resolve(d));
-            }
-        } else if w == "-f" || w == "-F" || w == "-file" {
-            let f = resolve(words.get(i + 1).ok_or("-f needs a file")?);
-            if s.dry_run && !f.exists() {
-                i += 2;
+    for d in &fl.diagnostics {
+        if d.severity == informal_svlang::filelist::FileListSeverity::Error {
+            if s.dry_run && is_missing_diag(&d.message) {
                 continue;
             }
-            let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-            let inner: Vec<String> = text
-                .lines()
-                .map(|l| l.split("//").next().unwrap_or(""))
-                .filter(|l| !l.trim_start().starts_with('#'))
-                .flat_map(|l| l.split_whitespace().map(String::from).collect::<Vec<_>>())
-                .collect();
-            apply_compile_words(s, &inner, f.parent())?;
-            i += 1;
-        } else if w == "-incdir" {
-            s.design.incdirs.push(resolve(
-                words.get(i + 1).ok_or("-incdir needs a directory")?,
-            ));
-            i += 1;
-        } else if w == "-define" || w == "-D" {
-            let d = words.get(i + 1).ok_or("-define needs a name")?;
-            let (k, v) = d
-                .split_once('=')
-                .map_or((d.as_str(), None), |(k, v)| (k, Some(v.to_string())));
-            s.design.defines.push((k.to_string(), v));
-            i += 1;
-        } else if w == "-v" || w == "-y" {
-            note(&format!(
-                "ignoring library option {w} {}",
-                words.get(i + 1).map_or("", |x| x)
-            ));
-            i += 1;
-        } else if w.starts_with('-') || w.starts_with('+') {
-            // VCS switches such as -sverilog, -assert svaext, +libext+.v
-            if w == "-assert" || w == "-timescale" {
-                i += 1;
-            }
-        } else {
-            let p = resolve(w);
-            // (Check mode looks at the script, not at the design files.)
-            if !p.exists() && !s.dry_run {
-                return Err(format!("file not found: {}", p.display()));
-            }
-            s.design.files.push(p);
+            return Err(if d.origin.file.is_some() {
+                format!("{}: {}", d.origin, d.message)
+            } else {
+                d.message.clone()
+            });
         }
-        i += 1;
+    }
+    // Absolute paths, so that files resolve the same from the work directory.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    for item in &fl.include_dirs {
+        s.design.incdirs.push(canon(&item.value));
+    }
+    for item in &fl.defines {
+        s.design.defines.push(item.value.clone());
+    }
+    for u in &fl.undefines {
+        s.design.defines.retain(|(k, _)| k != &u.value);
+    }
+    for item in &fl.library_dirs {
+        s.design.library_dirs.push(canon(&item.value));
+    }
+    for item in &fl.library_files {
+        s.design.library_files.push(canon(&item.value));
+    }
+    for ext in &fl.library_exts {
+        if !s.design.library_exts.contains(ext) {
+            s.design.library_exts.push(ext.clone());
+        }
+    }
+    if let Some(ts) = &fl.timescale {
+        s.design.timescale = Some(ts.value.clone());
+    }
+    for item in &fl.param_overrides {
+        s.design.params.push(item.value.clone());
+    }
+    if s.design.top.is_none() {
+        if let Some(t) = fl.top.last() {
+            s.design.top = Some(t.value.clone());
+        }
+    }
+    for item in &fl.sources {
+        s.design.files.push(canon(&item.value));
     }
     s.elaborated = false;
     s.compiled = None;
@@ -164,6 +156,10 @@ pub(super) fn jg_analyze(s: &mut Session, a: &[String]) -> Result<Value, String>
             i += 1;
         } else if w == "-clear" {
             s.design.files.clear();
+            s.design.library_dirs.clear();
+            s.design.library_files.clear();
+            s.design.library_exts.clear();
+            s.design.timescale = None;
             s.design.analyze_bbox.clear();
             s.design.bbox.clear();
             s.compiled = None;
@@ -174,7 +170,7 @@ pub(super) fn jg_analyze(s: &mut Session, a: &[String]) -> Result<Value, String>
         }
         i += 1;
     }
-    apply_compile_words(s, &words, None)?;
+    apply_compile_words(s, &words)?;
     Ok(().into())
 }
 
@@ -445,7 +441,7 @@ pub(super) fn vcf_read_file(s: &mut Session, a: &[String]) -> Result<Value, Stri
     )?;
     vcf_format(&a)?;
     vcf_compile(s, &a)?;
-    vcf_parameters(s, &a)?;
+    vcf_parameters(s, &a, false)?;
     s.elaborate(a.val("-top").map(String::from))
         .map_err(|e| format!("{e:#}"))?;
     Ok(s.design.top.clone().unwrap_or_default().into())
@@ -468,7 +464,7 @@ pub(super) fn vcf_elaborate(s: &mut Session, a: &[String]) -> Result<Value, Stri
         &[("-sva", 0), ("-vcs", 1), ("-parameters", 1)],
         &[("-cov", 1), ("-work", 1), ("-library", 1)],
     )?;
-    vcf_parameters(s, &a)?;
+    vcf_parameters(s, &a, true)?;
     s.elaborate(a.pos.first().cloned())
         .map_err(|e| format!("{e:#}"))?;
     Ok(s.design.top.clone().unwrap_or_default().into())
@@ -520,15 +516,17 @@ fn vcf_compile(s: &mut Session, a: &Args) -> Result<(), String> {
             words.push(format!("+define+{w}"));
         }
     }
-    apply_compile_words(s, &words, None)
+    apply_compile_words(s, &words)
 }
 
-fn vcf_parameters(s: &mut Session, a: &Args) -> Result<(), String> {
-    if let Some(v) = a.val("-vcs") {
-        for w in v.split_whitespace() {
-            if let Some(p) = w.strip_prefix("-pvalue+") {
-                if let Some((k, val)) = p.split_once('=') {
-                    s.design.params.push((k.to_string(), val.to_string()));
+fn vcf_parameters(s: &mut Session, a: &Args, read_vcs_params: bool) -> Result<(), String> {
+    if read_vcs_params {
+        if let Some(v) = a.val("-vcs") {
+            for w in v.split_whitespace() {
+                if let Some(p) = w.strip_prefix("-pvalue+") {
+                    if let Some((k, val)) = p.split_once('=') {
+                        s.design.params.push((k.to_string(), val.to_string()));
+                    }
                 }
             }
         }

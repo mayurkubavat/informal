@@ -568,11 +568,14 @@ fn why_cex_to_json(rep: &informal_fpv::why_cex::WhyCexReport) -> Value {
             if let Some(prev) = &ev.prev_value {
                 o.insert("prev_value".into(), json!(prev));
             }
+            if let Some(mc) = &ev.macro_call {
+                o.insert("macro_call".into(), json!(mc));
+            }
             o.insert("reason".into(), json!(ev.reason));
             Value::Object(o)
         })
         .collect();
-    json!({
+    let mut out = json!({
         "property": rep.property,
         "status": rep.status,
         "failure_frame": rep.failure_frame,
@@ -581,7 +584,17 @@ fn why_cex_to_json(rep: &informal_fpv::why_cex::WhyCexReport) -> Value {
         "active_slice_signals": rep.active_slice_signals,
         "active_signals": rep.active_signals,
         "events": events,
-    })
+    });
+    if let Some(src) = &rep.source {
+        out["source"] = json!(src);
+    }
+    if let Some(sp) = &rep.span {
+        out["span"] = json!(sp);
+    }
+    if let Some(mc) = &rep.macro_call {
+        out["macro_call"] = json!(mc);
+    }
+    out
 }
 
 fn build_lp_remediation_hint(v: &LpViolation) -> String {

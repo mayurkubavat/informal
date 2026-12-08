@@ -136,7 +136,24 @@ pub(super) fn session_and_proposals() -> Vec<Tool> {
             title: "Source text",
             description: "Lines of a design file or script, by line range (at most 400 lines a call).",
             input: obj(&[("file", s("Path, as a property's source or the summary's files give it")), ("first_line", n("From 1 (default 1)")), ("last_line", n(""))], &["file"]),
-            output: obj(&[schema("informal.source/1"), ("file", s("")), ("first_line", n("")), ("last_line", n("")), ("total_lines", n("")), ("lines", list(s(""), ""))], &["schema", "file", "first_line", "last_line", "total_lines", "lines"]),
+            output: obj(
+                &[
+                    schema("informal.source/1"),
+                    ("file", s("")),
+                    ("first_line", n("")),
+                    ("last_line", n("")),
+                    ("total_lines", n("")),
+                    ("lines", list(s(""), "")),
+                    (
+                        "macro_calls",
+                        list(
+                            super::macro_call_schema(),
+                            "Top-level preprocessor macro invocations overlapping the returned line range",
+                        ),
+                    ),
+                ],
+                &["schema", "file", "first_line", "last_line", "total_lines", "lines"],
+            ),
             changes: false,
         },
         Tool {

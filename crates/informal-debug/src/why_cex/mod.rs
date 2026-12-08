@@ -34,6 +34,8 @@ pub struct CausalEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prev_value: Option<String>,
     pub reason: &'static str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_call: Option<informal_svlang::MacroCallSite>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,6 +47,12 @@ pub struct WhyCexReport {
     pub static_cone_signals: usize,
     pub active_slice_signals: usize,
     pub active_signals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::session::SourceLoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<informal_svlang::SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_call: Option<informal_svlang::MacroCallSite>,
     pub events: Vec<CausalEvent>,
 }
 
@@ -143,7 +151,7 @@ pub fn slice_property_cex(
     }
 
     let top_prefix = s.design.top.as_deref().unwrap_or_default();
-    analyze_model_and_vcd(
+    let mut rep = analyze_model_and_vcd(
         &resolved_name,
         &resolved_status,
         &m,
@@ -151,7 +159,23 @@ pub fn slice_property_cex(
         &wire_aliases,
         top_prefix,
         max_events,
-    )
+    )?;
+    if let Some(p) = s.props.iter().find(|p| p.name == resolved_name) {
+        rep.source = p.source.clone();
+        rep.span = p.span.clone();
+        rep.macro_call = p.macro_call.clone();
+    }
+    if let Some(compiled) = &s.compiled {
+        let mut sig_macros: HashMap<String, Option<informal_svlang::MacroCallSite>> =
+            HashMap::new();
+        for ev in &mut rep.events {
+            let mc = sig_macros
+                .entry(ev.signal.clone())
+                .or_insert_with(|| compiled.macro_call_for_signal(&ev.signal));
+            ev.macro_call = mc.clone();
+        }
+    }
+    Ok(rep)
 }
 
 #[cfg(test)]
@@ -368,6 +392,8 @@ $enddefinitions $end
             from_assert: None,
             rtl_from_assert: false,
             miter_backed: false,
+            macro_call: None,
+            span: None,
             stats: None,
         };
 
@@ -473,6 +499,107 @@ $enddefinitions $end
 
         let rep_collide = slice_property_cex(&s, "xprop::collide", 64).unwrap();
         assert_eq!(rep_collide.property, "collide");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slice_and_format_surface_macro_call_site_attribution() {
+        use crate::session::{Kind, Property, SourceLoc};
+        use informal_svlang::{MacroArgInfo, MacroCallSite, SourceSpan};
+
+        let dir = temp_dir("macro-why-cex");
+        let trace_btor = "\
+1 sort bitvec 1
+2 input 1 din
+3 bad 2 a_macro
+";
+        let vcd_text = "\
+$timescale 1ns $end
+$scope module top $end
+$var wire 1 ! din $end
+$upscope $end
+$enddefinitions $end
+#0
+1!
+#5
+#10
+";
+        let vcd_path = dir.join("prop_0.vcd");
+        let tb_path = dir.join("prop_0.trace.btor2");
+        std::fs::write(&vcd_path, vcd_text).unwrap();
+        std::fs::write(&tb_path, trace_btor).unwrap();
+
+        let mc = MacroCallSite {
+            macro_name: "ASSERT_ZERO".into(),
+            file: "dut.sv".into(),
+            line: 12,
+            column: 3,
+            span: SourceSpan {
+                file: "dut.sv".into(),
+                start_line: 12,
+                start_column: 3,
+                end_line: 12,
+                end_column: 25,
+                start_offset: 120,
+                end_offset: 142,
+            },
+            call_text: Some("`ASSERT_ZERO(a_macro, din)".into()),
+            args: vec![
+                MacroArgInfo {
+                    text: "a_macro".into(),
+                    line: 12,
+                    column: 16,
+                },
+                MacroArgInfo {
+                    text: "din".into(),
+                    line: 12,
+                    column: 25,
+                },
+            ],
+        };
+        let mut s = Session::new(Vec::new(), dir.clone());
+        s.props.push(Property {
+            name: "top.a_macro".into(),
+            kind: Kind::Assert,
+            expr: "`ASSERT_ZERO(a_macro, din)".into(),
+            enabled: true,
+            status: Status::Cex {
+                engine: "bmc".into(),
+                depth: Some(0),
+                ms: 1,
+            },
+            trace: Some(vcd_path.display().to_string()),
+            source: Some(SourceLoc {
+                file: "macros.svh".into(),
+                line: 2,
+            }),
+            rtl: true,
+            engines: Vec::new(),
+            ai: false,
+            under_ai: Vec::new(),
+            vacuity: None,
+            witness_trace: None,
+            task: crate::session::EMBEDDED.into(),
+            copy_of: None,
+            bound: None,
+            proof_core: None,
+            from_assert: None,
+            rtl_from_assert: false,
+            miter_backed: false,
+            macro_call: Some(mc.clone()),
+            span: Some(mc.span.clone()),
+            stats: None,
+        });
+
+        let rep = slice_property_cex(&s, "top.a_macro", 64).unwrap();
+        assert_eq!(rep.macro_call.as_ref(), Some(&mc));
+        assert_eq!(rep.span.as_ref(), Some(&mc.span));
+        let txt = format_text(&rep);
+        assert!(
+            txt.contains("macro call site: `ASSERT_ZERO at dut.sv:12:3"),
+            "{txt}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

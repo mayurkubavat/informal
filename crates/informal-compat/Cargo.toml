@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 informal-tcl.workspace = true
 informal-upf.workspace = true
+informal-svlang.workspace = true
 informal-session.workspace = true
 informal-app-conn.workspace = true
 informal-app-csr.workspace = true

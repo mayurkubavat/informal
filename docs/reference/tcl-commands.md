@@ -1276,20 +1276,24 @@ check_conn -report
 
 ### `check_cov` (`common`)
 
-Formal Coverage & UNR App: COI observability, branch/toggle dead-code detection, and waivers
+Formal Coverage & UNR App: COI, statement/branch/condition/expression/toggle/FSM UNR, sim-guided import, security guards, and svfault.cov_mask/1 export
 
 ```tcl
-check_cov (-init | -measure | -report | -waiver | -clear) [options]
+check_cov (-init | -import_coverage <path> | -security (-add <glob>|-list|-clear) | -measure | -export_unr <path> [-force] | -report | -waiver | -list | -clear) [options]
 ```
 
 | Option | Description |
 | --- | --- |
-| `-init` | Initialize coverage models (`-model {coi branch toggle functional}`) |
-| `-model <list>` | Coverage models to track: `coi`, `branch`, `toggle`, `functional` |
-| `-measure` | Run formal reachability/COI measurement on active cover items |
+| `-init` | Initialize coverage models (`-model {coi statement branch condition expression toggle fsm functional}`) |
+| `-model <list>` | Coverage models: `coi`, `statement`, `branch`, `condition`/`mcdc`, `expression`/`fec`, `toggle`, `fsm`, `functional`, or `all` |
+| `-import_coverage <path>` | Import simulation hits (`svfault.cov_mask/1` JSON, LCOV `.info`, Verilator `.dat`, or target hit list) to skip formal UNR on already-covered items |
+| `-security` | Manage security/FI-countermeasure instance globs (`-add <glob>`, `-list`, `-clear`); matching UNR items are tagged `unr_expected_security` and never auto-waived |
+| `-security_instances <globs>` | Register security/FI-countermeasure instance glob patterns directly |
+| `-measure` | Run formal reachability/COI measurement on uncovered items |
+| `-export_unr <path>` | Export `svfault.cov_mask/1` JSON with UNR provenance, assume cores, abstractions, and `fec_prune_hints` (add `-force` to overwrite) |
 | `-report` | Print coverage summary (`-html -report_file F -force` for HTML report) |
-| `-waiver` | Manage waivers (`-add\|-remove\|-list`, `-type`, `-instance`, `-comment`, `-cid`) |
-| `-task <T> / -tasks <L>` | Restrict measurement or reporting to specific task(s) |
+| `-waiver` | Manage waivers (`-add\|-remove\|-list\|-clear`, `-type`, `-instance`, `-comment`, `-cid`) |
+| `-task <T> / -tasks <L>` | Restrict measurement, export, or reporting to specific task(s) |
 | `-time_limit <dur>` | Time limit per UNR check |
 | `-clear` | Reset coverage state |
 
@@ -1297,12 +1301,14 @@ check_cov (-init | -measure | -report | -waiver | -clear) [options]
 
 **Cross-flavor equivalent:** JasperGold Coverage App (`check_cov`)
 
-**Notes:** Proves unreachable branches/toggles (UNR) and reports Cone-of-Influence observability.
+**Notes:** Soundness guardrails ensure only unbounded proofs classify UNR (`unr_strict`, `unr_env`, `unr_expected_security`); BMC-only or timed-out checks remain `undetermined`.
 
 ```tcl
-check_cov -init -model {coi branch toggle}
+check_cov -init -model {coi branch condition expression toggle fsm}
+check_cov -security -add {*u_sec*}
+check_cov -import_coverage sim_cov.json
 check_cov -measure
-check_cov -report
+check_cov -export_unr unr_mask.json -force
 ```
 
 ### `check_xprop` (`common`)
@@ -1373,10 +1379,10 @@ check_spv -report
 
 ### `check_sec` (`common`)
 
-Formal Sequential (SEC) and Combinational (LEC) Equivalence Checking App
+Formal Sequential (SEC), Combinational (LEC), and Batched Mutant Equivalence Checking App
 
 ```tcl
-check_sec (-setup | -map | -prove | -report | -list | -clear) [options]
+check_sec (-setup | -map | -prove | -mutants <batch.json> | -report | -list | -clear) [options]
 ```
 
 | Option | Description |
@@ -1384,26 +1390,30 @@ check_sec (-setup | -map | -prove | -report | -list | -clear) [options]
 | `-setup` | Configure spec vs. implementation designs (`-spec`, `-imp`, `-clock`, `-reset`) |
 | `-spec / -spec_files <F>` | Reference specification RTL file(s) (`-spec_top`, `-spec_param`, `-spec_define`, `-spec_incdir`) |
 | `-imp / -imp_files <F>` | Implementation RTL file(s) (`-imp_top`, `-imp_param`, `-imp_define`, `-imp_incdir`) |
-| `-lec` | Run combinational keypoint equivalence mode (match state/outputs directly) |
+| `-lec` | Run combinational keypoint equivalence mode (with `-mutants`: Tier-1 LEC only) |
 | `-latency <N>` | Retiming pipeline latency offset (`imp` delayed by N cycles relative to `spec`) |
 | `-x_mode <M>` | How to model X/Z constant bits in the miter: `free` (default), `zero`, `gold_zero`, or `share` |
 | `-clock <clk> / -reset <expr>` | Clock and reset expression for sequential equivalence |
 | `-map` | Explicitly map `-input`, `-output`, `-state`, or `-output_latency` pairs, or add `-assume` |
 | `-prove` | Prove equivalence across all mapped outputs |
+| `-mutants <batch.json>` | Run batched two-tier LEC->SEC mutant equivalence from a JSON manifest (`svfault.sec_batch_report/1`) |
+| `-no_lec_first` | With `-mutants`, skip Tier-1 combinational LEC and run Tier-2 sequential SEC directly |
+| `-trim_ratio <f>` | With `-mutants`, resolved-fraction threshold in (0, 1] for periodic trimming rounds (default `0.20`) |
+| `-report_out <out.json>` | With `-mutants`, write `svfault.sec_batch_report/1` JSON report to file (add `-force` to overwrite) |
 | `-report` | Print SEC/LEC report (`-json`, `-file F [-force]`) |
 | `-task <T>` | Target task name (default `SEC`) |
-| `-time_limit <dur>` | Per-output time limit |
+| `-time_limit <dur>` | Per-output or per-mutant time limit (e.g. `30s`) |
 | `-clear` | Clear SEC setup |
 
 **Accepted & ignored vendor options:** `-auto`
 
 **Cross-flavor equivalent:** JasperGold SEC App (`check_sec`)
 
-**Notes:** Generates side-by-side `spec`/`imp` mismatch VCD traces on non-equivalence.
+**Notes:** Generates side-by-side `spec`/`imp` mismatch VCD traces on non-equivalence. Batched `-mutants` runs Tier-1 LEC then Tier-2 SEC with strict unbounded-prover soundness.
 
 ```tcl
 check_sec -setup -spec spec.sv -imp imp.sv -clock clk -reset {!rst_n} -prove
-check_sec -report
+check_sec -mutants batch.json -trim_ratio 0.20 -time_limit 30s -report_out sec_report.json -force
 ```
 
 ### `check_ag` (`common`)

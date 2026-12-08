@@ -912,7 +912,7 @@
     {
       "category": "formal_apps",
       "equivalent": "JasperGold Coverage App (`check_cov`)",
-      "example": "check_cov -init -model {coi branch toggle}\ncheck_cov -measure\ncheck_cov -report",
+      "example": "check_cov -init -model {coi branch condition expression toggle fsm}\ncheck_cov -security -add {*u_sec*}\ncheck_cov -import_coverage sim_cov.json\ncheck_cov -measure\ncheck_cov -export_unr unr_mask.json -force",
       "flavor": "common",
       "ignored_options": [
         "-bg",
@@ -923,30 +923,46 @@
         "-enable_prove_based_proof_core"
       ],
       "name": "check_cov",
-      "notes": "Proves unreachable branches/toggles (UNR) and reports Cone-of-Influence observability.",
+      "notes": "Soundness guardrails ensure only unbounded proofs classify UNR (`unr_strict`, `unr_env`, `unr_expected_security`); BMC-only or timed-out checks remain `undetermined`.",
       "options": [
         {
-          "desc": "Initialize coverage models (`-model {coi branch toggle functional}`)",
+          "desc": "Initialize coverage models (`-model {coi statement branch condition expression toggle fsm functional}`)",
           "flag": "-init"
         },
         {
-          "desc": "Coverage models to track: `coi`, `branch`, `toggle`, `functional`",
+          "desc": "Coverage models: `coi`, `statement`, `branch`, `condition`/`mcdc`, `expression`/`fec`, `toggle`, `fsm`, `functional`, or `all`",
           "flag": "-model <list>"
         },
         {
-          "desc": "Run formal reachability/COI measurement on active cover items",
+          "desc": "Import simulation hits (`svfault.cov_mask/1` JSON, LCOV `.info`, Verilator `.dat`, or target hit list) to skip formal UNR on already-covered items",
+          "flag": "-import_coverage <path>"
+        },
+        {
+          "desc": "Manage security/FI-countermeasure instance globs (`-add <glob>`, `-list`, `-clear`); matching UNR items are tagged `unr_expected_security` and never auto-waived",
+          "flag": "-security"
+        },
+        {
+          "desc": "Register security/FI-countermeasure instance glob patterns directly",
+          "flag": "-security_instances <globs>"
+        },
+        {
+          "desc": "Run formal reachability/COI measurement on uncovered items",
           "flag": "-measure"
+        },
+        {
+          "desc": "Export `svfault.cov_mask/1` JSON with UNR provenance, assume cores, abstractions, and `fec_prune_hints` (add `-force` to overwrite)",
+          "flag": "-export_unr <path>"
         },
         {
           "desc": "Print coverage summary (`-html -report_file F -force` for HTML report)",
           "flag": "-report"
         },
         {
-          "desc": "Manage waivers (`-add|-remove|-list`, `-type`, `-instance`, `-comment`, `-cid`)",
+          "desc": "Manage waivers (`-add|-remove|-list|-clear`, `-type`, `-instance`, `-comment`, `-cid`)",
           "flag": "-waiver"
         },
         {
-          "desc": "Restrict measurement or reporting to specific task(s)",
+          "desc": "Restrict measurement, export, or reporting to specific task(s)",
           "flag": "-task <T> / -tasks <L>"
         },
         {
@@ -958,8 +974,8 @@
           "flag": "-clear"
         }
       ],
-      "summary": "Formal Coverage & UNR App: COI observability, branch/toggle dead-code detection, and waivers",
-      "usage": "check_cov (-init | -measure | -report | -waiver | -clear) [options]"
+      "summary": "Formal Coverage & UNR App: COI, statement/branch/condition/expression/toggle/FSM UNR, sim-guided import, security guards, and svfault.cov_mask/1 export",
+      "usage": "check_cov (-init | -import_coverage <path> | -security (-add <glob>|-list|-clear) | -measure | -export_unr <path> [-force] | -report | -waiver | -list | -clear) [options]"
     },
     {
       "category": "formal_apps",
@@ -1080,13 +1096,13 @@
     {
       "category": "formal_apps",
       "equivalent": "JasperGold SEC App (`check_sec`)",
-      "example": "check_sec -setup -spec spec.sv -imp imp.sv -clock clk -reset {!rst_n} -prove\ncheck_sec -report",
+      "example": "check_sec -setup -spec spec.sv -imp imp.sv -clock clk -reset {!rst_n} -prove\ncheck_sec -mutants batch.json -trim_ratio 0.20 -time_limit 30s -report_out sec_report.json -force",
       "flavor": "common",
       "ignored_options": [
         "-auto"
       ],
       "name": "check_sec",
-      "notes": "Generates side-by-side `spec`/`imp` mismatch VCD traces on non-equivalence.",
+      "notes": "Generates side-by-side `spec`/`imp` mismatch VCD traces on non-equivalence. Batched `-mutants` runs Tier-1 LEC then Tier-2 SEC with strict unbounded-prover soundness.",
       "options": [
         {
           "desc": "Configure spec vs. implementation designs (`-spec`, `-imp`, `-clock`, `-reset`)",
@@ -1101,7 +1117,7 @@
           "flag": "-imp / -imp_files <F>"
         },
         {
-          "desc": "Run combinational keypoint equivalence mode (match state/outputs directly)",
+          "desc": "Run combinational keypoint equivalence mode (with `-mutants`: Tier-1 LEC only)",
           "flag": "-lec"
         },
         {
@@ -1125,6 +1141,22 @@
           "flag": "-prove"
         },
         {
+          "desc": "Run batched two-tier LEC->SEC mutant equivalence from a JSON manifest (`svfault.sec_batch_report/1`)",
+          "flag": "-mutants <batch.json>"
+        },
+        {
+          "desc": "With `-mutants`, skip Tier-1 combinational LEC and run Tier-2 sequential SEC directly",
+          "flag": "-no_lec_first"
+        },
+        {
+          "desc": "With `-mutants`, resolved-fraction threshold in (0, 1] for periodic trimming rounds (default `0.20`)",
+          "flag": "-trim_ratio <f>"
+        },
+        {
+          "desc": "With `-mutants`, write `svfault.sec_batch_report/1` JSON report to file (add `-force` to overwrite)",
+          "flag": "-report_out <out.json>"
+        },
+        {
           "desc": "Print SEC/LEC report (`-json`, `-file F [-force]`)",
           "flag": "-report"
         },
@@ -1133,7 +1165,7 @@
           "flag": "-task <T>"
         },
         {
-          "desc": "Per-output time limit",
+          "desc": "Per-output or per-mutant time limit (e.g. `30s`)",
           "flag": "-time_limit <dur>"
         },
         {
@@ -1141,8 +1173,8 @@
           "flag": "-clear"
         }
       ],
-      "summary": "Formal Sequential (SEC) and Combinational (LEC) Equivalence Checking App",
-      "usage": "check_sec (-setup | -map | -prove | -report | -list | -clear) [options]"
+      "summary": "Formal Sequential (SEC), Combinational (LEC), and Batched Mutant Equivalence Checking App",
+      "usage": "check_sec (-setup | -map | -prove | -mutants <batch.json> | -report | -list | -clear) [options]"
     },
     {
       "category": "formal_apps",

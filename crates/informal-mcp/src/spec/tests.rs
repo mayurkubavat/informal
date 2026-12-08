@@ -61,6 +61,8 @@ fn make_prop(task: &str, short: &str, kind: Kind, expr: &str, status: Status) ->
         from_assert: None,
         rtl_from_assert: false,
         miter_backed: false,
+        macro_call: None,
+        span: None,
         stats: None,
     }
 }

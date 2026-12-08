@@ -23,6 +23,21 @@ pub(crate) fn driver(req: &Request) -> svlang::Driver {
     for f in &req.files {
         d = d.add_file(f.clone());
     }
+    if !req.library_dirs.is_empty() || !req.library_files.is_empty() {
+        let mut lib_args: Vec<String> = Vec::new();
+        for dir in &req.library_dirs {
+            lib_args.push("-y".into());
+            lib_args.push(dir.display().to_string());
+        }
+        for file in &req.library_files {
+            lib_args.push("-v".into());
+            lib_args.push(file.display().to_string());
+        }
+        if !req.library_exts.is_empty() {
+            lib_args.push(format!("+libext+{}", req.library_exts.join("+")));
+        }
+        let _ = d.add_args(&lib_args);
+    }
     if !req.black_box_modules.is_empty() {
         d = d.black_box_modules(req.black_box_modules.clone());
     }
@@ -220,6 +235,8 @@ fn command_properties(
                 text: None,
                 file: None,
                 line: None,
+                span: None,
+                macro_call: None,
             }
         })
         .collect::<Vec<_>>();
@@ -314,7 +331,22 @@ fn immediate_text(source: &str, line: u32, column: u32) -> Option<String> {
     None
 }
 
+fn cached_source<'a>(
+    sources: &'a mut std::collections::HashMap<u32, Option<String>>,
+    files: &[String],
+    file_idx: u32,
+) -> Option<&'a str> {
+    sources
+        .entry(file_idx)
+        .or_insert_with(|| {
+            let path = files.get(file_idx as usize)?;
+            std::fs::read_to_string(path).ok()
+        })
+        .as_deref()
+}
+
 pub(crate) fn rtl_properties(
+    trees: &[svlang::Tree],
     nl: &mut Netlist,
     skip_cycles: u32,
     clock_skips: &[(String, bool, u32)],
@@ -325,45 +357,52 @@ pub(crate) fn rtl_properties(
     let outcomes = nl.compile_properties(&opts);
     // The source files the properties stand in, read once each.
     let mut sources: std::collections::HashMap<u32, Option<String>> = Default::default();
-    let mut text_of = |loc: svlang::semantic::Loc| -> Option<String> {
-        // Code from a macro has no place of its own in a file.
-        if loc.expansion.is_some() {
-            return None;
-        }
-        let source = sources
-            .entry(loc.file)
-            .or_insert_with(|| {
-                let path = nl.files.get(loc.file as usize)?;
-                std::fs::read_to_string(path).ok()
-            })
-            .as_deref()?;
-        property_text(source, loc.line, loc.column)
-    };
     nl.properties
         .iter()
         .zip(&nl.property_names)
         .zip(outcomes)
-        .map(|((p, name), outcome)| RtlProperty {
-            text: text_of(p.loc),
-            liveness: matches!(outcome, PropertyOutcome::Liveness { .. }),
-            name: name.clone(),
-            kind: match p.kind {
-                PropKind::Assert => "assert",
-                PropKind::Assume | PropKind::Restrict => "assume",
-                PropKind::Cover => "cover",
-            }
-            .into(),
-            unsupported: match outcome {
-                PropertyOutcome::Compiled { .. } | PropertyOutcome::Liveness { .. } => None,
-                PropertyOutcome::Unsupported(why) => Some(why),
-            },
-            error: None,
-            file: nl
+        .map(|((p, name), outcome)| {
+            let file = nl
                 .files
                 .get(p.loc.file as usize)
                 .filter(|f| !f.is_empty())
-                .cloned(),
-            line: (p.loc.line > 0).then_some(p.loc.line),
+                .cloned();
+            let line = (p.loc.line > 0).then_some(p.loc.line);
+            let macro_call = crate::macro_attr::resolve_loc_macro_call(
+                trees,
+                &nl.files,
+                p.loc,
+                name.rsplit('.').next(),
+            );
+            let src = cached_source(&mut sources, &nl.files, p.loc.file);
+            let text = if p.loc.expansion.is_some() {
+                macro_call.as_ref().and_then(|mc| mc.call_text.clone())
+            } else {
+                src.and_then(|s| property_text(s, p.loc.line, p.loc.column))
+            };
+            let span = file.as_deref().zip(src).and_then(|(f, s)| {
+                crate::macro_attr::statement_span_in_source(f, s, p.loc.line, p.loc.column)
+            });
+            RtlProperty {
+                text,
+                liveness: matches!(outcome, PropertyOutcome::Liveness { .. }),
+                name: name.clone(),
+                kind: match p.kind {
+                    PropKind::Assert => "assert",
+                    PropKind::Assume | PropKind::Restrict => "assume",
+                    PropKind::Cover => "cover",
+                }
+                .into(),
+                unsupported: match outcome {
+                    PropertyOutcome::Compiled { .. } | PropertyOutcome::Liveness { .. } => None,
+                    PropertyOutcome::Unsupported(why) => Some(why),
+                },
+                error: None,
+                file,
+                line,
+                span,
+                macro_call,
+            }
         })
         .collect()
 }
@@ -372,22 +411,13 @@ pub(crate) fn rtl_properties(
 /// under their unique full hierarchical names
 /// (`<inst>.[<scope>.]<label_or__kind_n>`). Related vacuity/witness covers
 /// (`<name>:precondition`, `<name>:witness`) are skipped.
-pub(crate) fn immediate_checks(nl: &Netlist, listed: &mut Vec<RtlProperty>) {
+pub(crate) fn immediate_checks(
+    trees: &[svlang::Tree],
+    nl: &Netlist,
+    listed: &mut Vec<RtlProperty>,
+) {
     use svlang::netlist::CheckKind;
     let mut sources: std::collections::HashMap<u32, Option<String>> = Default::default();
-    let mut text_of = |loc: svlang::semantic::Loc| -> Option<String> {
-        if loc.expansion.is_some() {
-            return None;
-        }
-        let source = sources
-            .entry(loc.file)
-            .or_insert_with(|| {
-                let path = nl.files.get(loc.file as usize)?;
-                std::fs::read_to_string(path).ok()
-            })
-            .as_deref()?;
-        immediate_text(source, loc.line, loc.column)
-    };
     for c in &nl.checks {
         if !c.immediate {
             continue;
@@ -401,6 +431,21 @@ pub(crate) fn immediate_checks(nl: &Netlist, listed: &mut Vec<RtlProperty>) {
             .filter(|f| !f.is_empty())
             .cloned();
         let line = (c.loc.line > 0).then_some(c.loc.line);
+        let macro_call = crate::macro_attr::resolve_loc_macro_call(
+            trees,
+            &nl.files,
+            c.loc,
+            name.rsplit('.').next(),
+        );
+        let src = cached_source(&mut sources, &nl.files, c.loc.file);
+        let text = if c.loc.expansion.is_some() {
+            macro_call.as_ref().and_then(|mc| mc.call_text.clone())
+        } else {
+            src.and_then(|s| immediate_text(s, c.loc.line, c.loc.column))
+        };
+        let span = file.as_deref().zip(src).and_then(|(f, s)| {
+            crate::macro_attr::statement_span_in_source(f, s, c.loc.line, c.loc.column)
+        });
         listed.push(RtlProperty {
             name: name.to_string(),
             kind: match c.kind {
@@ -412,9 +457,11 @@ pub(crate) fn immediate_checks(nl: &Netlist, listed: &mut Vec<RtlProperty>) {
             unsupported: None,
             error: None,
             liveness: false,
-            text: text_of(c.loc),
+            text,
             file,
             line,
+            span,
+            macro_call,
         });
     }
 }
@@ -483,6 +530,7 @@ pub(crate) fn model_cancel(
         return Err(vec!["cancelled".into()]);
     }
     let mut properties = rtl_properties(
+        comp.trees(),
         &mut nl,
         skip_cycles,
         clock_skips,
@@ -528,7 +576,7 @@ pub(crate) fn model_cancel(
     }
     // The labelled immediate assertions are targets of the model too, under
     // their labels (the ones that cannot be listed were reported at compile).
-    immediate_checks(&nl, &mut properties);
+    immediate_checks(comp.trees(), &nl, &mut properties);
     properties.extend(
         command_properties(
             comp,

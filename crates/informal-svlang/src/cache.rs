@@ -12,7 +12,7 @@
 //!   [`svlang::netlist::LowerOutcome`]s produced by
 //!   [`svlang::netlist::lower_design`] without re-elaborating.
 
-use crate::types::{Design, Diagnostic, Instance, Lowered, Request};
+use crate::types::{Design, Diagnostic, Instance, Lowered, MacroCallSite, Request, SourceSpan};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -162,6 +162,9 @@ fn collect_file_digests(trees: &[svlang::Tree]) -> Vec<FileDigest> {
 pub struct CompileFingerprint {
     pub files: Vec<PathBuf>,
     pub incdirs: Vec<PathBuf>,
+    pub library_dirs: Vec<PathBuf>,
+    pub library_files: Vec<PathBuf>,
+    pub library_exts: Vec<String>,
     pub defines: Vec<(String, Option<String>)>,
     pub top: Option<String>,
     pub params: Vec<(String, String)>,
@@ -173,6 +176,17 @@ impl CompileFingerprint {
         Self {
             files: req.files.iter().map(|p| canonicalize_path(p)).collect(),
             incdirs: req.incdirs.iter().map(|p| canonicalize_path(p)).collect(),
+            library_dirs: req
+                .library_dirs
+                .iter()
+                .map(|p| canonicalize_path(p))
+                .collect(),
+            library_files: req
+                .library_files
+                .iter()
+                .map(|p| canonicalize_path(p))
+                .collect(),
+            library_exts: req.library_exts.clone(),
             defines: req.defines.clone(),
             top: req.top.clone(),
             params: req.params.clone(),
@@ -278,6 +292,9 @@ impl CompiledDesign {
         let req_fp = CompileFingerprint::from_request(req);
         if self.fingerprint.files != req_fp.files
             || self.fingerprint.incdirs != req_fp.incdirs
+            || self.fingerprint.library_dirs != req_fp.library_dirs
+            || self.fingerprint.library_files != req_fp.library_files
+            || self.fingerprint.library_exts != req_fp.library_exts
             || self.fingerprint.defines != req_fp.defines
             || self.fingerprint.params != req_fp.params
         {
@@ -356,6 +373,114 @@ impl CompiledDesign {
         let _ = self.struct_graph();
         self.struct_graph_build_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0
     }
+
+    /// Top-level preprocessor macro invocations overlapping `[first_line, last_line]`
+    /// in `file`.
+    pub fn macro_calls_in_file(
+        &self,
+        file: &str,
+        first_line: u32,
+        last_line: u32,
+    ) -> Vec<MacroCallSite> {
+        crate::macro_attr::macro_calls_in_file(
+            self.compilation.trees(),
+            file,
+            first_line,
+            last_line,
+        )
+    }
+
+    /// Resolve macro call-site attribution for an RTL signal (`top.u0.q` or `q`)
+    /// when its driver, sequential element, or declaration came from a macro expansion.
+    pub fn macro_call_for_signal(&self, signal: &str) -> Option<MacroCallSite> {
+        let top = self
+            .fingerprint
+            .top
+            .as_deref()
+            .or(self.inferred_single_top.as_deref())
+            .unwrap_or_default();
+        let qualified = if top.is_empty() || signal.starts_with(&format!("{top}.")) {
+            signal.to_string()
+        } else {
+            format!("{top}.{signal}")
+        };
+        let matches_sig = |full_path: &str| full_path == signal || full_path == qualified;
+        let leaf = signal.rsplit('.').next();
+        let trees = self.compilation.trees();
+
+        let sg = self.struct_graph();
+        for cell in &sg.cells {
+            for seq in cell.flops.iter().chain(&cell.latches) {
+                if matches_sig(&seq.full_path) && seq.loc.expansion.is_some() {
+                    if let Some(mc) =
+                        crate::macro_attr::resolve_loc_macro_call(trees, &sg.files, seq.loc, leaf)
+                    {
+                        return Some(mc);
+                    }
+                }
+            }
+        }
+        for net in &sg.nets {
+            if !matches_sig(&net.full_path) {
+                continue;
+            }
+            for drv in &net.drivers {
+                if drv.loc.expansion.is_some() {
+                    if let Some(mc) =
+                        crate::macro_attr::resolve_loc_macro_call(trees, &sg.files, drv.loc, leaf)
+                    {
+                        return Some(mc);
+                    }
+                }
+            }
+            if net.loc.expansion.is_some() {
+                if let Some(mc) =
+                    crate::macro_attr::resolve_loc_macro_call(trees, &sg.files, net.loc, leaf)
+                {
+                    return Some(mc);
+                }
+            }
+        }
+        for sym in &self.elaborated.design.symbols {
+            if matches_sig(&sym.full_path) && sym.loc.expansion.is_some() {
+                if let Some(mc) = crate::macro_attr::resolve_loc_macro_call(
+                    trees,
+                    &self.elaborated.design.files,
+                    sym.loc,
+                    leaf,
+                ) {
+                    return Some(mc);
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolve the CST declaration [`SourceSpan`] of an elaborated signal.
+    pub fn node_span_for_signal(&self, signal: &str) -> Option<SourceSpan> {
+        let top = self
+            .fingerprint
+            .top
+            .as_deref()
+            .or(self.inferred_single_top.as_deref())
+            .unwrap_or_default();
+        let qualified = if top.is_empty() || signal.starts_with(&format!("{top}.")) {
+            signal.to_string()
+        } else {
+            format!("{top}.{signal}")
+        };
+        let sym = self
+            .elaborated
+            .design
+            .symbols
+            .iter()
+            .find(|s| s.full_path == signal || s.full_path == qualified)?;
+        let (tree_ix, node) = sym.decl_node;
+        let tree = self.compilation.trees().get(tree_ix)?;
+        let mut loc = svlang::Locator::new(self.elaborated.design.files.clone());
+        let sv_span = loc.node_span(tree_ix, tree, node);
+        crate::macro_attr::convert_sv_span(loc.files(), sv_span)
+    }
 }
 
 /// Compile and elaborate `req`, reusing `prev` if its Tier-1 fingerprint
@@ -401,16 +526,26 @@ pub fn compile_cached_cancel(
     }
     let diagnostics: Vec<Diagnostic> = diags
         .iter()
-        .map(|d| Diagnostic {
-            severity: match d.severity {
-                Severity::Error => "error",
-                _ => "warning",
+        .map(|d| {
+            let macro_call = if d.column == 0 && d.line > 0 && !d.file.is_empty() {
+                crate::macro_attr::resolve_macro_call_at(compilation.trees(), &d.file, d.line, None)
+            } else {
+                None
+            };
+            let span = macro_call.as_ref().map(|mc| mc.span.clone());
+            Diagnostic {
+                severity: match d.severity {
+                    Severity::Error => "error",
+                    _ => "warning",
+                }
+                .into(),
+                message: d.message.clone(),
+                file: (!d.file.is_empty()).then(|| d.file.clone()),
+                line: (d.line > 0).then_some(d.line),
+                column: (d.column > 0).then_some(d.column),
+                span,
+                macro_call,
             }
-            .into(),
-            message: d.message.clone(),
-            file: (!d.file.is_empty()).then(|| d.file.clone()),
-            line: (d.line > 0).then_some(d.line),
-            column: (d.column > 0).then_some(d.column),
         })
         .collect();
     let check_ok = !diagnostics.iter().any(|d| d.severity == "error");
@@ -482,8 +617,15 @@ pub fn design_from_compiled(compiled: &CompiledDesign, req: &Request) -> Design 
             LowerOutcome::Lowered(nl_ref) => {
                 let mut nl = nl_ref.clone();
                 stats = Some(crate::design_stats(&nl));
-                properties = crate::rtl_properties(&mut nl, 0, &[], false, false);
-                crate::immediate_checks(&nl, &mut properties);
+                properties = crate::rtl_properties(
+                    compiled.compilation.trees(),
+                    &mut nl,
+                    0,
+                    &[],
+                    false,
+                    false,
+                );
+                crate::immediate_checks(compiled.compilation.trees(), &nl, &mut properties);
             }
             LowerOutcome::Unsupported(ds) => {
                 not_lowered = ds

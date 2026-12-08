@@ -103,11 +103,18 @@ impl Api {
     pub(super) fn live_known_sources(&self) -> Vec<PathBuf> {
         let snap = self.worker.snapshot_live();
         let sources = snap.props.iter().filter_map(|p| p.source.as_ref());
+        let macro_files = snap
+            .props
+            .iter()
+            .filter_map(|p| p.macro_call.as_ref())
+            .map(|m| PathBuf::from(&m.file));
         snap.design
             .files
             .iter()
             .cloned()
+            .chain(snap.design.library_files.iter().cloned())
             .chain(sources.map(|l| PathBuf::from(&l.file)))
+            .chain(macro_files)
             .filter_map(|p| p.canonicalize().ok())
             .collect()
     }

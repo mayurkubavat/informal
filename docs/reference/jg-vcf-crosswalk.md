@@ -20,10 +20,10 @@ Quick-reference matrix mapping JasperGold (`jg`), VC Formal (`vcf`), and flavor-
 | `set_prove_cache_path` | Environment, Vacuity, Lowering, and Proof Cache | Get or set the proof cache directory path |
 | `set_prove_cache_mode` | Environment, Vacuity, Lowering, and Proof Cache | Set proof cache read/write policy |
 | `check_conn` | Formal Apps | Formal Connectivity App: verify pin-to-pin / muxed / pipelined CSV connectivity maps |
-| `check_cov` | Formal Apps | Formal Coverage & UNR App: COI observability, branch/toggle dead-code detection, and waivers |
+| `check_cov` | Formal Apps | Formal Coverage & UNR App: COI, statement/branch/condition/expression/toggle/FSM UNR, sim-guided import, security guards, and svfault.cov_mask/1 export |
 | `check_xprop` | Formal Apps | Exact 2-copy self-composition Formal X-Propagation App |
 | `check_spv` | Formal Apps | Formal Security Path Verification (SPV) App: 2-safety non-interference and taint flow |
-| `check_sec` | Formal Apps | Formal Sequential (SEC) and Combinational (LEC) Equivalence Checking App |
+| `check_sec` | Formal Apps | Formal Sequential (SEC), Combinational (LEC), and Batched Mutant Equivalence Checking App |
 | `check_ag` | Formal Apps | Compositional Assume-Guarantee Verification App with registered-cut circularity check |
 | `check_csr` | Formal Apps | Formal CSR / RAL Verification App from OpenTitan HJSON, CSV, or UVM RAL `.sv` |
 | `check_protocol` | Formal Apps | 1-command Formal Bus Protocol VIP Generator (`tlul`, `axi4lite`, `apb`) |

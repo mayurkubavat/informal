@@ -255,19 +255,33 @@ impl Api {
         let last = opt_u64(args, "last_line")?.map(|l| l as usize);
         // A file of the design or a script that made a property may lie
         // outside the root; anything else must be below it.
-        let known: Vec<PathBuf> = if self.state.is_busy() {
-            self.live_known_sources()
+        let (known, compiled) = if self.state.is_busy() {
+            (self.live_known_sources(), None)
         } else {
             self.on_shell(false, |sh| {
                 let s = sh.session.borrow();
                 let sources = s.props.iter().filter_map(|p| p.source.as_ref());
-                s.design
+                let macro_files = s
+                    .props
+                    .iter()
+                    .filter_map(|p| p.macro_call.as_ref())
+                    .map(|m| PathBuf::from(&m.file));
+                let digest_files = s
+                    .compiled
+                    .iter()
+                    .flat_map(|c| c.file_digests.iter().map(|d| d.path.clone()));
+                let known = s
+                    .design
                     .files
                     .iter()
                     .cloned()
+                    .chain(s.design.library_files.iter().cloned())
                     .chain(sources.map(|l| PathBuf::from(&l.file)))
+                    .chain(macro_files)
+                    .chain(digest_files)
                     .filter_map(|p| p.canonicalize().ok())
-                    .collect()
+                    .collect();
+                (known, s.compiled.clone())
             })?
         };
         let named = self.opts.root.join(&file);
@@ -287,14 +301,21 @@ impl Api {
             .skip(first - 1)
             .take((last + 1).saturating_sub(first))
             .collect();
-        Ok(json!({
+        let mut reply = json!({
             "schema": "informal.source/1",
             "file": path,
             "first_line": first,
             "last_line": last,
             "total_lines": total,
             "lines": lines,
-        }))
+        });
+        if let Some(c) = compiled {
+            let calls = c.macro_calls_in_file(&path.to_string_lossy(), first as u32, last as u32);
+            if !calls.is_empty() {
+                reply["macro_calls"] = json!(calls);
+            }
+        }
+        Ok(reply)
     }
 
     pub(super) fn open_workbench(&self, args: &Value) -> Reply {

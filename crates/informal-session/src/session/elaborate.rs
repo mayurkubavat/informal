@@ -128,6 +128,9 @@ impl Session {
             files: self.design.files.clone(),
             defines: self.design.defines.clone(),
             incdirs: self.design.incdirs.clone(),
+            library_dirs: self.design.library_dirs.clone(),
+            library_files: self.design.library_files.clone(),
+            library_exts: self.design.library_exts.clone(),
             top: self.design.top.clone(),
             params: self.design.params.clone(),
             black_box_modules: self.design.bbox.clone(),
@@ -243,6 +246,8 @@ impl Session {
                 from_assert: None,
                 rtl_from_assert: false,
                 miter_backed: false,
+                macro_call: f.macro_call.clone(),
+                span: f.span.clone(),
                 stats: None,
             });
         }
@@ -443,6 +448,9 @@ impl Session {
             files: self.design.files.clone(),
             defines: self.design.defines.clone(),
             incdirs: self.design.incdirs.clone(),
+            library_dirs: self.design.library_dirs.clone(),
+            library_files: self.design.library_files.clone(),
+            library_exts: self.design.library_exts.clone(),
             top: self.design.top.clone(),
             params: self.design.params.clone(),
             // Appends named outputs for combinational nets after

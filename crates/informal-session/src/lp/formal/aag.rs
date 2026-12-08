@@ -462,6 +462,8 @@ pub(crate) fn register_and_prove_miter_prop(
             from_assert: None,
             rtl_from_assert: false,
             miter_backed: true,
+            macro_call: None,
+            span: None,
             stats: None,
         });
         s.props.len() - 1

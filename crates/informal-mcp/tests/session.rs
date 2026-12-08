@@ -1864,3 +1864,120 @@ endmodule
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_why_cex_cex_diagnose_and_design_source_surface_macro_call_sites() {
+    let engines = informal_bmc::engines();
+    if engines.is_empty() {
+        informal_engine::tool_missing("the in-house engines need CaDiCaL");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("informal-mcp-macro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let hdr = dir.join("macros.svh");
+    let dut = dir.join("dut.sv");
+    let tcl = dir.join("run.tcl");
+    std::fs::write(
+        &hdr,
+        "\
+`define MY_REG(CLK, RST_N, Q, D) \\
+  always_ff @(posedge CLK) if (!RST_N) Q <= 4'd0; else Q <= D
+
+`define ASSERT_BOUND(LBL, CLK, RST_N, COND) \\
+  LBL: assert property (@(posedge CLK) disable iff (!RST_N) COND)
+",
+    )
+    .unwrap();
+    std::fs::write(
+        &dut,
+        "\
+`include \"macros.svh\"
+module dut (
+    input  logic       clk,
+    input  logic       rst_n,
+    input  logic [3:0] din,
+    output logic [3:0] q
+);
+  `MY_REG(clk, rst_n, q, din);
+  `ASSERT_BOUND(a_small, clk, rst_n, q < 4'd4);
+endmodule
+",
+    )
+    .unwrap();
+    std::fs::write(
+        &tcl,
+        format!(
+            "analyze -sv +incdir+{} {}\nelaborate -top dut\nclock clk\nreset -expression {{!rst_n}}\n",
+            dir.display(),
+            dut.display()
+        ),
+    )
+    .unwrap();
+    let opts = Options {
+        mode: Mode::ReadOnly,
+        root: dir.canonicalize().unwrap(),
+        workdir: dir.join("work"),
+        max_time: Duration::from_secs(30),
+    };
+    let api = Arc::new(Api::spawn(engines, dir.join("work"), opts));
+
+    let opened = call(&api, "session_open", json!({"script": "run.tcl"}));
+    assert_eq!(opened["ok"], true, "{opened:#}");
+    call(&api, "prove", json!({"property": "dut.a_small"}));
+
+    let prop = call(&api, "property_get", json!({"name": "dut.a_small"}));
+    assert_eq!(prop["property"]["macro_call"]["macro_name"], "ASSERT_BOUND");
+    assert_eq!(prop["property"]["macro_call"]["line"], 9);
+
+    let why = call(&api, "why_cex", json!({"name": "dut.a_small"}));
+    assert_eq!(why["macro_call"]["macro_name"], "ASSERT_BOUND");
+    assert_eq!(why["macro_call"]["line"], 9);
+    let has_reg_macro_ev = why["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|ev| ev["signal"] == "dut.q" && ev["macro_call"]["macro_name"] == "MY_REG");
+    assert!(
+        has_reg_macro_ev,
+        "expected MY_REG macro_call on dut.q causal event: {why:#}"
+    );
+
+    let diag = call(&api, "cex_diagnose", json!({"name": "dut.a_small"}));
+    assert_eq!(diag["property"]["macro_call"]["macro_name"], "ASSERT_BOUND");
+    assert!(
+        diag["driver_snippets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["signal"] == "dut.q" && d["macro_call"]["macro_name"] == "MY_REG"),
+        "expected MY_REG macro_call in driver_snippets: {diag:#}"
+    );
+
+    let src = call(
+        &api,
+        "design_source",
+        json!({"file": "dut.sv", "first_line": 1, "last_line": 20}),
+    );
+    let macro_names: Vec<&str> = src["macro_calls"]
+        .as_array()
+        .expect("design_source should return macro_calls")
+        .iter()
+        .map(|m| m["macro_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(macro_names, ["MY_REG", "ASSERT_BOUND"]);
+
+    // Included header `macros.svh` is also readable via `design_source`.
+    let hdr_src = call(
+        &api,
+        "design_source",
+        json!({"file": "macros.svh", "first_line": 1, "last_line": 10}),
+    );
+    assert!(hdr_src["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l.as_str().unwrap().contains("ASSERT_BOUND")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -703,6 +703,12 @@ pub(super) fn prop_view(p: &Property, full: bool) -> Value {
     if let Some(s) = &p.source {
         v.insert("source".into(), json!({"file": s.file, "line": s.line}));
     }
+    if let Some(sp) = &p.span {
+        v.insert("span".into(), json!(sp));
+    }
+    if let Some(mc) = &p.macro_call {
+        v.insert("macro_call".into(), json!(mc));
+    }
     if !p.under_ai.is_empty() {
         v.insert("under_ai".into(), json!(p.under_ai));
     }

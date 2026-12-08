@@ -73,6 +73,53 @@ pub(super) const STATUS: &[&str] = &[
     "error",
 ];
 
+pub(super) fn source_span_schema() -> Value {
+    obj(
+        &[
+            ("file", s("")),
+            ("start_line", n("")),
+            ("start_column", n("")),
+            ("end_line", n("")),
+            ("end_column", n("")),
+            ("start_offset", n("")),
+            ("end_offset", n("")),
+        ],
+        &[
+            "file",
+            "start_line",
+            "start_column",
+            "end_line",
+            "end_column",
+            "start_offset",
+            "end_offset",
+        ],
+    )
+}
+
+pub(super) fn macro_call_schema() -> Value {
+    obj(
+        &[
+            ("macro_name", s("")),
+            ("file", s("")),
+            ("line", n("")),
+            ("column", n("")),
+            ("span", source_span_schema()),
+            ("call_text", s("")),
+            (
+                "args",
+                list(
+                    obj(
+                        &[("text", s("")), ("line", n("")), ("column", n(""))],
+                        &["text", "line", "column"],
+                    ),
+                    "",
+                ),
+            ),
+        ],
+        &["macro_name", "file", "line", "column", "span"],
+    )
+}
+
 pub(super) fn property() -> Value {
     obj(
         &[
@@ -88,6 +135,8 @@ pub(super) fn property() -> Value {
             ("detail", s("Why it is undetermined or in error")),
             ("has_trace", b("")),
             ("source", obj(&[("file", s("")), ("line", n(""))], &["file", "line"])),
+            ("span", source_span_schema()),
+            ("macro_call", macro_call_schema()),
             ("under_ai", list(s(""), "AI-added assumptions and cut points that were in the model when this status was found: the result stands on them")),
             ("engines", list(json!({"type": "object"}), "Every engine's run in the last prove")),
             ("task", s("The task it belongs to: <embedded>, or one a `task -create` made (its name is then <task>::<name>)")),

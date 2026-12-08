@@ -38,20 +38,30 @@ pub fn format_text(r: &WhyCexReport) -> String {
         r.active_slice_signals,
         r.static_cone_signals,
     );
+    if let Some(mc) = &r.macro_call {
+        let _ = writeln!(
+            out,
+            "  macro call site: `{} at {}:{}:{}",
+            mc.macro_name, mc.file, mc.line, mc.column
+        );
+    }
     for ev in &r.events {
+        let macro_note = ev.macro_call.as_ref().map_or_else(String::new, |mc| {
+            format!(" [macro `{} at {}:{}]", mc.macro_name, mc.file, mc.line)
+        });
         match &ev.prev_value {
             Some(prev) => {
                 let _ = writeln!(
                     out,
-                    "  @{:<3} {:<8} {:<28} {} -> {} ({})",
-                    ev.frame, ev.kind, ev.signal, prev, ev.value, ev.reason
+                    "  @{:<3} {:<8} {:<28} {} -> {} ({}){}",
+                    ev.frame, ev.kind, ev.signal, prev, ev.value, ev.reason, macro_note
                 );
             }
             None => {
                 let _ = writeln!(
                     out,
-                    "  @{:<3} {:<8} {:<28} = {} ({})",
-                    ev.frame, ev.kind, ev.signal, ev.value, ev.reason
+                    "  @{:<3} {:<8} {:<28} = {} ({}){}",
+                    ev.frame, ev.kind, ev.signal, ev.value, ev.reason, macro_note
                 );
             }
         }
