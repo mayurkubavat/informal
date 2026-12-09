@@ -552,7 +552,30 @@ pub fn latch_correspondence(
     if classes.is_empty() {
         return None;
     }
-    let classes = refine(g, classes, &row, sat, ctx, &mut stats)?;
+    let mut classes = refine(g, classes, &row, sat, ctx, &mut stats)?;
+    // Preserve any free-running toggle clock latch (`next == !lit`, const init)
+    // as its class representative so downstream `fold_clock` still fires after
+    // `scorr` merges equivalent latches.
+    for c in &mut classes {
+        if c[0].lit == FALSE {
+            continue;
+        }
+        if let Some(k) = c.iter().position(|m| {
+            let idx = row.get(var(m.lit) as usize).copied().unwrap_or(usize::MAX);
+            idx != usize::MAX && {
+                let l = &g.latches[idx];
+                l.next == (l.lit ^ 1) && matches!(l.init, Init::Zero | Init::One)
+            }
+        }) {
+            if k != 0 {
+                let p = c[k].phase;
+                for m in c.iter_mut() {
+                    m.phase ^= p;
+                }
+                c.swap(0, k);
+            }
+        }
+    }
     // Member latch variable -> (representative literal, phase).
     let mut subst: HashMap<u32, (Lit, bool)> = HashMap::new();
     for c in &classes {
@@ -575,44 +598,51 @@ pub fn latch_correspondence(
 }
 
 /// Rebuild `g` with each latch in `subst` replaced by its representative
-/// (an earlier node), then simplify (the merged latches fall out of the
-/// cone).
+/// (which may appear at any latch index, e.g. when a higher-index toggle
+/// clock latch is kept as representative), then simplify.
 fn substitute(g: &Aig, subst: &HashMap<u32, (Lit, bool)>) -> (Aig, LatchMap, InputMap) {
     let mut out = Aig::new();
     let mut map = vec![FALSE; g.nodes.len()];
     let m = |map: &[Lit], l: Lit| map[var(l) as usize] ^ (l & 1);
     let mut li = 0;
     let mut kept = Vec::new();
+    // Pass 1: allocate inputs and non-substituted latches so every
+    // representative has its mapped literal regardless of node order.
     for (v, n) in g.nodes.iter().enumerate() {
-        map[v] = match *n {
-            Node::Const => FALSE,
+        match *n {
+            Node::Const => map[v] = FALSE,
             Node::Input => {
                 let l = out.input();
                 if let Some(name) = g.names.get(&(v as u32)) {
                     out.names.insert(var(l), name.clone());
                 }
-                l
+                map[v] = l;
             }
             Node::Latch => {
                 let latch = &g.latches[li];
                 li += 1;
-                match subst.get(&(v as u32)) {
-                    Some(&(rep, phase)) => m(&map, rep) ^ phase as Lit,
-                    None => {
-                        let l = out.latch(latch.init);
-                        if let Some(name) = g.names.get(&(v as u32)) {
-                            out.names.insert(var(l), name.clone());
-                        }
-                        kept.push((l, latch.next));
-                        l
+                if !subst.contains_key(&(v as u32)) {
+                    let l = out.latch(latch.init);
+                    if let Some(name) = g.names.get(&(v as u32)) {
+                        out.names.insert(var(l), name.clone());
                     }
+                    kept.push((l, latch.next));
+                    map[v] = l;
                 }
             }
-            Node::And(a, b) => {
-                let (x, y) = (m(&map, a), m(&map, b));
-                out.and(x, y)
-            }
-        };
+            Node::And(..) => {}
+        }
+    }
+    // Pass 2: bind substituted latches to their representative's literal.
+    for (&v, &(rep, phase)) in subst {
+        map[v as usize] = m(&map, rep) ^ phase as Lit;
+    }
+    // Pass 3: evaluate AND gates in topological order.
+    for (v, n) in g.nodes.iter().enumerate() {
+        if let Node::And(a, b) = *n {
+            let (x, y) = (m(&map, a), m(&map, b));
+            map[v] = out.and(x, y);
+        }
     }
     for (l, next) in kept {
         let n = m(&map, next);
@@ -658,4 +688,64 @@ fn bmc_check(g: &Aig, classes: &[Vec<Member>], depth: usize) {
         }
     }
     eprintln!("scorr check: all equalities hold to depth {depth}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn preserves_higher_index_toggle_clock_as_representative_for_folding() {
+        // Latch 0 (`shadow`, lower index) tracks `!clk` via a non-trivial AND
+        // expression; latch 1 (`clk`, higher index) is the syntactic toggle
+        // clock `clk' = !clk`. `scorr` must keep `clk` as the class
+        // representative so downstream `fold_clock` still recognizes it.
+        let mut g = Aig::new();
+        let en = g.input();
+        let shadow = g.latch(Init::One);
+        let clk = g.latch(Init::Zero);
+        let data = g.latch(Init::Zero);
+        // `shadow' = clk` written through an equivalent expression `(clk & en) | (clk & !en)`
+        let t1 = g.and(clk, en);
+        let t2 = g.and(clk, en ^ 1);
+        let shadow_next = g.or(t1, t2);
+        g.set_next(shadow, shadow_next);
+        g.set_next(clk, clk ^ 1);
+        // `data` latches `en` when `shadow` is 1 (`clk == 0`), and `mirror`
+        // copies `data` when `clk == 1`; `bad = (data ^ mirror) & !clk` stays
+        // in the COI of `clk` without collapsing to constant FALSE.
+        let d_keep = g.and(data, shadow ^ 1);
+        let d_load = g.and(en, shadow);
+        let d_next = g.or(d_keep, d_load);
+        g.set_next(data, d_next);
+
+        let mirror = g.latch(Init::Zero);
+        let m_keep = g.and(mirror, clk ^ 1);
+        let m_load = g.and(data, clk);
+        let m_next = g.or(m_keep, m_load);
+        g.set_next(mirror, m_next);
+
+        let diff_a = g.and(data, mirror ^ 1);
+        let diff_b = g.and(data ^ 1, mirror);
+        let diff = g.or(diff_a, diff_b);
+        let bad = g.and(diff, clk ^ 1);
+        g.bads.push(bad);
+
+        let ctx = RunContext::new(Duration::from_secs(10));
+        let (h, st, _lmap, _imap) =
+            latch_correspondence(&g, informal_sat::best(), &ctx).expect("should merge shadow");
+        assert!(st.merged >= 1);
+        assert!(
+            h.latches
+                .iter()
+                .any(|l| l.next == (l.lit ^ 1) && matches!(l.init, Init::Zero | Init::One)),
+            "toggle clock was merged away: {:?}",
+            h.latches
+        );
+        assert!(
+            informal_aig::preprocess::fold_clock(&h).is_some(),
+            "fold_clock must fire after scorr"
+        );
+    }
 }

@@ -90,6 +90,12 @@ pub struct RunRecord {
     /// `single` for one engine alone, `portfolio` for the parallel portfolio.
     pub mode: &'static str,
     pub engine: String,
+    /// Winning sub-engine name when `mode == "portfolio"` reached a verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winner: Option<String>,
+    /// Certificate kind emitted by the winning engine (when present).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cert_kind: Option<String>,
     /// `safe`, `unsafe`, `unknown` or `error`.
     pub verdict: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,6 +245,8 @@ fn run_model(
         features: features.clone(),
         mode,
         engine,
+        winner: None,
+        cert_kind: None,
         verdict: String::new(),
         depth: None,
         detail: None,
@@ -298,6 +306,8 @@ fn run_model(
             fill_verdict(&mut rec, &v);
             // An engine conflict's reason stays in the detail.
             if let (Some(w), true) = (&o.winner, o.conflicts.is_empty()) {
+                rec.winner = Some(w.engine.clone());
+                rec.cert_kind = w.certificate.as_ref().map(|c| c.kind().to_string());
                 rec.detail = Some(format!("won by {}", w.engine));
             }
             records.push(rec);
@@ -495,9 +505,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recs.len(), 3);
-        assert!(recs
-            .iter()
-            .all(|r| r.engine == "portfolio" && r.depth == Some(7)));
+        assert!(recs.iter().all(|r| r.engine == "portfolio"
+            && r.winner.as_deref() == Some("bmc")
+            && r.depth == Some(7)));
         assert_eq!(recs[0].detail.as_deref(), Some("won by bmc"));
     }
 

@@ -29,10 +29,10 @@ pub struct PortfolioPlan {
 }
 
 /// Wave-1 delay derived from total timeout: short enough to rescue stalled
-/// 10 s checks, long enough to keep fast (<1.5 s) models completely free of
-/// secondary engine startup overhead.
+/// 10 s checks, long enough to keep fast (<10 s) runs free of Wave-1 reserve
+/// startup overhead on long competition budgets.
 pub(crate) fn wave1_delay(timeout: Duration) -> Duration {
-    (timeout / 6).clamp(Duration::from_millis(750), Duration::from_millis(2_500))
+    (timeout / 20).clamp(Duration::from_millis(750), Duration::from_millis(10_000))
 }
 
 /// Deterministic fallback priority rank ensuring prover + bug-finder diversity
@@ -108,8 +108,41 @@ pub(crate) fn plan_sequential_safety(
     let eff_ok = keep(capped, &|e| e.capabilities().min_effort <= max_eff);
     let arith_heavy = f.arith_ops >= 8 && f.max_width >= 16;
     let tiny_state = f.state_bits <= 16;
+    let mega_cone = f.nodes >= 1_500_000;
+    let has_multi_bit_ic3 = eff_ok.iter().any(|e| {
+        let c = e.capabilities();
+        c.domain == EngineDomain::BitLevel && c.kind == EngineKind::Ic3 && c.multi_worker
+    });
     let pool = keep(eff_ok, &|e| {
-        !(e.capabilities().deep_step && (tiny_state || arith_heavy))
+        let c = e.capabilities();
+        if c.deep_step && (tiny_state || arith_heavy || mega_cone) {
+            return false;
+        }
+        // On multi-million-AND cones, shed secondary high-memory engines and
+        // multi-worker IC3 so 2-3 lean engines stay inside the memory cap
+        // instead of OOMing during initial unrolling.
+        if mega_cone
+            && (c.multi_worker
+                || matches!(
+                    c.kind,
+                    EngineKind::Bdd
+                        | EngineKind::Car
+                        | EngineKind::Interpolation
+                        | EngineKind::Swarm
+                )
+                || (c.kind == EngineKind::Bmc && c.min_effort > Effort::Low))
+        {
+            return false;
+        }
+        // When Wave 0 has >= 8 slots, shed redundant low-effort single-worker
+        // bit-level IC3 so 4-slot multi-worker IC3 is not starved out of Wave 0.
+        !(!mega_cone
+            && (cap == 0 || cap >= 8)
+            && has_multi_bit_ic3
+            && c.domain == EngineDomain::BitLevel
+            && c.kind == EngineKind::Ic3
+            && !c.multi_worker
+            && c.min_effort <= Effort::Low)
     });
 
     let (wave0, wave1) = default_model().rank_and_partition(&pool, f, cap);
@@ -173,8 +206,9 @@ pub fn extract_features(f: &Features) -> [f64; NUM_FEATURES] {
 
 /// Size- and effort-aware concurrent thread-slot ceiling.
 ///
-/// Large chip-level cones (`>= 250k` nodes or `>= 20k` state bits) hold
-/// 100–300 MB per solver and saturate memory bandwidth above ~6 threads;
+/// Multi-million-AND cones (`>= 1.5M` nodes) consume 2–5 GB per SAT solver
+/// instance and OOM under wide parallelism; large chip-level cones (`>= 250k`
+/// nodes or `>= 20k` state bits) saturate memory bandwidth above ~6 threads;
 /// small/medium cones stay cache-resident and benefit from wider parallelism.
 /// Explicit `INFORMAL_PORTFOLIO_SLOTS=<n>` overrides this scaling.
 pub fn size_aware_slot_cap(base_cap: usize, f: &Features, effort: Effort) -> usize {
@@ -189,7 +223,13 @@ pub fn size_aware_slot_cap(base_cap: usize, f: &Features, effort: Effort) -> usi
         Effort::High => 2,
         Effort::Max => 4,
     };
-    let size_cap = if f.nodes >= 250_000 || f.state_bits >= 20_000 {
+    let size_cap = if f.nodes >= 3_500_000 {
+        1
+    } else if f.nodes >= 2_000_000 {
+        2 + effort_bonus.min(1)
+    } else if f.nodes >= 1_500_000 {
+        3 + effort_bonus.min(1)
+    } else if f.nodes >= 250_000 || f.state_bits >= 20_000 {
         6 + effort_bonus
     } else if f.nodes >= 50_000 || f.state_bits >= 2_000 {
         8 + effort_bonus
@@ -201,10 +241,10 @@ pub fn size_aware_slot_cap(base_cap: usize, f: &Features, effort: Effort) -> usi
 
 /// Capability-derived diversity bucket used to penalize redundant siblings
 /// without suppressing complementary paradigms (bit vs word domain, step-1 vs
-/// jump-step BMC, or CEGAR gate-level abstraction vs k-induction+IC3).
+/// medium-jump vs deep-jump BMC, or CEGAR gate-level abstraction vs k-ind+IC3).
 fn diversity_bucket(c: &crate::Capabilities) -> (EngineDomain, EngineKind, u8) {
     let sub = match c.kind {
-        EngineKind::Bmc => u8::from(c.min_effort > Effort::Low),
+        EngineKind::Bmc => u8::from(c.min_effort > Effort::Low) + u8::from(c.deep_step),
         EngineKind::Hybrid => u8::from(c.min_effort > Effort::Standard),
         _ => 0,
     };
@@ -450,22 +490,22 @@ pub fn default_model() -> &'static SelectorModel {
 pub fn builtin_model() -> SelectorModel {
     #[rustfmt::skip]
     let entries: &[(&str, [f64; NUM_FEATURES])] = &[
-        ("informal-bcar",        [0.24159, -0.02437, -0.03241, -0.05494, -0.06946,  0.01272, -0.06058,  0.04238, -0.06868,  0.01414]),
-        ("informal-bdd",         [0.21685, -0.02646, -0.03977, -0.04930, -0.05593, -0.00269, -0.04683, -0.03419, -0.09811,  0.02802]),
-        ("informal-bmc",         [0.13362, -0.01746, -0.00815, -0.02281, -0.01003, -0.01824, -0.00695,  0.01472, -0.00181,  0.02196]),
-        ("informal-bmc-10",      [0.12647, -0.01724, -0.00763, -0.02344, -0.01878, -0.01242, -0.00794,  0.00705,  0.00424,  0.02134]),
-        ("informal-bmc-65",      [0.09931, -0.01965, -0.01143, -0.02806, -0.03194,  0.00359, -0.01269, -0.01199,  0.00111,  0.01858]),
-        ("informal-car",         [0.23312, -0.02749, -0.02699, -0.05871, -0.08170, -0.01930, -0.05363,  0.03824, -0.07853,  0.03653]),
+        ("informal-bcar",        [0.12159, -0.02437, -0.03241, -0.05494, -0.06946,  0.01272, -0.06058,  0.04238, -0.06868,  0.01414]),
+        ("informal-bdd",         [0.09685, -0.02646, -0.03977, -0.04930, -0.05593, -0.00269, -0.04683, -0.03419, -0.09811,  0.02802]),
+        ("informal-bmc",         [0.16362, -0.01746, -0.00815, -0.02281, -0.01003, -0.01824, -0.00695,  0.01472, -0.00181,  0.02196]),
+        ("informal-bmc-10",      [0.15647, -0.01724, -0.00763, -0.02344, -0.01878, -0.01242, -0.00794,  0.00705,  0.00424,  0.02134]),
+        ("informal-bmc-65",      [0.25531, -0.01965, -0.01143, -0.02806, -0.03194,  0.00359, -0.01269, -0.01199,  0.00111,  0.01858]),
+        ("informal-car",         [0.11312, -0.02749, -0.02699, -0.05871, -0.08170, -0.01930, -0.05363,  0.03824, -0.07853,  0.03653]),
         ("informal-gla",         [0.27798, -0.03120, -0.03757, -0.06270, -0.07299,  0.02621, -0.05768,  0.03408, -0.09123,  0.01908]),
         ("informal-ic3",         [0.29972, -0.03004, -0.03333, -0.07438, -0.06027,  0.01048, -0.08188,  0.00753, -0.09052,  0.02356]),
         ("informal-ic3-cadical", [0.27983, -0.02824, -0.03385, -0.06430, -0.07162,  0.02066, -0.06642,  0.03602, -0.09213,  0.02095]),
-        ("informal-ic3-inn",     [0.23121, -0.02363, -0.02604, -0.05418, -0.06647,  0.00913, -0.05713,  0.04481, -0.08213,  0.03017]),
-        ("informal-ic3-mt",      [0.29702, -0.02656, -0.02888, -0.06665, -0.06245,  0.01853, -0.07247,  0.03654, -0.08948,  0.01510]),
+        ("informal-ic3-inn",     [0.11121, -0.02363, -0.02604, -0.05418, -0.06647,  0.00913, -0.05713,  0.04481, -0.08213,  0.03017]),
+        ("informal-ic3-mt",      [0.31702, -0.02656, -0.02888, -0.06665, -0.06245,  0.01853, -0.07247,  0.03654, -0.08948,  0.01510]),
         ("informal-ic3sa",       [0.53777, -0.01009, -0.04868, -0.01348,  0.00054,  0.00132, -0.00442,  0.00358, -0.08370, -0.03166]),
         ("informal-imc",         [0.24301, -0.02308, -0.02363, -0.05162, -0.04959,  0.00021, -0.05316,  0.04739, -0.06623,  0.03775]),
         ("informal-kind",        [0.28777, -0.03918, -0.04176, -0.07368, -0.07602,  0.00095, -0.06021,  0.01825, -0.07457,  0.02100]),
         ("informal-kind-ic3",    [0.30975, -0.03580, -0.04205, -0.07338, -0.06831,  0.01615, -0.06919,  0.02944, -0.08261,  0.01612]),
-        ("informal-swarm",       [0.09221, -0.01746, -0.00655, -0.02558, -0.03594,  0.00879, -0.00792,  0.01332,  0.00074,  0.02742]),
+        ("informal-swarm",       [0.05221, -0.01746, -0.00655, -0.02558, -0.03594,  0.00879, -0.00792,  0.01332,  0.00074,  0.02742]),
         ("informal-wbmc",        [0.26132, -0.01819, -0.01978, -0.01443, -0.00944,  0.00429,  0.01195,  0.00038, -0.01303, -0.01389]),
         ("informal-wkind",       [0.63702, -0.01422, -0.00263, -0.01898, -0.01172,  0.00086, -0.00590, -0.01756, -0.04952, -0.03395]),
     ];
@@ -483,249 +523,5 @@ pub fn builtin_model() -> SelectorModel {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Capabilities, CheckRequest, EngineResult, ModelFormat, RunContext, Verdict};
-
-    struct Stub {
-        name: &'static str,
-        caps: Capabilities,
-    }
-
-    impl Engine for Stub {
-        fn name(&self) -> &str {
-            self.name
-        }
-        fn capabilities(&self) -> Capabilities {
-            self.caps.clone()
-        }
-        fn check(&self, _req: &CheckRequest, _ctx: &RunContext) -> anyhow::Result<EngineResult> {
-            Ok(EngineResult {
-                engine: self.name.into(),
-                verdict: Verdict::Unknown {
-                    reason: "stub".into(),
-                },
-                wall_ms: 0,
-                witness: None,
-                certificate: None,
-            })
-        }
-    }
-
-    fn stub(name: &'static str, kind: EngineKind, proves: bool, slots: u8) -> Arc<dyn Engine> {
-        Arc::new(Stub {
-            name,
-            caps: Capabilities {
-                formats: vec![ModelFormat::Aiger, ModelFormat::Btor2],
-                proves,
-                finds_bugs: true,
-                kind,
-                worker_slots: slots,
-                multi_worker: slots > 1,
-                ..Default::default()
-            },
-        })
-    }
-
-    #[test]
-    fn builtin_model_round_trips_json_and_preserves_complementarity() {
-        let m = builtin_model();
-        let json = serde_json::to_string(&m).unwrap();
-        let m2 = SelectorModel::from_json_str(&json).unwrap();
-        assert_eq!(m2.version, 1);
-        assert_eq!(m2.weights.len(), 18);
-
-        let stub_with = |name: &'static str,
-                         domain: EngineDomain,
-                         kind: EngineKind,
-                         proves: bool,
-                         min_effort: Effort,
-                         slots: u8|
-         -> Arc<dyn Engine> {
-            Arc::new(Stub {
-                name,
-                caps: Capabilities {
-                    formats: vec![ModelFormat::Aiger, ModelFormat::Btor2],
-                    proves,
-                    finds_bugs: true,
-                    domain,
-                    kind,
-                    min_effort,
-                    worker_slots: slots,
-                    multi_worker: slots > 1,
-                    ..Default::default()
-                },
-            })
-        };
-
-        let pool = vec![
-            stub_with(
-                "informal-ic3-mt",
-                EngineDomain::BitLevel,
-                EngineKind::Ic3,
-                true,
-                Effort::Standard,
-                4,
-            ),
-            stub_with(
-                "informal-ic3",
-                EngineDomain::BitLevel,
-                EngineKind::Ic3,
-                true,
-                Effort::Low,
-                1,
-            ),
-            stub_with(
-                "informal-kind-ic3",
-                EngineDomain::BitLevel,
-                EngineKind::Hybrid,
-                true,
-                Effort::High,
-                1,
-            ),
-            stub_with(
-                "informal-gla",
-                EngineDomain::BitLevel,
-                EngineKind::Hybrid,
-                true,
-                Effort::Standard,
-                1,
-            ),
-            stub_with(
-                "informal-kind",
-                EngineDomain::BitLevel,
-                EngineKind::KInduction,
-                true,
-                Effort::Low,
-                1,
-            ),
-            stub_with(
-                "informal-bcar",
-                EngineDomain::BitLevel,
-                EngineKind::Car,
-                true,
-                Effort::Standard,
-                1,
-            ),
-            stub_with(
-                "informal-imc",
-                EngineDomain::BitLevel,
-                EngineKind::Interpolation,
-                true,
-                Effort::Standard,
-                1,
-            ),
-            stub_with(
-                "informal-bmc",
-                EngineDomain::BitLevel,
-                EngineKind::Bmc,
-                false,
-                Effort::Low,
-                1,
-            ),
-            stub_with(
-                "informal-bmc-10",
-                EngineDomain::BitLevel,
-                EngineKind::Bmc,
-                false,
-                Effort::Standard,
-                1,
-            ),
-            stub_with(
-                "informal-swarm",
-                EngineDomain::BitLevel,
-                EngineKind::Swarm,
-                false,
-                Effort::Standard,
-                1,
-            ),
-        ];
-
-        // Huge RISC-V-like cone: cap=6 must include a prover, BOTH step-1 and
-        // jump-step BMC, and avoid letting 4-slot ic3-mt starve Wave 0.
-        let huge = Features {
-            nodes: 1_109_978,
-            inputs: 14_000,
-            states: 189_026,
-            state_bits: 189_026,
-            bad: 1,
-            constraints: 18,
-            max_width: 1,
-            ..Default::default()
-        };
-        let cap = size_aware_slot_cap(12, &huge, Effort::Standard);
-        assert_eq!(cap, 6);
-        let (w0, w1) = m2.rank_and_partition(&pool, &huge, cap);
-        let slots: usize = w0.iter().map(|e| e.capabilities().slots()).sum();
-        assert!(slots <= cap, "Wave 0 used {slots} > cap {cap}");
-        assert!(w0.iter().any(|e| e.capabilities().proves));
-        assert!(w0.iter().any(|e| e.name() == "informal-bmc"));
-        assert!(w0.iter().any(|e| e.name() == "informal-bmc-10"));
-        assert!(w0.iter().any(|e| e.name() == "informal-gla"));
-        assert!(!w1.is_empty(), "overflow engines must queue in Wave 1");
-
-        // Wide BV Btor2 cone: word-level and bit-level engines coexist without
-        // suppressing each other across domains.
-        let mut bv_pool = pool;
-        bv_pool.push(stub_with(
-            "informal-wkind",
-            EngineDomain::WordLevel,
-            EngineKind::KInduction,
-            true,
-            Effort::Standard,
-            1,
-        ));
-        bv_pool.push(stub_with(
-            "informal-ic3sa",
-            EngineDomain::WordLevel,
-            EngineKind::Ic3,
-            true,
-            Effort::Standard,
-            1,
-        ));
-        bv_pool.push(stub_with(
-            "informal-wbmc",
-            EngineDomain::WordLevel,
-            EngineKind::Bmc,
-            false,
-            Effort::Low,
-            1,
-        ));
-        let wide_bv = Features {
-            nodes: 34,
-            inputs: 3,
-            states: 5,
-            state_bits: 320,
-            bad: 1,
-            arith_ops: 8,
-            max_width: 64,
-            ..Default::default()
-        };
-        let (bv_w0, _) = m2.rank_and_partition(&bv_pool, &wide_bv, 10);
-        assert!(bv_w0
-            .iter()
-            .any(|e| e.capabilities().domain == EngineDomain::WordLevel));
-        assert!(bv_w0.iter().any(|e| e.name() == "informal-bmc-10"));
-        let _ = stub;
-    }
-
-    #[test]
-    fn size_aware_cap_scales_with_model_size_and_effort() {
-        let small = Features {
-            nodes: 3_000,
-            states: 100,
-            state_bits: 100,
-            ..Default::default()
-        };
-        let huge = Features {
-            nodes: 900_000,
-            states: 180_000,
-            state_bits: 180_000,
-            ..Default::default()
-        };
-        assert_eq!(size_aware_slot_cap(12, &small, Effort::Standard), 10);
-        assert_eq!(size_aware_slot_cap(12, &huge, Effort::Standard), 6);
-        assert_eq!(size_aware_slot_cap(12, &huge, Effort::High), 8);
-        assert_eq!(size_aware_slot_cap(0, &huge, Effort::Standard), 0);
-    }
-}
+#[path = "learned_tests.rs"]
+mod tests;

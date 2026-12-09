@@ -266,9 +266,15 @@ pub fn plan_for_features(
 ) -> PortfolioPlan {
     if explicit_filter {
         let chosen = select_for_features(engines, f, true, effort);
+        let config = if f.nodes >= 1_500_000 {
+            let host_cfg = ScheduleConfig::default_for_host();
+            ScheduleConfig::with_slots(learned::size_aware_slot_cap(host_cfg.max_slots, f, effort))
+        } else {
+            ScheduleConfig::unlimited()
+        };
         return PortfolioPlan {
             schedule: chosen.into_iter().map(ScheduledEngine::immediate).collect(),
-            config: ScheduleConfig::unlimited(),
+            config,
         };
     }
     let host_cfg = ScheduleConfig::default_for_host();

@@ -582,3 +582,76 @@ fn require_cert_flags_conflict_even_against_uncertifiable_run() {
     assert_eq!(o.conflicts.len(), 1);
     assert!(matches!(verdict(&o), Verdict::Unknown { .. }));
 }
+
+#[test]
+fn require_cert_upgrades_bulky_kind_to_compact_invariant_within_grace_window() {
+    let mut r = req();
+    r.format = ModelFormat::Aiger;
+    let sched = vec![
+        ScheduledEngine::immediate(Arc::new(CertFake {
+            name: "bulky-kind",
+            format: ModelFormat::Aiger,
+            delay_ms: 10,
+            verdict: Verdict::Safe,
+            certificate: Some(Certificate::KInduction {
+                k: 20,
+                clauses: vec![],
+                simple_path: false,
+            }),
+        })),
+        ScheduledEngine::immediate(Arc::new(CertFake {
+            name: "compact-ic3",
+            format: ModelFormat::Aiger,
+            delay_ms: 80,
+            verdict: Verdict::Safe,
+            certificate: Some(Certificate::Invariant { clauses: vec![] }),
+        })),
+    ];
+    let o = run_scheduled(
+        &sched,
+        &r,
+        None,
+        None,
+        None,
+        ScheduleConfig::with_slots(4).with_require_cert(true),
+    );
+    assert_eq!(verdict(&o), Verdict::Safe);
+    assert_eq!(o.winner.as_ref().unwrap().engine, "compact-ic3");
+}
+
+#[test]
+fn require_cert_keeps_bulky_kind_when_no_compact_invariant_arrives() {
+    let mut r = req();
+    r.format = ModelFormat::Aiger;
+    r.timeout = Duration::from_millis(800);
+    let sched = vec![
+        ScheduledEngine::immediate(Arc::new(CertFake {
+            name: "bulky-kind",
+            format: ModelFormat::Aiger,
+            delay_ms: 10,
+            verdict: Verdict::Safe,
+            certificate: Some(Certificate::KInduction {
+                k: 20,
+                clauses: vec![],
+                simple_path: false,
+            }),
+        })),
+        ScheduledEngine::immediate(Arc::new(CertFake {
+            name: "slow-ic3",
+            format: ModelFormat::Aiger,
+            delay_ms: 1_500,
+            verdict: Verdict::Safe,
+            certificate: Some(Certificate::Invariant { clauses: vec![] }),
+        })),
+    ];
+    let o = run_scheduled(
+        &sched,
+        &r,
+        None,
+        None,
+        None,
+        ScheduleConfig::with_slots(4).with_require_cert(true),
+    );
+    assert_eq!(verdict(&o), Verdict::Safe);
+    assert_eq!(o.winner.as_ref().unwrap().engine, "bulky-kind");
+}

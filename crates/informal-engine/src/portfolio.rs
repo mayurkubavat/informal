@@ -163,6 +163,18 @@ fn satisfies_cert_requirement(req: &CheckRequest, res: &EngineResult) -> bool {
     }
 }
 
+/// High-depth k-induction certificates expand into `k` (or `2k + 2`) shift-register
+/// copies in Certifaiger witness circuits, which can take >100 s to check on
+/// wide-input models. Under `require_cert`, give already-running sibling provers
+/// a brief grace window to supply a compact 1-step invariant while keeping this
+/// proof as a guaranteed fallback.
+fn is_bulky_kind_cert(cert: Option<&Certificate>) -> bool {
+    matches!(cert, Some(Certificate::KInduction { k, .. }) if *k >= 10)
+        || matches!(cert, Some(Certificate::TwoStepKInduction { k, .. }) if *k >= 5)
+}
+
+const COMPACT_GRACE_MAX: Duration = Duration::from_secs(5);
+
 /// Whether Phase 3 wave-staged portfolio scheduling is enabled.
 /// `INFORMAL_PORTFOLIO_STAGED=0` reverts to Wave-0-only all-at-once launches.
 pub fn staged_enabled() -> bool {
@@ -310,6 +322,7 @@ pub fn run_scheduled(
         };
         let mut profile: Vec<RawRun> = Vec::new();
         let mut first_definitive: Option<(String, &'static str)> = None;
+        let mut compact_grace_until: Option<Instant> = None;
 
         let launch_one = |slot: usize,
                           entry: ScheduledEngine,
@@ -347,9 +360,13 @@ pub fn run_scheduled(
             if stop.is_some_and(|f| f.load(Ordering::SeqCst)) {
                 base_ctx.cancel.cancel();
             }
-            let cancelled = base_ctx.cancel.is_cancelled();
             let now = Instant::now();
-            if cancelled || now >= base_ctx.deadline {
+            if compact_grace_until.is_some_and(|dl| now >= dl) {
+                compact_grace_until = None;
+                base_ctx.cancel.cancel();
+            }
+            let cancelled = base_ctx.cancel.is_cancelled();
+            if cancelled || now >= base_ctx.deadline || compact_grace_until.is_some() {
                 pending.clear();
             } else {
                 let elapsed = start.elapsed();
@@ -374,13 +391,16 @@ pub fn run_scheduled(
                 break;
             }
 
-            let wait = if let Some((_, front)) = pending.front() {
+            let mut wait = if let Some((_, front)) = pending.front() {
                 let until_delay = front.delay.saturating_sub(start.elapsed());
                 let until_dl = base_ctx.deadline.saturating_duration_since(Instant::now());
                 until_delay.min(until_dl).min(Duration::from_millis(25))
             } else {
                 Duration::from_millis(25)
             };
+            if let Some(dl) = compact_grace_until {
+                wait = wait.min(dl.saturating_duration_since(Instant::now()));
+            }
 
             match rx.recv_timeout(wait) {
                 Ok((slot, name, eng_slots, ms, r)) => {
@@ -424,8 +444,27 @@ pub fn run_scheduled(
                                 !cfg.require_cert || satisfies_cert_requirement(req, res);
                             if out.winner.is_none() && acceptable {
                                 out.winner = Some(res.clone());
-                                base_ctx.cancel.cancel();
                                 pending.clear();
+                                let bulky = cfg.require_cert
+                                    && req.format == ModelFormat::Aiger
+                                    && is_bulky_kind_cert(res.certificate.as_ref())
+                                    && in_flight > 0;
+                                let grace =
+                                    base_ctx.deadline.saturating_duration_since(Instant::now()) / 4;
+                                let grace = grace.min(COMPACT_GRACE_MAX);
+                                if bulky && grace >= Duration::from_millis(100) {
+                                    compact_grace_until = Some(Instant::now() + grace);
+                                } else {
+                                    base_ctx.cancel.cancel();
+                                }
+                            } else if compact_grace_until.is_some()
+                                && acceptable
+                                && res.verdict == Verdict::Safe
+                                && !is_bulky_kind_cert(res.certificate.as_ref())
+                            {
+                                out.winner = Some(res.clone());
+                                compact_grace_until = None;
+                                base_ctx.cancel.cancel();
                             }
                         }
                     }
