@@ -310,7 +310,28 @@ impl Default for Ic3Mt {
                         ..d
                     },
                 ),
-                (false, d),
+                // Worker 1: CaDiCaL with recursive EXCTG + activity ordering
+                // (strong on miter / combinational-heavy lemmas where CaDiCaL's
+                // inprocessing and deep CTG recursion outperform Mini).
+                // Use `Import::Core` so CaDiCaL only imports proved standing
+                // invariants instead of spending seconds re-checking bloated
+                // frame lemmas from Mini workers, while still publishing its
+                // own compact lemmas to the shared pool.
+                (
+                    false,
+                    Config {
+                        max_ctgs: d.max_ctgs.max(5),
+                        ctg_limit: d.ctg_limit.max(15),
+                        activity_order: true,
+                        import: ic3::Import::Core,
+                        houdini_every: if d.houdini_every == 0 {
+                            4
+                        } else {
+                            d.houdini_every
+                        },
+                        ..d
+                    },
+                ),
                 if diverse {
                     // H14: diverse seed with derived predicates (H13), DynAMic,
                     // CTI mining, and H3 coupled push.

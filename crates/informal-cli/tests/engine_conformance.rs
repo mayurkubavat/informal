@@ -413,6 +413,27 @@ fn verify_certificate(
                 )
             });
         }
+        (
+            Verdict::Safe,
+            Certificate::CircuitInvariant {
+                aux_ands,
+                clauses,
+                two_step,
+            },
+        ) => {
+            let res = if *two_step {
+                certify::check_folded_circuit(&orig, aux_ands, clauses, &informal_sat::best)
+            } else {
+                certify::check_circuit(&orig, aux_ands, clauses, &informal_sat::best)
+            };
+            res.unwrap_or_else(|e| {
+                panic!(
+                    "{} / {}: circuit invariant certificate failed: {e}",
+                    engine.name(),
+                    case.name
+                )
+            });
+        }
         (Verdict::Safe, Certificate::KInduction { k, clauses, .. }) => {
             certify::check_kind_paths(
                 &orig,

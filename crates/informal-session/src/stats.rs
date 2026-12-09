@@ -161,6 +161,7 @@ impl ProofStats {
         let clauses = winner_certificate.and_then(|c| match c {
             Certificate::Invariant { clauses }
             | Certificate::TwoStep { clauses }
+            | Certificate::CircuitInvariant { clauses, .. }
             | Certificate::KInduction { clauses, .. }
             | Certificate::TwoStepKInduction { clauses, .. } => Some(clauses.len()),
             Certificate::Trace { .. } => None,
@@ -176,7 +177,11 @@ impl ProofStats {
             ) => (Some(*k), Some("k")),
             (
                 Status::Proven { .. } | Status::Unreachable { .. },
-                Some(Certificate::Invariant { .. } | Certificate::TwoStep { .. }),
+                Some(
+                    Certificate::Invariant { .. }
+                    | Certificate::TwoStep { .. }
+                    | Certificate::CircuitInvariant { .. },
+                ),
             ) => {
                 let d = won.and_then(|r| r.depth);
                 (d, d.map(|_| "frames"))

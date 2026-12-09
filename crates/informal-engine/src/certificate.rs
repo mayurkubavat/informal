@@ -50,6 +50,17 @@ pub enum Certificate {
         clauses: Vec<Clause>,
         simple_path: bool,
     },
+    /// SAFE: an inductive invariant (or two-step invariant when `two_step`)
+    /// whose clauses may reference pure-state combinational AND gates
+    /// `aux_ands` over the loaded model's latches (virtual node indices
+    /// `orig.nodes.len() .. orig.nodes.len() + aux_ands.len()`). Emitted by
+    /// IC3 with internal signals (`informal-ic3-inn`) for zero-extra-latch
+    /// Certifaiger witness circuits.
+    CircuitInvariant {
+        aux_ands: Vec<(u32, u32)>,
+        clauses: Vec<Clause>,
+        two_step: bool,
+    },
     /// UNSAFE: a path to a bad state. `init` has one character (`0` or
     /// `1`) per latch, used for the latches without a constant initial
     /// value; `inputs` has one string per step, one character per input.
@@ -64,6 +75,10 @@ impl Certificate {
             Certificate::Invariant { .. } => "invariant",
             Certificate::KInduction { .. } => "k-induction",
             Certificate::TwoStep { .. } => "two-step",
+            Certificate::CircuitInvariant {
+                two_step: false, ..
+            } => "circuit-invariant",
+            Certificate::CircuitInvariant { two_step: true, .. } => "two-step-circuit",
             Certificate::TwoStepKInduction { .. } => "two-step-k-induction",
             Certificate::Trace { .. } => "trace",
         }
@@ -77,6 +92,7 @@ impl Certificate {
         match self {
             Certificate::Invariant { .. }
             | Certificate::TwoStep { .. }
+            | Certificate::CircuitInvariant { .. }
             | Certificate::Trace { .. } => true,
             Certificate::KInduction { k, simple_path, .. }
             | Certificate::TwoStepKInduction { k, simple_path, .. } => !simple_path || *k == 1,
@@ -108,6 +124,11 @@ mod tests {
                 simple_path: true,
             },
             Certificate::TwoStep { clauses: vec![] },
+            Certificate::CircuitInvariant {
+                aux_ands: vec![(2, 4)],
+                clauses: vec![vec![7]],
+                two_step: false,
+            },
             Certificate::TwoStepKInduction {
                 k: 2,
                 clauses: vec![vec![3]],

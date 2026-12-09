@@ -84,8 +84,13 @@ pub(crate) fn kind(
             break unknown(format!("bound {} reached", k - 1));
         }
         // Base: no counterexample of length k.
-        base.add_frame();
+        if base.add_frame_until(true, &|| ctx.should_stop()).is_none() {
+            break unknown(ctx.stop_reason());
+        }
         let bad = base.bad(k);
+        if ctx.should_stop() {
+            break unknown(ctx.stop_reason());
+        }
         match base.sat.solve(&[bad]) {
             Answer::Sat => {
                 trace = Some(PreparedTrace::from_unroll(g, &base, k));
@@ -97,7 +102,9 @@ pub(crate) fn kind(
             Answer::Unknown => break unknown(ctx.stop_reason()),
         }
         // Step: good frames 0..k-1, then bad at k?
-        step.add_frame();
+        if step.add_frame_until(true, &|| ctx.should_stop()).is_none() {
+            break unknown(ctx.stop_reason());
+        }
         if let Some(h) = &mut hub {
             if h.has_new_standing() {
                 let added =
@@ -115,6 +122,9 @@ pub(crate) fn kind(
         }
         let bad = step.bad(k);
         loop {
+            if ctx.should_stop() {
+                break 'outer unknown(ctx.stop_reason());
+            }
             match step.sat.solve(&[bad]) {
                 Answer::Unsat => {
                     proved_at = Some(k);
@@ -129,7 +139,11 @@ pub(crate) fn kind(
                         break;
                     }
                     match step.repeated_states(k) {
-                        Some((i, j)) => step.differ(i, j),
+                        Some((i, j)) => {
+                            if !step.differ_until(i, j, &|| ctx.should_stop()) {
+                                break 'outer unknown(ctx.stop_reason());
+                            }
+                        }
                         None => break,
                     }
                 }

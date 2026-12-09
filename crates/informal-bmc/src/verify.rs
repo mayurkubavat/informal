@@ -97,6 +97,130 @@ pub fn certify_lemmas(
     Checked::new(report_certificate(req, r, t, ctx), cert)
 }
 
+/// Certify a set of blocked cubes `lemmas` on `p` whose literals may reference
+/// both latches and pure-state internal AND nodes of `p` (produced by
+/// `IC3-INN`). Falls back to a plain latch `Invariant`/`TwoStep` certificate
+/// when no internal AND nodes are needed, and otherwise emits a zero-extra-latch
+/// [`Certificate::CircuitInvariant`] independently checked via fresh Tseitin.
+pub fn certify_circuit_lemmas(
+    req: &CheckRequest,
+    p: &Prepared,
+    lemmas: &[ic3::Cube],
+    ctx: &RunContext,
+) -> Checked {
+    if std::env::var_os("INFORMAL_NO_CERT").is_some() {
+        return Verdict::Safe.into();
+    }
+    let t = Instant::now();
+    let mut cert = None;
+    let r = (|| {
+        let orig = informal_aig::load(&req.model)
+            .map_err(|e| format!("cannot reload the model: {e:#}"))?;
+        if let Some(f) = &p.folded {
+            let (aux_ands, mut inv) = certify::lift_circuit(&orig, &p.latch_map, p, lemmas, f.ok)?;
+            inv.extend(certify::equalities(&p.merged));
+            if aux_ands.is_empty() {
+                certify::check_folded(&orig, &inv, &|| solver(ctx))?;
+                let clean = without_ok(inv);
+                crate::hub::publish_certified_to_hub(&orig, p, &clean, ctx);
+                cert = Some(Certificate::TwoStep { clauses: clean });
+                return Ok(());
+            }
+            certify::check_folded_circuit(&orig, &aux_ands, &inv, &|| solver(ctx))?;
+            let (clean_aux, clean_inv) = without_ok_circuit(orig.nodes.len(), &aux_ands, inv);
+            cert = Some(Certificate::CircuitInvariant {
+                aux_ands: clean_aux,
+                clauses: clean_inv,
+                two_step: true,
+            });
+            return Ok(());
+        }
+        let (aux_ands, mut inv) = certify::lift_circuit(&orig, &p.latch_map, p, lemmas, None)?;
+        inv.extend(certify::equalities(&p.merged));
+        if aux_ands.is_empty() {
+            certify::check(&orig, &inv, &|| solver(ctx))?;
+            if store::dir().is_some() {
+                store_invariant(&orig, p.design_hash, &inv);
+            }
+            crate::hub::publish_certified_to_hub(&orig, p, &inv, ctx);
+            cert = Some(Certificate::Invariant { clauses: inv });
+            return Ok(());
+        }
+        certify::check_circuit(&orig, &aux_ands, &inv, &|| solver(ctx))?;
+        cert = Some(Certificate::CircuitInvariant {
+            aux_ands,
+            clauses: inv,
+            two_step: false,
+        });
+        Ok(())
+    })();
+    Checked::new(report_certificate(req, r, t, ctx), cert)
+}
+
+/// Replace [`certify::OK`] with `TRUE` across `aux_ands` and `inv` for a
+/// two-step `CircuitInvariant` witness.
+fn without_ok_circuit(
+    base_vars: usize,
+    aux_ands: &[(informal_aig::Lit, informal_aig::Lit)],
+    inv: Vec<certify::Clause>,
+) -> (
+    Vec<(informal_aig::Lit, informal_aig::Lit)>,
+    Vec<certify::Clause>,
+) {
+    use informal_aig::{var, Lit, FALSE, TRUE};
+    let mut new_aux: Vec<(Lit, Lit)> = Vec::new();
+    let mut aux_remap: Vec<Lit> = Vec::with_capacity(aux_ands.len());
+    let resolve = |l: Lit, aux_remap: &[Lit]| -> Lit {
+        if l == certify::OK {
+            return TRUE;
+        }
+        if l == certify::OK ^ 1 {
+            return FALSE;
+        }
+        let v = var(l) as usize;
+        if v >= base_vars {
+            aux_remap[v - base_vars] ^ (l & 1)
+        } else {
+            l
+        }
+    };
+    for &(a, b) in aux_ands {
+        let ma = resolve(a, &aux_remap);
+        let mb = resolve(b, &aux_remap);
+        let mapped = if ma == FALSE || mb == FALSE || ma == (mb ^ 1) {
+            FALSE
+        } else if ma == TRUE {
+            mb
+        } else if mb == TRUE || ma == mb {
+            ma
+        } else {
+            let idx = base_vars + new_aux.len();
+            new_aux.push((ma, mb));
+            2 * idx as Lit
+        };
+        aux_remap.push(mapped);
+    }
+    let mut new_inv = Vec::with_capacity(inv.len());
+    for clause in inv {
+        let mut out = Vec::with_capacity(clause.len());
+        let mut tautology = false;
+        for l in clause {
+            let m = resolve(l, &aux_remap);
+            if m == TRUE {
+                tautology = true;
+                break;
+            }
+            if m != FALSE {
+                out.push(m);
+            }
+        }
+        if !tautology {
+            new_inv.push(out);
+        }
+    }
+    (new_aux, new_inv)
+}
+
 /// `v`, IC3's verdict, with a SAFE kept only when its invariant passes the
 /// independent check on the model as loaded ([`certify`]); otherwise it
 /// becomes unknown, loudly. `INFORMAL_NO_CERT` skips the check (for

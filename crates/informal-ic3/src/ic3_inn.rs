@@ -1,21 +1,25 @@
-//! IC3 with Internal-Node Generalization and DynAMic/EXCTG (`informal-ic3-inn`).
+//! Full-Cone IC3 with Internal Signals (`informal-ic3-inn`, Yu et al. FMCAD'24).
 //!
-//! Promotes up to `MAX_INN_SIGNALS` high-fanout latch-only internal AND nodes
-//! `n(s)` into first-class shadow latches `s_aux` with `init(s_aux) = n(init)`
-//! and `next(s_aux) = n(next(s))`, enabling IC3 (configured with DynAMic +
-//! EXCTG + derived predicates + coupled pushes + Houdini) to learn 1-literal
-//! internal-signal invariants directly. Any resulting invariant mentioning
-//! shadow latches is projected back onto concrete `g.latches` for independent
-//! certification via [`informal_bmc::certify_lemmas`].
+//! Promotes pure-state internal AIG AND nodes (nodes depending only on latches
+//! and constants, never on primary inputs) into first-class IC3 state signals
+//! inside the same transition-relation CNF template (`v <-> a & b` stays live
+//! in `T`, and `next(v) = next(a) & next(b)` is appended to the augmented AIG).
+//! During predecessor lifting, higher-topological-level internal signals are
+//! assumed before raw latches so the UNSAT core prefers compact internal-signal
+//! cubes directly. Any learned invariant over latches + internal AND nodes is
+//! lifted back onto the loaded model as a zero-extra-latch combinational DAG
+//! and independently verified via [`informal_bmc::certify_circuit_lemmas`].
 
-use informal_aig::{is_neg, neg, var, Aig, Init, Lit, Node, FALSE, TRUE};
-use informal_bmc::{ic3, seed_from_hub, solver, Prepared};
+use informal_aig::{is_neg, var, Aig, Init, Lit, Node, FALSE};
+use informal_bmc::{cnf, ic3, seed_from_hub, solver, Prepared};
 use informal_engine::{RunContext, Verdict};
-use informal_sat::{Answer, Sat};
+use informal_sat::Sat;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
 
-const MAX_INN_SIGNALS: usize = 16;
-const MAX_PROJECT_CUBES: usize = 4_096;
+const MAX_INN_SIGNALS: usize = 8_192;
+const MAX_INN_MODEL_ANDS: usize = 65_536;
 
 /// Outcome of `IC3-INN` on a prepared AIG.
 pub enum InnOutcome {
@@ -24,26 +28,76 @@ pub enum InnOutcome {
     Aborted(String),
 }
 
-/// Run IC3-INN (internal-signal promotion + DynAMic/EXCTG/coupled IC3) on `g`.
+/// Run full-cone IC3-INN (internal signals + DynAMic adaptive CTG on `Mini`) on `g`.
 pub fn run_ic3_inn(g: &Prepared, ctx: &RunContext) -> InnOutcome {
     if g.latches.iter().any(|l| matches!(l.init, Init::Expr(_))) {
         return InnOutcome::Aborted("latch inits that are not constants".into());
     }
+    if g.num_ands() > MAX_INN_MODEL_ANDS {
+        return InnOutcome::Aborted("model too large for internal-signal promotion".into());
+    }
+    if ctx.should_stop() {
+        return InnOutcome::Aborted(ctx.stop_reason().into());
+    }
 
     let (hub, from_hub) = seed_from_hub(g, ctx, "informal-ic3-inn");
-    let (inn_g, aux_defs) = build_inn_aig(g);
+    let max_inn: usize = std::env::var("INFORMAL_INN_MAX")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(MAX_INN_SIGNALS);
+    let (aug, inn_signals, extra_frozen) = build_inn_model(g, max_inn);
+    if ctx.should_stop() {
+        return InnOutcome::Aborted(ctx.stop_reason().into());
+    }
+    let tpl = Arc::new(cnf::build_with_frozen(&aug, &extra_frozen, &|| {
+        ctx.should_stop()
+    }));
+    if ctx.should_stop() {
+        return InnOutcome::Aborted(ctx.stop_reason().into());
+    }
+    let use_cadical = std::env::var_os("INFORMAL_INN_CADICAL").is_some();
+    let seed: u64 = std::env::var("INFORMAL_IC3_SEED")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(4);
     let c = ctx.clone();
-    let cfg = ic3::Config {
-        dynamic_order: true,
-        exctg: true,
-        derive: true,
-        coupled_push: true,
-        cti_mine: true,
-        houdini_every: 4,
-        ..ic3::Config::default()
+    let make = move || -> Box<dyn Sat> {
+        if use_cadical {
+            return solver(&c);
+        }
+        let mut s = informal_sat::Mini::with_seed(seed);
+        let (cancel, deadline) = (c.cancel.clone(), c.deadline);
+        s.set_terminate(Box::new(move || {
+            cancel.is_cancelled()
+                || Instant::now() >= deadline
+                || informal_engine::memory::exceeded()
+        }));
+        Box::new(s)
     };
-    let Some(mut ic3) = ic3::Ic3::with_config(&inn_g, Box::new(move || solver(&c)), cfg) else {
-        return InnOutcome::Aborted("ic3-inn init failed".into());
+    let d = ic3::Config::default();
+    let dyn_ctg = std::env::var("INFORMAL_IC3_DYNAMIC_CTG").map_or(true, |v| v != "0");
+    let cfg = ic3::Config {
+        activity_order: !d.dynamic_order,
+        dynamic_ctg: dyn_ctg,
+        derive: false,
+        houdini_every: 0,
+        houdini_grow: false,
+        cti_mine: false,
+        coupled_push: false,
+        ..d
+    };
+    let n_inn = inn_signals.len();
+    let Some(mut ic3) =
+        ic3::Ic3::with_internal_signals_until(&aug, tpl, inn_signals, Box::new(make), cfg, &|| {
+            ctx.should_stop()
+        })
+    else {
+        let reason = if ctx.should_stop() {
+            ctx.stop_reason()
+        } else {
+            "ic3-inn init failed"
+        };
+        return InnOutcome::Aborted(reason.into());
     };
     if !from_hub.is_empty() {
         ic3.assume_invariant(from_hub);
@@ -51,58 +105,64 @@ pub fn run_ic3_inn(g: &Prepared, ctx: &RunContext) -> InnOutcome {
     if let Some(h) = hub {
         ic3.attach_hub(h);
     }
-    match ic3.check(ctx) {
-        Verdict::Safe => {
-            let Some(inn_lemmas) = ic3.invariant() else {
-                return InnOutcome::Aborted("missing ic3-inn invariant".into());
-            };
-            match project_inn_lemmas(g, &inn_g, &aux_defs, &inn_lemmas, ctx) {
-                Ok(lemmas) => InnOutcome::Safe(lemmas),
-                Err(e) => InnOutcome::Aborted(e),
-            }
-        }
+    let v = ic3.check(ctx);
+    if std::env::var_os("INFORMAL_IC3_STATS").is_some() {
+        eprintln!(
+            "informal-ic3-inn: {} internal signals, frames {} lemmas {} queries {} ({:.2} s) lift {:.2} s ({} fallbacks) frames={:?}",
+            n_inn,
+            ic3.depth(),
+            ic3.stats_lemmas,
+            ic3.stats_queries,
+            ic3.stats_query_time.as_secs_f64(),
+            ic3.stats_lift_time.as_secs_f64(),
+            ic3.stats_lift_fallbacks,
+            ic3.frame_sizes()
+        );
+    }
+    match v {
+        Verdict::Safe => match ic3.invariant() {
+            Some(inn_lemmas) => InnOutcome::Safe(inn_lemmas),
+            None => InnOutcome::Aborted("missing ic3-inn invariant".into()),
+        },
         Verdict::Unsafe { depth: Some(d) } => InnOutcome::Unsafe { depth: d },
         _ => InnOutcome::Aborted(ctx.stop_reason().into()),
     }
 }
 
-/// Select up to `MAX_INN_SIGNALS` high-fanout latch-only internal AND nodes
-/// with constant initial values and promote them to shadow latches in `inn_g`.
-/// Returns `(inn_g, aux_defs)` where `aux_defs[j] = (aux_latch_lit_in_inn, orig_and_lit_in_g)`.
-fn build_inn_aig(g: &Aig) -> (Aig, Vec<(Lit, Lit)>) {
+type InnSignal = (u32, Lit, Option<bool>);
+type InnModel = (Aig, Vec<InnSignal>, Vec<u32>);
+
+/// Build an augmented AIG `aug` keeping `g.nodes[0..g.nodes.len()]` identical
+/// and appending next-state AND gates `next(v)` for up to `max_inn` pure-state
+/// internal AND nodes `v` of `g`. Returns `(aug, inn_signals, extra_frozen)`.
+fn build_inn_model(g: &Aig, max_inn: usize) -> InnModel {
     let n = g.nodes.len();
     let mut latch_idx = vec![None; n];
     for (li, l) in g.latches.iter().enumerate() {
         latch_idx[var(l.lit) as usize] = Some(li);
     }
 
-    // 1. Identify nodes depending purely on constant-initialized latches, and evaluate init.
     let mut pure_state = vec![false; n];
-    let mut init_val = vec![false; n];
+    let mut init_val: Vec<Option<bool>> = vec![None; n];
     let mut fanout = vec![0u32; n];
 
     for (v, node) in g.nodes.iter().enumerate() {
         match *node {
             Node::Const => {
                 pure_state[v] = true;
-                init_val[v] = false;
+                init_val[v] = Some(false);
             }
             Node::Input => {
                 pure_state[v] = false;
             }
             Node::Latch => {
+                pure_state[v] = true;
                 let li = latch_idx[v].expect("latch idx");
-                match g.latches[li].init {
-                    Init::Zero => {
-                        pure_state[v] = true;
-                        init_val[v] = false;
-                    }
-                    Init::One => {
-                        pure_state[v] = true;
-                        init_val[v] = true;
-                    }
-                    Init::Free | Init::Expr(_) => pure_state[v] = false,
-                }
+                init_val[v] = match g.latches[li].init {
+                    Init::Zero => Some(false),
+                    Init::One => Some(true),
+                    Init::Free | Init::Expr(_) => None,
+                };
             }
             Node::And(a, b) => {
                 let va = var(a) as usize;
@@ -111,48 +171,57 @@ fn build_inn_aig(g: &Aig) -> (Aig, Vec<(Lit, Lit)>) {
                 fanout[vb] += 1;
                 if pure_state[va] && pure_state[vb] {
                     pure_state[v] = true;
-                    init_val[v] = (init_val[va] ^ is_neg(a)) && (init_val[vb] ^ is_neg(b));
+                    let ia = init_val[va].map(|x| x ^ is_neg(a));
+                    let ib = init_val[vb].map(|x| x ^ is_neg(b));
+                    init_val[v] = match (ia, ib) {
+                        (Some(false), _) | (_, Some(false)) => Some(false),
+                        (Some(true), Some(true)) => Some(true),
+                        _ => None,
+                    };
                 }
             }
         }
     }
-    for &r in g.bads.iter().chain(&g.constraints) {
-        fanout[var(r) as usize] += 4;
-    }
-    for l in &g.latches {
-        fanout[var(l.next) as usize] += 2;
-    }
 
-    let mut cands: Vec<(u32, usize)> = (0..n)
-        .filter(|&v| matches!(g.nodes[v], Node::And(..)) && pure_state[v] && fanout[v] >= 2)
-        .map(|v| (fanout[v], v))
+    let mut cands: Vec<usize> = (0..n)
+        .filter(|&v| matches!(g.nodes[v], Node::And(..)) && pure_state[v])
         .collect();
-    cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    cands.truncate(MAX_INN_SIGNALS);
+    if cands.len() > max_inn {
+        for &r in g.bads.iter().chain(&g.constraints) {
+            fanout[var(r) as usize] = fanout[var(r) as usize].saturating_add(4);
+        }
+        for l in &g.latches {
+            fanout[var(l.next) as usize] = fanout[var(l.next) as usize].saturating_add(2);
+        }
+        cands.sort_by(|&a, &b| fanout[b].cmp(&fanout[a]).then_with(|| a.cmp(&b)));
+        cands.truncate(max_inn);
+        cands.sort_unstable();
+    }
 
     if cands.is_empty() {
-        return (g.clone(), Vec::new());
+        return (g.clone(), Vec::new(), Vec::new());
     }
 
-    // 2. Build `inn_g` = copy of `g` + shadow latches `s_aux` with `next(s_aux) = eval_next(node)`.
-    let mut inn_g = g.clone();
-    let mut next_memo: HashMap<usize, Lit> = HashMap::new();
-    let mut aux_defs = Vec::with_capacity(cands.len());
+    let mut aug = g.clone();
+    let mut next_memo: HashMap<usize, Lit> = HashMap::with_capacity(cands.len());
+    let mut inn_signals = Vec::with_capacity(cands.len());
+    let mut extra_frozen = Vec::with_capacity(2 * cands.len());
 
-    for &(_, v) in &cands {
-        let init = if init_val[v] { Init::One } else { Init::Zero };
-        let aux_lit = inn_g.latch(init);
-        let aux_next = eval_cone_at_next(g, &mut inn_g, &latch_idx, v, &mut next_memo);
-        inn_g.set_next(aux_lit, aux_next);
-        aux_defs.push((aux_lit, 2 * v as u32));
+    for v in cands {
+        let v_next = eval_cone_at_next(g, &mut aug, &latch_idx, v, &mut next_memo);
+        inn_signals.push((v as u32, v_next, init_val[v]));
+        extra_frozen.push(v as u32);
+        extra_frozen.push(var(v_next));
     }
+    extra_frozen.sort_unstable();
+    extra_frozen.dedup();
 
-    (inn_g, aux_defs)
+    (aug, inn_signals, extra_frozen)
 }
 
 fn eval_cone_at_next(
     g: &Aig,
-    inn_g: &mut Aig,
+    aug: &mut Aig,
     latch_idx: &[Option<usize>],
     v: usize,
     memo: &mut HashMap<usize, Lit>,
@@ -168,199 +237,11 @@ fn eval_cone_at_next(
             g.latches[li].next
         }
         Node::And(a, b) => {
-            let ma = eval_cone_at_next(g, inn_g, latch_idx, var(a) as usize, memo) ^ (a & 1);
-            let mb = eval_cone_at_next(g, inn_g, latch_idx, var(b) as usize, memo) ^ (b & 1);
-            inn_g.and(ma, mb)
+            let ma = eval_cone_at_next(g, aug, latch_idx, var(a) as usize, memo) ^ (a & 1);
+            let mb = eval_cone_at_next(g, aug, latch_idx, var(b) as usize, memo) ^ (b & 1);
+            aug.and(ma, mb)
         }
     };
     memo.insert(v, res);
     res
-}
-
-/// Project `inn_lemmas` (over `g.latches ∪ aux_latches`) onto `g.latches` by
-/// substituting `aux_lit <=> orig_and_lit(g.latches)`.
-fn project_inn_lemmas(
-    g: &Aig,
-    inn_g: &Aig,
-    aux_defs: &[(Lit, Lit)],
-    inn_lemmas: &[ic3::Cube],
-    ctx: &RunContext,
-) -> Result<Vec<ic3::Cube>, String> {
-    if aux_defs.is_empty() {
-        return Ok(inn_lemmas.to_vec());
-    }
-    let n_orig = g.latches.len();
-    let orig_vars: std::collections::HashSet<u32> = g.latches.iter().map(|l| var(l.lit)).collect();
-
-    let mut pure = Vec::new();
-    let mut mixed = Vec::new();
-    for cube in inn_lemmas {
-        if cube.iter().all(|&l| orig_vars.contains(&var(l))) {
-            pure.push(cube.clone());
-        } else {
-            mixed.push(cube.clone());
-        }
-    }
-    if mixed.is_empty() {
-        return Ok(pure);
-    }
-
-    // Project `Inv_inn(s, aux(s))` into minimal latch-only blocked cubes over `g.latches`.
-    let build_inv_solver = |assert_inv: bool| -> (Box<dyn Sat>, Vec<i32>) {
-        let mut sat = solver(ctx);
-        let tru = 1i32;
-        let mut nv = 2i32;
-        let mut clauses = vec![vec![tru]];
-
-        // Allocate SAT variables for `g`'s latches and their combinational AND cones.
-        let mut node_var = vec![0i32; g.nodes.len()];
-        let mut s_vars = Vec::with_capacity(n_orig);
-        for (v, node) in g.nodes.iter().enumerate() {
-            node_var[v] = match *node {
-                Node::Const => -tru,
-                Node::Input => {
-                    let x = nv;
-                    nv += 1;
-                    x
-                }
-                Node::Latch => {
-                    let x = nv;
-                    nv += 1;
-                    s_vars.push(x);
-                    x
-                }
-                Node::And(a, b) => {
-                    let out = nv;
-                    nv += 1;
-                    let la = node_var[var(a) as usize] * if is_neg(a) { -1 } else { 1 };
-                    let lb = node_var[var(b) as usize] * if is_neg(b) { -1 } else { 1 };
-                    clauses.push(vec![-out, la]);
-                    clauses.push(vec![-out, lb]);
-                    clauses.push(vec![out, -la, -lb]);
-                    out
-                }
-            };
-        }
-
-        // Map every `inn_g` latch variable (original or shadow aux) to its SAT literal.
-        let mut inn_lit_to_sat: HashMap<u32, i32> = HashMap::with_capacity(inn_g.latches.len());
-        for l in &g.latches {
-            inn_lit_to_sat.insert(var(l.lit), node_var[var(l.lit) as usize]);
-        }
-        for &(aux_lit, orig_and) in aux_defs {
-            let sat_l = node_var[var(orig_and) as usize] * if is_neg(orig_and) { -1 } else { 1 };
-            inn_lit_to_sat.insert(var(aux_lit), sat_l);
-        }
-        let map_inn = |l: Lit| -> i32 {
-            let v = inn_lit_to_sat[&var(l)];
-            if is_neg(l) {
-                -v
-            } else {
-                v
-            }
-        };
-
-        if assert_inv {
-            // Assert `∧_{c ∈ inn_lemmas} !c`.
-            for cube in inn_lemmas {
-                let cl: Vec<i32> = cube.iter().map(|&l| -map_inn(l)).collect();
-                clauses.push(cl);
-            }
-        } else {
-            // Assert `∨_{c ∈ mixed} c` (already covered by `pure` is excluded via `pure` clauses!).
-            for cube in &pure {
-                let cl: Vec<i32> = cube.iter().map(|&l| -map_inn(l)).collect();
-                clauses.push(cl);
-            }
-            let mut sels = Vec::with_capacity(mixed.len());
-            for cube in &mixed {
-                let sel = nv;
-                nv += 1;
-                sels.push(sel);
-                for &l in cube {
-                    clauses.push(vec![-sel, map_inn(l)]);
-                }
-            }
-            clauses.push(sels);
-        }
-
-        sat.reserve(nv);
-        for c in &clauses {
-            sat.add_clause(c);
-        }
-        (sat, s_vars)
-    };
-
-    let (mut enum_sat, enum_s) = build_inv_solver(false);
-    let (mut gen_sat, gen_s) = build_inv_solver(true);
-    let mut out = pure;
-
-    loop {
-        if ctx.should_stop() {
-            return Err(ctx.stop_reason().into());
-        }
-        if out.len() >= MAX_PROJECT_CUBES {
-            return Err("ic3-inn projection cube limit reached".into());
-        }
-        match enum_sat.solve(&[]) {
-            Answer::Unsat => return Ok(out),
-            Answer::Unknown => return Err(ctx.stop_reason().into()),
-            Answer::Sat => {
-                let mut lits: Vec<(usize, bool)> = (0..n_orig)
-                    .map(|i| (i, enum_sat.value(enum_s[i])))
-                    .collect();
-                let assume: Vec<i32> = lits
-                    .iter()
-                    .map(|&(i, v)| if v { gen_s[i] } else { -gen_s[i] })
-                    .collect();
-                if matches!(gen_sat.solve(&assume), Answer::Unsat) {
-                    lits.retain(|&(i, v)| {
-                        let sl = if v { gen_s[i] } else { -gen_s[i] };
-                        gen_sat.failed(sl)
-                    });
-                }
-                let mut idx = 0;
-                while idx < lits.len() {
-                    if ctx.should_stop() {
-                        return Err(ctx.stop_reason().into());
-                    }
-                    let trial: Vec<i32> = lits
-                        .iter()
-                        .enumerate()
-                        .filter(|&(j, _)| j != idx)
-                        .map(|(_, &(i, v))| if v { gen_s[i] } else { -gen_s[i] })
-                        .collect();
-                    if matches!(gen_sat.solve(&trial), Answer::Unsat) {
-                        lits.remove(idx);
-                    } else {
-                        idx += 1;
-                    }
-                }
-                let block: Vec<i32> = lits
-                    .iter()
-                    .map(|&(i, v)| if v { -enum_s[i] } else { enum_s[i] })
-                    .collect();
-                enum_sat.add_clause(&block);
-
-                let mut cube: ic3::Cube = lits
-                    .into_iter()
-                    .map(|(i, v)| {
-                        let l = g.latches[i].lit;
-                        if v {
-                            l
-                        } else {
-                            neg(l)
-                        }
-                    })
-                    .collect();
-                cube.sort_unstable();
-                out.push(cube);
-            }
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn _keep_true_const() -> Lit {
-    TRUE
 }

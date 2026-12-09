@@ -542,11 +542,83 @@ fn stutter_two_step_kind_circuit(g: &Aig, clauses: &[Vec<Lit>]) -> Result<Witnes
     Ok(out)
 }
 
+/// Append pure-state `aux_ands` into `w` over `m` (whose length starts at
+/// `g.nodes.len()`), extending `m` so `at(&m, l)` resolves virtual aux literals.
+fn eval_aux(w: &mut Aig, m: &mut Vec<Lit>, aux_ands: &[(Lit, Lit)]) {
+    m.reserve(aux_ands.len());
+    for &(a, b) in aux_ands {
+        let (x, y) = (at(m, a), at(m, b));
+        let g = w.and(x, y);
+        m.push(g);
+    }
+}
+
+/// Validate that every clause literal is either a latch of `g` or a valid
+/// virtual aux variable `g.nodes.len() .. g.nodes.len() + aux_ands.len()`.
+fn circuit_clauses(g: &Aig, aux_ands: &[(Lit, Lit)], clauses: &[Vec<Lit>]) -> Result<(), String> {
+    certify::validate_aux_ands(g, aux_ands, false)?;
+    let limit = g.nodes.len() + aux_ands.len();
+    for &l in clauses.iter().flatten() {
+        let v = var(l) as usize;
+        if v >= limit || (v < g.nodes.len() && !matches!(g.nodes[v], Node::Const | Node::Latch)) {
+            return Err(format!(
+                "circuit certificate literal {l} is neither a latch nor an aux gate"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Zero-extra-latch (for 1-step) or 2-step witness circuit for an inductive
+/// invariant over latches plus pure-state combinational `aux_ands` (IC3-INN).
+fn circuit_invariant_witness(
+    g: &Aig,
+    aux_ands: &[(Lit, Lit)],
+    clauses: &[Vec<Lit>],
+    two_step: bool,
+) -> Result<Witness, String> {
+    circuit_clauses(g, aux_ands, clauses)?;
+    let cone = certify::cone_with_aux(g, aux_ands, clauses);
+    let (mut out, mut ident) = base(g, &cone);
+    let w = &mut out.circuit;
+    if !two_step {
+        eval_aux(w, &mut ident, aux_ands);
+        let p = good(w, g, &ident);
+        let inv = holds(w, clauses, &ident);
+        let p = w.and(p, inv);
+        w.bads = vec![neg(p)];
+        return Ok(out);
+    }
+    let odd = w.latch(Init::Zero);
+    w.latches.last_mut().expect("just added").next = neg(odd);
+    let held = remember(w, g, &cone, &ident);
+    let mut before = copy(w, g, &cone, &held);
+    eval_aux(w, &mut ident, aux_ands);
+    eval_aux(w, &mut before, aux_ands);
+    let mut p = good(w, g, &ident);
+    let inv = holds(w, clauses, &ident);
+    let even = or(w, odd, inv);
+    p = w.and(p, even);
+    let mut body = steps(w, g, &cone, &before, &ident);
+    for x in [constrained(w, g, &before), holds(w, clauses, &before)] {
+        body = w.and(body, x);
+    }
+    let x = or(w, neg(odd), body);
+    p = w.and(p, x);
+    w.bads = vec![neg(p)];
+    Ok(out)
+}
+
 /// The witness circuit for a SAFE certificate on the loaded model `g`, or
 /// why there is none.
 pub fn witness_circuit(g: &Aig, cert: &Certificate) -> Result<Witness, String> {
     match cert {
         Certificate::Invariant { clauses } => kind_circuit(g, clauses, 1),
+        Certificate::CircuitInvariant {
+            aux_ands,
+            clauses,
+            two_step,
+        } => circuit_invariant_witness(g, aux_ands, clauses, *two_step),
         Certificate::KInduction {
             k: 1,
             clauses,
@@ -1289,6 +1361,61 @@ mod tests {
         let mut uf = gf.clone();
         uf.set_next(fx, fi);
         assert!(check(&uf, &sp_f1).is_err());
+    }
+
+    #[test]
+    fn circuit_invariant_witness_verifies_inductive_and_rejects_invalid_aux() {
+        // Latches (a, b, c) start at (0, 0, 0); `a' = inp, b' = inp, c' = (a != b)`,
+        // `bad = c`. `!bad` alone is NOT 1-step inductive (`a != b` steps to `c' = 1`),
+        // so both `!(a & !b)` and `!(!a & b)` are needed. Express them via `aux_ands`
+        // (`x = a & !b`, `y = !a & b`, clauses `[!x], [!y]`) with zero extra latches.
+        let mut g = Aig::new();
+        let inp = g.input();
+        let a = g.latch(Init::Zero);
+        let b = g.latch(Init::Zero);
+        let c = g.latch(Init::Zero);
+        let neq = g.xor(a, b);
+        g.set_next(a, inp);
+        g.set_next(b, inp);
+        g.set_next(c, neq);
+        g.bads.push(c);
+
+        let n = g.nodes.len() as u32;
+        let aux_x = 2 * n;
+        let aux_y = 2 * (n + 1);
+        let valid = Certificate::CircuitInvariant {
+            aux_ands: vec![(a, neg(b)), (neg(a), b)],
+            clauses: vec![vec![neg(c)], vec![neg(aux_x)], vec![neg(aux_y)]],
+            two_step: false,
+        };
+        assert_eq!(check(&g, &valid), Ok(()));
+        assert_eq!(
+            certify::check_circuit(
+                &g,
+                &[(a, neg(b)), (neg(a), b)],
+                &[vec![neg(c)], vec![neg(aux_x)], vec![neg(aux_y)]],
+                &informal_sat::best
+            ),
+            Ok(())
+        );
+        let w = witness_circuit(&g, &valid).unwrap();
+        assert_eq!(w.circuit.latches.len(), g.latches.len());
+
+        // Weakening to only `[!c, !x]` fails consecution (`a=0, b=1, c=0 -> c'=1`).
+        let weak = Certificate::CircuitInvariant {
+            aux_ands: vec![(a, neg(b))],
+            clauses: vec![vec![neg(c)], vec![neg(aux_x)]],
+            two_step: false,
+        };
+        assert!(check(&g, &weak).is_err());
+
+        // Referencing a primary input inside `aux_ands` must be rejected.
+        let with_inp = Certificate::CircuitInvariant {
+            aux_ands: vec![(a, inp)],
+            clauses: vec![vec![neg(aux_x)]],
+            two_step: false,
+        };
+        assert!(witness_circuit(&g, &with_inp).is_err());
     }
 
     #[test]

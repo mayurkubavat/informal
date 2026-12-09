@@ -12,7 +12,8 @@ pub mod ic3_inn;
 use gla::{run_gla, GlaOutcome};
 use ic3_inn::{run_ic3_inn, InnOutcome};
 use informal_bmc::{
-    certify_lemmas, fold_on, prepare_ctx_fold, result, unknown, unsafe_certified_at, FORMATS,
+    certify_circuit_lemmas, certify_lemmas, fold_on, prepare_ctx_fold, result, unknown,
+    unsafe_certified_at, FORMATS,
 };
 use informal_engine::{
     Capabilities, CheckRequest, Effort, Engine, EngineDomain, EngineKind, EngineResult, RunContext,
@@ -57,7 +58,7 @@ impl Engine for Ic3InnEngine {
         };
         match run_ic3_inn(&g, ctx) {
             InnOutcome::Safe(lemmas) => {
-                let checked = certify_lemmas(req, &g, &lemmas, ctx);
+                let checked = certify_circuit_lemmas(req, &g, &lemmas, ctx);
                 Ok(result(self.name(), checked, t0))
             }
             InnOutcome::Unsafe { depth } => {
@@ -207,7 +208,11 @@ mod tests {
         assert_eq!(r_gla.verdict, Verdict::Safe);
         assert!(matches!(
             r_inn.certificate,
-            Some(Certificate::Invariant { .. } | Certificate::TwoStep { .. })
+            Some(
+                Certificate::Invariant { .. }
+                    | Certificate::TwoStep { .. }
+                    | Certificate::CircuitInvariant { .. }
+            )
         ));
         assert!(matches!(
             r_gla.certificate,

@@ -36,9 +36,9 @@ pub use prep::{
     Prepared, FORMATS,
 };
 pub use verify::{
-    certified, certify_lemmas, kind_certified, kind_unsafe, mine_into, mine_invariant,
-    report_certificate, store_invariant, stored_invariant, unsafe_certified, unsafe_certified_at,
-    PreparedTrace,
+    certified, certify_circuit_lemmas, certify_lemmas, kind_certified, kind_unsafe, mine_into,
+    mine_invariant, report_certificate, store_invariant, stored_invariant, unsafe_certified,
+    unsafe_certified_at, PreparedTrace,
 };
 
 /// The in-house bit-level engines, for adding to a portfolio. Empty when this

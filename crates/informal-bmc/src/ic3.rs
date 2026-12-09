@@ -50,9 +50,12 @@ pub enum Import {
 /// How one IC3 generalizes; portfolio workers differ here.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// CTGs blocked per literal drop, and how deep CTG blocking recurses.
+    /// CTGs blocked per literal drop, how deep CTG blocking recurses, and
+    /// total recursive blocking steps allowed per CTG (`1` = single-step
+    /// CTG, `> 1` = recursive EXCTG blocking across lower frames).
     pub max_ctgs: usize,
     pub max_ctg_depth: usize,
+    pub ctg_limit: usize,
     /// Try dropping literals from the highest variable down.
     pub reverse_drop: bool,
     /// Counterexamples to propagation blocked per lemma when pushing it.
@@ -97,6 +100,11 @@ pub struct Config {
     pub parent_ctp: bool,
     /// CTI-seeded 1-/2-literal invariant mining fed into periodic Houdini.
     pub cti_mine: bool,
+    /// DynAMic adaptive CTG budget: dynamically scale `(max_ctgs, max_ctg_depth,
+    /// ctg_limit)` from each proof-obligation branch's recurrence activity
+    /// (cheap plain `down` on cold branches, escalating to recursive EXCTG on
+    /// hot recurring branches).
+    pub dynamic_ctg: bool,
     /// Hypothesis H3: when a push at level `i >= 2` fails on a predecessor `p`
     /// excluded by a lemma `l_low` at `i - 1`, try promoting `l_low` to `i`
     /// and running a bounded local-cone micro-Houdini over `{c, l_low, ...}`.
@@ -111,6 +119,10 @@ impl Default for Config {
                 .and_then(|x| x.parse().ok())
                 .unwrap_or(3),
             max_ctg_depth: std::env::var("INFORMAL_IC3_CTG_DEPTH")
+                .ok()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(1),
+            ctg_limit: std::env::var("INFORMAL_IC3_CTG_LIMIT")
                 .ok()
                 .and_then(|x| x.parse().ok())
                 .unwrap_or(1),
@@ -148,6 +160,7 @@ impl Default for Config {
             stall_push: std::env::var_os("INFORMAL_IC3_STALL_PUSH").is_some(),
             parent_ctp: std::env::var_os("INFORMAL_IC3_PARENT_CTP").is_some(),
             cti_mine: std::env::var_os("INFORMAL_IC3_CTI_MINE").is_some(),
+            dynamic_ctg: std::env::var_os("INFORMAL_IC3_DYNAMIC_CTG").is_some(),
             coupled_push: std::env::var_os("INFORMAL_IC3_COUPLED").is_some(),
         }
     }
@@ -173,6 +186,16 @@ struct Share {
     pool: std::sync::Arc<LemmaPool>,
     id: usize,
     seen: usize,
+}
+
+/// 64-bit Bloom signature of a sorted literal cube for O(1) subsumption rejection.
+#[inline]
+fn cube_sig(cube: &[Lit]) -> u64 {
+    let mut s = 0u64;
+    for &l in cube {
+        s |= 1u64 << (u64::from(l).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58);
+    }
+    s
 }
 
 /// A cube over latch literals (AIG literals), sorted.
@@ -239,6 +262,8 @@ struct Obligation {
     level: usize,
     /// Steps from this state to a bad state.
     depth: usize,
+    /// Cumulative recurrence activity along this proof-obligation chain (DynAMic).
+    branch_act: f64,
     cube: Cube,
 }
 
@@ -301,6 +326,9 @@ pub struct Ic3<'g> {
 
     /// Lemmas by the highest frame they are known to hold in.
     frames: Vec<Vec<Cube>>,
+    /// Parallel 64-bit Bloom signatures for `frames` (`0` for lemmas using
+    /// derived predicates `aux`, which always fall through to `covers`).
+    frame_sigs: Vec<Vec<u64>>,
     /// The frame that emptied when the proof closed (see [`Ic3::invariant`]).
     proof_level: Option<usize>,
     lift: Solver,
@@ -310,10 +338,17 @@ pub struct Ic3<'g> {
     /// Initial value by AIG variable: Some(constant) for latches with a
     /// constant init, None otherwise (and for non-latches).
     init_of: Vec<Option<bool>>,
+    /// State literals tracked in models/lifting (latches, plus promoted
+    /// pure-state internal AND nodes when running IC3-INN), sorted ascending.
+    state_lits: Vec<Lit>,
+    /// True when `state_lits` includes internal signals (IC3-INN mode).
+    has_inn: bool,
     make_sat: Box<dyn Fn() -> Box<dyn Sat>>,
-    /// DFS marks for domain computation (epoch-stamped).
+    /// DFS marks for domain computation (epoch-stamped) and reusable buffers.
     mark: Vec<u32>,
     epoch: u32,
+    dom_stack: Vec<u32>,
+    dom_gates: Vec<TLit>,
     cfg: Config,
     share: Option<Share>,
     /// Optional cross-engine [`crate::hub::HubBridge`] (`Phase 2 — LemmaHub`).
@@ -419,9 +454,39 @@ impl<'g> Ic3<'g> {
             return None;
         }
         let tpl = cnf::template(g);
+        Self::build_ic3(g, tpl, Vec::new(), make_sat, cfg, stop)
+    }
+
+    /// Construct an IC3-INN instance over an augmented AIG `g` whose pre-built
+    /// CNF template `tpl` keeps `inn_signals` (`(node_var, next_lit, init_val)`)
+    /// frozen and live so cubes and lemmas can reference internal pure-state
+    /// AND nodes directly (Yu et al., FMCAD'24).
+    pub fn with_internal_signals_until(
+        g: &'g Aig,
+        tpl: std::sync::Arc<Template>,
+        inn_signals: Vec<(u32, Lit, Option<bool>)>,
+        make_sat: Box<dyn Fn() -> Box<dyn Sat>>,
+        cfg: Config,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Self> {
+        if g.latches.iter().any(|l| matches!(l.init, Init::Expr(_))) || stop() {
+            return None;
+        }
+        Self::build_ic3(g, tpl, inn_signals, make_sat, cfg, stop)
+    }
+
+    fn build_ic3(
+        g: &'g Aig,
+        tpl: std::sync::Arc<Template>,
+        inn_signals: Vec<(u32, Lit, Option<bool>)>,
+        make_sat: Box<dyn Fn() -> Box<dyn Sat>>,
+        cfg: Config,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Self> {
+        let has_inn = !inn_signals.is_empty();
         // H13 reserves solver variables for derived predicates (none when
         // the feature is off, so variable numbering stays as it was).
-        let aux_cap = if cfg.derive { AUX_MAX } else { 0 };
+        let aux_cap = if cfg.derive && !has_inn { AUX_MAX } else { 0 };
         let nvars = g.nodes.len() + 1 + 2 * aux_cap;
         let lift = Solver::new_until(&tpl, nvars, make_sat(), stop)?;
         if stop() {
@@ -434,6 +499,25 @@ impl<'g> Ic3<'g> {
             nvars as i32 + 1
         };
         let nvars = if g.bads.len() == 1 { nvars } else { nvars + 1 };
+        let mut next_of: std::collections::HashMap<u32, TLit> =
+            g.latches.iter().map(|l| (var(l.lit), t(l.next))).collect();
+        let mut init_of = vec![None; g.nodes.len() + aux_cap];
+        for l in &g.latches {
+            init_of[var(l.lit) as usize] = match l.init {
+                Init::Zero => Some(false),
+                Init::One => Some(true),
+                _ => None,
+            };
+        }
+        let mut state_lits: Vec<Lit> = g.latches.iter().map(|l| l.lit).collect();
+        for &(v, v_next, init_val) in &inn_signals {
+            next_of.insert(v, t(v_next));
+            init_of[v as usize] = init_val;
+            state_lits.push(2 * v);
+        }
+        if has_inn {
+            state_lits.sort_unstable();
+        }
         let mut ic3 = Ic3 {
             g,
             t: tpl,
@@ -457,24 +541,19 @@ impl<'g> Ic3<'g> {
             pool_after_houdini: 0,
 
             frames: Vec::new(),
+            frame_sigs: Vec::new(),
             proof_level: None,
             lift,
             bad,
-            next_of: g.latches.iter().map(|l| (var(l.lit), t(l.next))).collect(),
-            init_of: {
-                let mut v = vec![None; g.nodes.len() + aux_cap];
-                for l in &g.latches {
-                    v[var(l.lit) as usize] = match l.init {
-                        Init::Zero => Some(false),
-                        Init::One => Some(true),
-                        _ => None,
-                    };
-                }
-                v
-            },
+            next_of,
+            init_of,
+            state_lits,
+            has_inn,
             make_sat,
             mark: vec![0; nvars + 2],
             epoch: 0,
+            dom_stack: Vec::new(),
+            dom_gates: Vec::new(),
             cfg,
             share: None,
             hub: None,
@@ -539,6 +618,13 @@ impl<'g> Ic3<'g> {
                 _ => {}
             }
         }
+        for &(v, _, init_val) in &inn_signals {
+            match init_val {
+                Some(false) => ic3.add_frame_clause(0, &[-t(2 * v)]),
+                Some(true) => ic3.add_frame_clause(0, &[t(2 * v)]),
+                None => {}
+            }
+        }
         Some(ic3)
     }
 
@@ -588,6 +674,7 @@ impl<'g> Ic3<'g> {
             self.acts.push(a);
         }
         self.frames.push(Vec::new());
+        self.frame_sigs.push(Vec::new());
         true
     }
 
@@ -655,7 +742,7 @@ impl<'g> Ic3<'g> {
     }
 
     fn publish(&self, cube: &Cube, level: usize) {
-        if self.share.is_none() && self.hub.is_none() {
+        if self.has_inn || (self.share.is_none() && self.hub.is_none()) {
             return;
         }
         // Other IC3s and external engines do not know this one's derived predicates.
@@ -671,6 +758,15 @@ impl<'g> Ic3<'g> {
                     hub.publish_frame(c, level as u32);
                 }
             }
+        }
+    }
+
+    #[inline]
+    fn sig_of(&self, cube: &[Lit]) -> u64 {
+        if cube.iter().any(|&l| self.is_aux(l)) {
+            0
+        } else {
+            cube_sig(cube)
         }
     }
 
@@ -813,15 +909,23 @@ impl<'g> Ic3<'g> {
                 continue;
             }
             let old = std::mem::take(&mut self.frames[lvl]);
-            self.frames[lvl] = old
-                .into_iter()
-                .zip(used)
-                .filter_map(|(c, u)| (!u).then_some(c))
-                .collect();
+            let old_sigs = std::mem::take(&mut self.frame_sigs[lvl]);
+            let mut kept_frames = Vec::with_capacity(old.len());
+            let mut kept_sigs = Vec::with_capacity(old.len());
+            for ((c, s), u) in old.into_iter().zip(old_sigs).zip(used) {
+                if !u {
+                    kept_frames.push(c);
+                    kept_sigs.push(s);
+                }
+            }
+            self.frames[lvl] = kept_frames;
+            self.frame_sigs[lvl] = kept_sigs;
             for cube in merged {
                 let clause: Vec<i32> = cube.iter().map(|&l| -t(l)).collect();
                 self.add_frame_clause(lvl, &clause);
+                let sig = self.sig_of(&cube);
                 self.frames[lvl].push(cube);
+                self.frame_sigs[lvl].push(sig);
             }
         }
     }
@@ -1077,23 +1181,48 @@ impl<'g> Ic3<'g> {
                 solver.sat.add_clause(&clause);
             }
         }
+        let sig = self.sig_of(&cube);
+        // Prune existing lemmas in frames 1..=level subsumed by `cube` (so
+        // `already_blocked` and `propagate` stay compact).
+        if sig != 0 {
+            let clen = cube.len();
+            for lvl in 1..=level {
+                let f = &mut self.frames[lvl];
+                let s = &mut self.frame_sigs[lvl];
+                let mut idx = 0;
+                while idx < f.len() {
+                    if s[idx] != 0
+                        && clen <= f[idx].len()
+                        && (sig & !s[idx]) == 0
+                        && cube.iter().all(|l| f[idx].binary_search(l).is_ok())
+                    {
+                        f.swap_remove(idx);
+                        s.swap_remove(idx);
+                    } else {
+                        idx += 1;
+                    }
+                }
+            }
+        }
         let held = self.level_of.entry(cube.clone()).or_insert(0);
         if *held < level {
             *held = level;
         }
         self.frames[level].push(cube);
+        self.frame_sigs[level].push(sig);
         self.stats_lemmas += 1;
     }
 
-    /// Latch and input values of solver `i`'s current model. Read it
-    /// before adding clauses: that discards the model.
+    /// State (latch + optional IC3-INN internal signals) and input values of
+    /// solver `i`'s current model. Read it before adding clauses: that discards
+    /// the model.
     fn model(&self, i: usize) -> (Cube, Vec<TLit>) {
         let g = self.g;
         let s = &self.solvers[if self.single { 0 } else { i }].sat;
-        let latches = g
-            .latches
+        let latches = self
+            .state_lits
             .iter()
-            .map(|l| if s.value(t(l.lit)) { l.lit } else { neg(l.lit) })
+            .map(|&l| if s.value(t(l)) { l } else { neg(l) })
             .collect();
         let inputs = g
             .inputs
@@ -1204,7 +1333,13 @@ impl<'g> Ic3<'g> {
         let need = self.justify(&latches, inputs, target);
         let in_cone = |x: TLit| need[x.unsigned_abs() as usize];
         let all = latches.clone();
-        let latches: Cube = latches.into_iter().filter(|&l| in_cone(t(l))).collect();
+        let mut latches: Cube = latches.into_iter().filter(|&l| in_cone(t(l))).collect();
+        if self.has_inn {
+            // Highest topological level (largest AIG node var) first so Mini
+            // decides compact internal signals before raw latches, yielding
+            // internal-signal UNSAT cores (Yu et al., FMCAD'24).
+            latches.sort_unstable_by_key(|a| std::cmp::Reverse(var(*a)));
+        }
         let mut clause: Vec<i32> = target.iter().map(|&x| -x).collect();
         clause.extend(g.constraints.iter().map(|&c| -t(c)));
         let act = self.lift.temp_clause(&clause);
@@ -1215,11 +1350,15 @@ impl<'g> Ic3<'g> {
         let r = self.lift.sat.solve_domain(&assume, &dom);
         self.stats_lift_time += t0.elapsed();
         let cube = if r == Answer::Unsat {
-            latches
+            let mut out: Cube = latches
                 .iter()
                 .copied()
                 .filter(|&l| self.lift.sat.failed(t(l)))
-                .collect()
+                .collect();
+            if self.has_inn {
+                out.sort_unstable();
+            }
+            out
         } else {
             // Justification missed something (or the solver stopped):
             // keep the full state, which always reaches the target.
@@ -1252,46 +1391,70 @@ impl<'g> Ic3<'g> {
         self.epoch += 1;
         let ep = self.epoch;
         let mut out = Vec::new();
-        let mut stack: Vec<u32> = roots
-            .iter()
-            .map(|r| r.unsigned_abs())
-            .chain(self.g.constraints.iter().map(|&c| var(c) + 1))
-            .collect();
+        self.dom_stack.clear();
+        self.dom_gates.clear();
+        self.dom_stack
+            .extend(roots.iter().map(|r| r.unsigned_abs()));
+        self.dom_stack
+            .extend(self.g.constraints.iter().map(|&c| var(c) + 1));
         if self.g.bads.len() > 1 && roots.contains(&self.bad) {
-            stack.extend(self.g.bads.iter().map(|&b| var(b) + 1));
+            self.dom_stack
+                .extend(self.g.bads.iter().map(|&b| var(b) + 1));
         }
-        let grow = |stack: &mut Vec<u32>, mark: &mut Vec<u32>, out: &mut Vec<TLit>| {
+        let n = self.g.nodes.len();
+        let nodes = &self.g.nodes;
+        let live = &self.t.live;
+        let aux_of = &self.aux_of;
+        let aux = &self.aux;
+        let aux_cap = self.aux_cap;
+        let next_of = &self.next_of;
+        let grow = |stack: &mut Vec<u32>,
+                    mark: &mut Vec<u32>,
+                    out: &mut Vec<TLit>,
+                    gates: &mut Vec<TLit>| {
             while let Some(tv) = stack.pop() {
                 let tv = tv as usize;
                 if tv >= mark.len() || mark[tv] == ep {
                     continue;
                 }
                 mark[tv] = ep;
-                out.push(tv as TLit);
-                let n = self.g.nodes.len();
+                if live.get(tv).copied().unwrap_or(true) {
+                    if tv >= 1
+                        && tv - 1 < n
+                        && matches!(
+                            nodes[tv - 1],
+                            informal_aig::Node::Latch | informal_aig::Node::Input
+                        )
+                    {
+                        out.push(tv as TLit);
+                    } else {
+                        gates.push(tv as TLit);
+                    }
+                }
                 if tv >= 1 && tv - 1 < n {
-                    if let informal_aig::Node::And(a, b) = self.g.nodes[tv - 1] {
+                    if let informal_aig::Node::And(a, b) = nodes[tv - 1] {
                         stack.push(var(a) + 1);
                         stack.push(var(b) + 1);
                     }
-                    if let Some(ks) = self.aux_of.get(tv - 1) {
+                    if let Some(ks) = aux_of.get(tv - 1) {
                         stack.extend(ks.iter().map(|&k| n as u32 + 1 + k));
                     }
-                } else if tv > n && tv - n - 1 < self.aux.len() {
+                } else if tv > n && tv - n - 1 < aux.len() {
                     // A derived predicate: its members.
-                    stack.extend(self.aux[tv - n - 1].iter().map(|&m| var(m) + 1));
-                } else if tv > n + self.aux_cap && tv - n - 1 - self.aux_cap < self.aux.len() {
+                    stack.extend(aux[tv - n - 1].iter().map(|&m| var(m) + 1));
+                } else if tv > n + aux_cap && tv - n - 1 - aux_cap < aux.len() {
                     // Its next-state copy: the members' next-state functions.
-                    let k = tv - n - 1 - self.aux_cap;
-                    stack.extend(
-                        self.aux[k]
-                            .iter()
-                            .map(|&m| self.next_of[&var(m)].unsigned_abs()),
-                    );
+                    let k = tv - n - 1 - aux_cap;
+                    stack.extend(aux[k].iter().map(|&m| next_of[&var(m)].unsigned_abs()));
                 }
             }
         };
-        grow(&mut stack, &mut self.mark, &mut out);
+        grow(
+            &mut self.dom_stack,
+            &mut self.mark,
+            &mut out,
+            &mut self.dom_gates,
+        );
         // Closing over lemmas keeps predecessors inside F_i; without it a
         // predecessor may break a lemma outside the cone. Both are sound:
         // UNSAT on part of the clauses is UNSAT, the cone holds the whole
@@ -1305,7 +1468,7 @@ impl<'g> Ic3<'g> {
                         for &l in lemma {
                             let tv = var(l) + 1;
                             if self.mark[tv as usize] != ep {
-                                stack.push(tv);
+                                self.dom_stack.push(tv);
                                 added = true;
                             }
                         }
@@ -1314,45 +1477,22 @@ impl<'g> Ic3<'g> {
                 if !added {
                     break;
                 }
-                grow(&mut stack, &mut self.mark, &mut out);
+                grow(
+                    &mut self.dom_stack,
+                    &mut self.mark,
+                    &mut out,
+                    &mut self.dom_gates,
+                );
             }
         }
-        // Variables the CNF template eliminated are in no clause: deciding
-        // them is pure waste (they were over half of each domain on the
-        // cv32e40x models).
-        let live = &self.t.live;
-        out.retain(|&tv| live.get(tv as usize).copied().unwrap_or(true));
-        // Latches and inputs first: Mini decides in this order, and once
-        // they are set the gates mostly follow by propagation.
-        let nodes = &self.g.nodes;
-        out.sort_by_key(|&tv| {
-            let v = tv as usize;
-            !(v >= 1
-                && v - 1 < nodes.len()
-                && matches!(
-                    nodes[v - 1],
-                    informal_aig::Node::Latch | informal_aig::Node::Input
-                ))
-        });
+        // Latches and inputs first (already in `out`), then live gates: Mini
+        // decides in this order, and once latches/inputs are set gates mostly
+        // follow by propagation — O(D) partition instead of O(D log D) sort.
+        let li_count = out.len();
+        out.extend_from_slice(&self.dom_gates);
         if std::env::var_os("INFORMAL_DIAG_DOM").is_some() {
-            let li = out
-                .iter()
-                .filter(|&&tv| {
-                    let v = tv as usize;
-                    v >= 1
-                        && v - 1 < nodes.len()
-                        && matches!(
-                            nodes[v - 1],
-                            informal_aig::Node::Latch | informal_aig::Node::Input
-                        )
-                })
-                .count();
-            let live = out
-                .iter()
-                .filter(|&&tv| self.t.live.get(tv as usize).copied().unwrap_or(true))
-                .count();
-            DIAG_LI.fetch_add(li as u64, std::sync::atomic::Ordering::Relaxed);
-            DIAG_LIVE.fetch_add(live as u64, std::sync::atomic::Ordering::Relaxed);
+            DIAG_LI.fetch_add(li_count as u64, std::sync::atomic::Ordering::Relaxed);
+            DIAG_LIVE.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
             DIAG_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         out
@@ -1438,6 +1578,7 @@ impl<'g> Ic3<'g> {
             }
             if let Some(pos) = self.frames[j].iter().position(|x| *x == l) {
                 self.frames[j].swap_remove(pos);
+                self.frame_sigs[j].swap_remove(pos);
             }
             self.stats_promoted += 1;
             self.trace_src = "promote";
@@ -1621,6 +1762,52 @@ impl<'g> Ic3<'g> {
         cube
     }
 
+    fn block_ctg_rec(
+        &mut self,
+        cube: Cube,
+        lvl: usize,
+        depth: usize,
+        limit: &mut usize,
+        added: &mut usize,
+        ctx: &RunContext,
+    ) -> bool {
+        if lvl == 0 || *limit == 0 || self.intersects_init(&cube) || ctx.should_stop() {
+            return false;
+        }
+        *limit -= 1;
+        loop {
+            if ctx.should_stop() {
+                return false;
+            }
+            if self.already_blocked(&cube, lvl) {
+                return true;
+            }
+            let want_pred = *limit > 0 && lvl > 1;
+            match self.relative_inductive(&cube, lvl, want_pred) {
+                Ok(core) => {
+                    *added += 1;
+                    let g = self.generalize(core, lvl, depth + 1, ctx);
+                    let mut push_lvl = lvl;
+                    while push_lvl < self.top()
+                        && self.relative_inductive(&g, push_lvl + 1, false).is_ok()
+                    {
+                        push_lvl += 1;
+                    }
+                    self.trace_src = "ctg";
+                    self.add_lemma(g, push_lvl);
+                    self.trace_src = "po";
+                    return true;
+                }
+                Err(Some(pred)) => {
+                    if !self.block_ctg_rec(pred, lvl - 1, depth, limit, added, ctx) {
+                        return false;
+                    }
+                }
+                Err(None) => return false,
+            }
+        }
+    }
+
     fn ctg_down(
         &mut self,
         mut cube: Cube,
@@ -1643,19 +1830,16 @@ impl<'g> Ic3<'g> {
                         && i > 1
                         && !self.intersects_init(&ctg)
                     {
-                        if let Ok(core) = self.relative_inductive(&ctg, i - 1, false) {
+                        let mut limit = self.cfg.ctg_limit.max(1);
+                        if self.block_ctg_rec(
+                            ctg.clone(),
+                            i - 1,
+                            depth,
+                            &mut limit,
+                            &mut added,
+                            ctx,
+                        ) {
                             ctgs += 1;
-                            added += 1;
-                            let g = self.generalize(core, i - 1, depth + 1, ctx);
-                            let mut lvl = i - 1;
-                            while lvl < self.top()
-                                && self.relative_inductive(&g, lvl + 1, false).is_ok()
-                            {
-                                lvl += 1;
-                            }
-                            self.trace_src = "ctg";
-                            self.add_lemma(g, lvl);
-                            self.trace_src = "po";
                             continue;
                         }
                     }
@@ -1732,9 +1916,10 @@ impl<'g> Ic3<'g> {
         q.push(Obligation {
             level: self.top(),
             depth: 0,
+            branch_act: 0.0,
             cube,
         });
-        while let Some(ob) = q.pop() {
+        while let Some(mut ob) = q.pop() {
             if ctx.should_stop() {
                 return Ok(false);
             }
@@ -1765,12 +1950,40 @@ impl<'g> Ic3<'g> {
                 q.push(ob);
                 continue;
             }
+            ob.branch_act += 1.0;
             match self.relative_inductive(&ob.cube, ob.level, true) {
                 Ok(core) => {
-                    if self.cfg.cti_mine && self.cti_samples.len() < 128 {
+                    if self.cfg.cti_mine && !self.has_inn && self.cti_samples.len() < 128 {
                         self.cti_samples.push(ob.cube.clone());
                     }
-                    let g = self.generalize(core, ob.level, 0, ctx);
+                    let g = if self.cfg.dynamic_ctg {
+                        let saved = (
+                            self.cfg.max_ctgs,
+                            self.cfg.max_ctg_depth,
+                            self.cfg.ctg_limit,
+                        );
+                        let act = ob.branch_act;
+                        let (max_ctgs, max_ctg_depth, ctg_limit) = if act >= 40.0 {
+                            let lim = ((act - 40.0).powf(0.45) * 2.0 + 5.0).round() as usize;
+                            (5, 1, lim.clamp(5, 25))
+                        } else if act >= 10.0 {
+                            ((((act - 10.0) as usize) / 10 + 2).min(5), 1, 1)
+                        } else {
+                            (0, 0, 1)
+                        };
+                        self.cfg.max_ctgs = max_ctgs;
+                        self.cfg.max_ctg_depth = max_ctg_depth;
+                        self.cfg.ctg_limit = ctg_limit;
+                        let res = self.generalize(core, ob.level, 0, ctx);
+                        (
+                            self.cfg.max_ctgs,
+                            self.cfg.max_ctg_depth,
+                            self.cfg.ctg_limit,
+                        ) = saved;
+                        res
+                    } else {
+                        self.generalize(core, ob.level, 0, ctx)
+                    };
                     // Push the lemma as high as it stays inductive.
                     let mut lvl = ob.level;
                     while lvl < self.top() && self.relative_inductive(&g, lvl + 1, false).is_ok() {
@@ -1787,11 +2000,12 @@ impl<'g> Ic3<'g> {
                 Err(pred) => {
                     // A predecessor in F_{level-1}.
                     let Some(pred) = pred else { return Ok(false) };
-                    let (lvl, depth) = (ob.level, ob.depth);
+                    let (lvl, depth, branch_act) = (ob.level, ob.depth, ob.branch_act);
                     q.push(ob);
                     q.push(Obligation {
                         level: lvl - 1,
                         depth: depth + 1,
+                        branch_act,
                         cube: pred,
                     });
                 }
@@ -1802,10 +2016,22 @@ impl<'g> Ic3<'g> {
 
     /// Is the cube already excluded by some lemma at `level` or above?
     fn already_blocked(&self, cube: &[Lit], level: usize) -> bool {
-        self.frames[level..]
-            .iter()
-            .flatten()
-            .any(|lemma| self.covers(lemma, cube))
+        let csig = cube_sig(cube);
+        let clen = cube.len();
+        for lvl in level..self.frames.len() {
+            let sigs = &self.frame_sigs[lvl];
+            let lemmas = &self.frames[lvl];
+            debug_assert_eq!(sigs.len(), lemmas.len());
+            for (idx, &lsig) in sigs.iter().enumerate() {
+                if (lsig & !csig) == 0 {
+                    let lemma = &lemmas[idx];
+                    if lemma.len() <= clen && self.covers(lemma, cube) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Push lemmas forward; true when two frames become equal (proof).
@@ -1825,11 +2051,15 @@ impl<'g> Ic3<'g> {
         for i in 1..self.top() {
             let mut lemmas: std::collections::VecDeque<Cube> =
                 std::mem::take(&mut self.frames[i]).into();
+            self.frame_sigs[i].clear();
             let mut stay = Vec::new();
+            let mut stay_sigs = Vec::new();
             let mut consec_fails = 0usize;
             while let Some(c) = lemmas.pop_front() {
                 if ctx.should_stop() {
+                    let sig = self.sig_of(&c);
                     stay.push(c);
+                    stay_sigs.push(sig);
                     continue;
                 }
                 if self.cfg.stall_push
@@ -1837,7 +2067,9 @@ impl<'g> Ic3<'g> {
                     && consec_fails >= 48
                     && lemmas.len() > 64
                 {
+                    let sig = self.sig_of(&c);
                     stay.push(c);
+                    stay_sigs.push(sig);
                     continue;
                 }
                 if self.level_of.get(&c).is_some_and(|&l| l > i) {
@@ -1863,15 +2095,21 @@ impl<'g> Ic3<'g> {
                     self.publish(&c, i + 1);
                     let clause: Vec<i32> = c.iter().map(|&l| -t(l)).collect();
                     self.add_frame_clause(i + 1, &clause);
+                    let sig = self.sig_of(&c);
                     self.frames[i + 1].push(c);
+                    self.frame_sigs[i + 1].push(sig);
                 } else {
                     consec_fails += 1;
+                    let sig = self.sig_of(&c);
                     stay.push(c);
+                    stay_sigs.push(sig);
                 }
             }
             // Lemmas CTP added at level i while its list was taken.
             stay.append(&mut self.frames[i]);
+            stay_sigs.append(&mut self.frame_sigs[i]);
             self.frames[i] = stay;
+            self.frame_sigs[i] = stay_sigs;
             if self.frames[i].is_empty() {
                 self.proof_level = Some(i);
                 return true;
@@ -1897,7 +2135,8 @@ impl<'g> Ic3<'g> {
             // Only at the frontier: lower down, CTP lemmas cost more than
             // the pushes they win (measured on the HWMCC'24 sample).
             let ctp = ctps < eff_max_ctps && i + 1 == self.top();
-            let try_h3 = self.cfg.coupled_push && !coupled_tried && i >= 2 && c.len() <= 4;
+            let try_h3 =
+                !self.has_inn && self.cfg.coupled_push && !coupled_tried && i >= 2 && c.len() <= 4;
             // Tracing (H3) and coupled lower-blocker promotion also ask for the predecessor.
             let want = ctp || try_h3 || self.trace.is_some();
             match self.relative_inductive(c, i + 1, want) {
@@ -2056,7 +2295,7 @@ impl<'g> Ic3<'g> {
             } else {
                 self.cfg.houdini_every > 0 && self.top().is_multiple_of(self.cfg.houdini_every)
             };
-            if due {
+            if due && !self.has_inn {
                 self.houdini_to_inf(ctx);
                 self.pool_after_houdini = self.frames[1..].iter().map(Vec::len).sum();
             }
@@ -2142,14 +2381,20 @@ impl<'g> Ic3<'g> {
         let mut moved = 0;
         for lvl in 1..self.frames.len() {
             let f = std::mem::take(&mut self.frames[lvl]);
+            let s = std::mem::take(&mut self.frame_sigs[lvl]);
             let before = f.len();
             // A group goes when every member is in the invariant.
-            let kept: Vec<Cube> = f
-                .into_iter()
-                .filter(|c| !self.expand(c).iter().all(|e| keep.contains(e)))
-                .collect();
+            let mut kept = Vec::with_capacity(before);
+            let mut kept_sigs = Vec::with_capacity(before);
+            for (c, sig) in f.into_iter().zip(s) {
+                if !self.expand(&c).iter().all(|e| keep.contains(e)) {
+                    kept.push(c);
+                    kept_sigs.push(sig);
+                }
+            }
             moved += before - kept.len();
             self.frames[lvl] = kept;
+            self.frame_sigs[lvl] = kept_sigs;
         }
         if self.trace.is_some() {
             let (n, q) = (inv.len(), self.stats_queries);

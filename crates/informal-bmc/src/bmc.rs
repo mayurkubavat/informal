@@ -82,14 +82,15 @@ impl Engine for Bmc {
             }
             let mut bads = Vec::new();
             for f in k..=last {
-                // A deep step adds many frames before its one SAT call.
-                if ctx.should_stop() {
+                // A deep step adds many frames before its one SAT call; check
+                // `should_stop` inside frame encoding too so large designs
+                // abort cleanly at deadline.
+                if u.add_frame_until(true, &|| ctx.should_stop()).is_none() {
                     break;
                 }
-                u.add_frame();
                 bads.push(u.bad(f));
             }
-            if bads.len() < last + 1 - k {
+            if bads.len() < last + 1 - k || ctx.should_stop() {
                 break unknown(ctx.stop_reason());
             }
             // One call: is any of frames k..=last bad?

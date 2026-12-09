@@ -71,6 +71,17 @@ impl<'g> Unroll<'g> {
     /// [`Self::add_frame`], asserting the constraints in the new frame
     /// only when `constraints` is set.
     pub fn add_frame_with(&mut self, constraints: bool) -> usize {
+        self.add_frame_until(constraints, &|| false)
+            .expect("infallible stop")
+    }
+
+    /// [`Self::add_frame_with`], aborting early if `stop()` becomes true
+    /// while pushing template clauses into the SAT solver. Returns `None`
+    /// when cancelled; the caller must discard this [`Unroll`] afterward.
+    pub fn add_frame_until(&mut self, constraints: bool, stop: &dyn Fn() -> bool) -> Option<usize> {
+        if stop() {
+            return None;
+        }
         let k = self.frames.len();
         let g = self.g;
         let live = self.template.live.iter().filter(|&&x| x).count();
@@ -117,10 +128,16 @@ impl<'g> Unroll<'g> {
             }
         };
         let mut buf = Vec::new();
-        for c in &self.template.clauses {
+        for (idx, c) in self.template.clauses.iter().enumerate() {
+            if (idx & 0xfff) == 0 && stop() {
+                return None;
+            }
             buf.clear();
             buf.extend(c.iter().map(|&t| rename(t)));
             self.sat.add_clause(&buf);
+        }
+        if stop() {
+            return None;
         }
         self.frames.push(f);
         for (x, e) in late {
@@ -134,7 +151,7 @@ impl<'g> Unroll<'g> {
                 self.sat.add_clause(&[c]);
             }
         }
-        k
+        Some(k)
     }
 
     /// A literal that is true iff some bad output holds in frame `k`.
@@ -180,10 +197,21 @@ impl<'g> Unroll<'g> {
 
     /// Require frames `i` and `j` to differ in some latch.
     pub fn differ(&mut self, i: usize, j: usize) {
+        let _ = self.differ_until(i, j, &|| false);
+    }
+
+    /// [`Self::differ`], returning `false` if `stop()` triggers mid-loop.
+    pub fn differ_until(&mut self, i: usize, j: usize, stop: &dyn Fn() -> bool) -> bool {
+        if stop() {
+            return false;
+        }
         let n = self.g.latches.len();
         self.sat.reserve(n as i32);
         let mut any = Vec::with_capacity(n);
-        for l in &self.g.latches {
+        for (idx, l) in self.g.latches.iter().enumerate() {
+            if (idx & 0xfff) == 0 && stop() {
+                return false;
+            }
             let (x, y) = (self.lit(i, l.lit), self.lit(j, l.lit));
             let d = self.fresh();
             self.sat.add_clause(&[-d, x, y]);
@@ -191,5 +219,43 @@ impl<'g> Unroll<'g> {
             any.push(d);
         }
         self.sat.add_clause(&any);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn add_frame_until_aborts_on_stop_signal() {
+        // Build an AIG with enough independent latch/AND clauses (> 4096)
+        // so the periodic stop check triggers mid-frame.
+        let mut g = Aig::new();
+        let mut prev = g.input();
+        for _ in 0..3000 {
+            let inp = g.input();
+            let and = g.and(prev, inp);
+            let l = g.latch(Init::Zero);
+            g.set_next(l, and);
+            prev = l;
+        }
+        g.bads.push(prev);
+
+        let mut u = Unroll::new(&g, informal_sat::best(), false);
+        assert_eq!(u.add_frame_until(true, &|| true), None);
+        assert!(u.frames.is_empty());
+
+        // Trigger stop on the second periodic check (after 4096 clauses).
+        let calls = Cell::new(0usize);
+        let res = u.add_frame_until(true, &|| {
+            let n = calls.get();
+            calls.set(n + 1);
+            n >= 2
+        });
+        assert_eq!(res, None);
+        assert!(u.frames.is_empty());
+        assert!(calls.get() >= 2);
     }
 }

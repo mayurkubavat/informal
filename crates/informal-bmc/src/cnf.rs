@@ -48,10 +48,18 @@ pub fn build(g: &Aig) -> Template {
 /// template is then still exact, only larger (elimination is optional).
 /// Elimination is the slow part (37 s on sosylab Problem07).
 pub fn build_until(g: &Aig, stop: &dyn Fn() -> bool) -> Template {
+    build_with_frozen(g, &[], stop)
+}
+
+/// [`build_until`], keeping every AIG node variable in `extra_frozen` live
+/// (never eliminated or absorbed into an ITE/XOR macro). Used by IC3-INN so
+/// promoted pure-state internal signals and their next-state functions remain
+/// addressable in the SAT solver.
+pub fn build_with_frozen(g: &Aig, extra_frozen: &[u32], stop: &dyn Fn() -> bool) -> Template {
     if std::env::var_os("INFORMAL_CNF_PAIRWISE").is_some() {
         build_pairwise(g)
     } else {
-        build_dag(g, stop)
+        build_dag(g, extra_frozen, stop)
     }
 }
 
@@ -119,9 +127,14 @@ fn frozen_vars(g: &Aig) -> Vec<bool> {
 /// so a gate's definition is already rewritten over surviving variables
 /// when it is eliminated; it stays a definition of that gate. Accepted
 /// when the clause count does not grow; resolvents are subsumption-reduced.
-fn build_dag(g: &Aig, stop: &dyn Fn() -> bool) -> Template {
+fn build_dag(g: &Aig, extra_frozen: &[u32], stop: &dyn Fn() -> bool) -> Template {
     let n = g.nodes.len() + 1;
-    let frozen = frozen_vars(g);
+    let mut frozen = frozen_vars(g);
+    for &v in extra_frozen {
+        if let Some(slot) = frozen.get_mut(v as usize + 1) {
+            *slot = true;
+        }
+    }
     let max_occ: usize = std::env::var("INFORMAL_BVE_OCC")
         .ok()
         .and_then(|x| x.parse().ok())

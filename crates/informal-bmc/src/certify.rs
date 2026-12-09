@@ -153,6 +153,162 @@ fn lift_extra(
     Ok((inv, reps))
 }
 
+/// Lifted combinational pure-state AND definitions and invariant clauses.
+pub type LiftedCircuit = (Vec<(Lit, Lit)>, Vec<Clause>);
+
+/// Lift `lemmas` from `prepared` (whose literals may be latches OR pure-state
+/// internal AND nodes of `prepared`, as produced by `IC3-INN`) back to `orig`.
+/// Returns `(aux_ands, clauses)` where `aux_ands[k] = (a, b)` defines virtual
+/// node variable `orig.nodes.len() + k` (literal `2 * (orig.nodes.len() + k)`).
+/// Rejects any internal node that depends on a primary input.
+pub fn lift_circuit(
+    orig: &Aig,
+    map: &LatchMap,
+    prepared: &Aig,
+    lemmas: &[Vec<Lit>],
+    ok: Option<Lit>,
+) -> Result<LiftedCircuit, String> {
+    if map.len() != orig.latches.len() {
+        return Err(format!(
+            "latch map has {} entries for {} latches",
+            map.len(),
+            orig.latches.len()
+        ));
+    }
+    let prepared_latch: std::collections::HashSet<u32> =
+        prepared.latches.iter().map(|l| var(l.lit)).collect();
+    let mut rep: HashMap<u32, Lit> = HashMap::new();
+    if let Some(p) = ok.filter(|&l| l != TRUE && l != FALSE) {
+        rep.insert(var(p), OK ^ (p & 1));
+    }
+    let mut inv = Vec::new();
+    for (l, m) in orig.latches.iter().zip(map) {
+        let Some(m) = *m else { continue };
+        let x = l.lit;
+        if m == FALSE {
+            inv.push(vec![x ^ 1]);
+        } else if m == TRUE {
+            inv.push(vec![x]);
+        } else {
+            if !prepared_latch.contains(&var(m)) {
+                return Err(format!("latch map points at non-latch literal {m}"));
+            }
+            let x = x ^ (m & 1);
+            match rep.get(&var(m)) {
+                None => {
+                    rep.insert(var(m), x);
+                }
+                Some(&y) => {
+                    inv.push(vec![x ^ 1, y]);
+                    inv.push(vec![x, y ^ 1]);
+                }
+            }
+        }
+    }
+
+    let base_vars = orig.nodes.len();
+    let mut aux_ands: Vec<(Lit, Lit)> = Vec::new();
+    let mut node_map: HashMap<u32, Lit> = HashMap::new();
+    let mut memo_and: HashMap<(Lit, Lit), Lit> = HashMap::new();
+
+    fn map_node(
+        v: u32,
+        prepared: &Aig,
+        rep: &HashMap<u32, Lit>,
+        base_vars: usize,
+        aux_ands: &mut Vec<(Lit, Lit)>,
+        node_map: &mut HashMap<u32, Lit>,
+        memo_and: &mut HashMap<(Lit, Lit), Lit>,
+    ) -> Result<Lit, String> {
+        if let Some(&mapped) = node_map.get(&v) {
+            return Ok(mapped);
+        }
+        let node = *prepared
+            .nodes
+            .get(v as usize)
+            .ok_or_else(|| format!("lemma variable {v} out of range"))?;
+        let res = match node {
+            Node::Const => FALSE,
+            Node::Input => {
+                return Err(format!(
+                    "internal-signal lemma depends on primary input variable {v}"
+                ))
+            }
+            Node::Latch => *rep.get(&v).ok_or_else(|| {
+                format!("lemma latch variable {v} is not mapped to the loaded model")
+            })?,
+            Node::And(a, b) => {
+                let ma = map_node(
+                    var(a),
+                    prepared,
+                    rep,
+                    base_vars,
+                    aux_ands,
+                    node_map,
+                    memo_and,
+                )? ^ (a & 1);
+                let mb = map_node(
+                    var(b),
+                    prepared,
+                    rep,
+                    base_vars,
+                    aux_ands,
+                    node_map,
+                    memo_and,
+                )? ^ (b & 1);
+                if ma == FALSE || mb == FALSE || ma == (mb ^ 1) {
+                    FALSE
+                } else if ma == TRUE {
+                    mb
+                } else if mb == TRUE || ma == mb {
+                    ma
+                } else {
+                    let key = if ma < mb { (ma, mb) } else { (mb, ma) };
+                    if let Some(&cached) = memo_and.get(&key) {
+                        cached
+                    } else {
+                        let idx = base_vars + aux_ands.len();
+                        aux_ands.push(key);
+                        let lit = 2 * idx as Lit;
+                        memo_and.insert(key, lit);
+                        lit
+                    }
+                }
+            }
+        };
+        node_map.insert(v, res);
+        Ok(res)
+    }
+
+    for cube in lemmas {
+        let mut clause = Vec::with_capacity(cube.len());
+        let mut tautology = false;
+        for &l in cube {
+            let mapped = map_node(
+                var(l),
+                prepared,
+                &rep,
+                base_vars,
+                &mut aux_ands,
+                &mut node_map,
+                &mut memo_and,
+            )? ^ (l & 1);
+            let cl_lit = mapped ^ 1;
+            if cl_lit == TRUE {
+                tautology = true;
+                break;
+            }
+            if cl_lit != FALSE {
+                clause.push(cl_lit);
+            }
+        }
+        if !tautology {
+            inv.push(clause);
+        }
+    }
+    Ok((aux_ands, inv))
+}
+
 /// SAT literal of every AIG variable in one time frame.
 struct Frame(Vec<i32>);
 
@@ -233,6 +389,23 @@ impl Enc {
         }
         f
     }
+    /// Append pure-state auxiliary AND gate definitions `aux_ands` (at virtual
+    /// variable indices `g.nodes.len() .. g.nodes.len() + aux_ands.len()`) to `f`.
+    fn extend_aux(&mut self, f: &mut Frame, aux_ands: &[(Lit, Lit)], ok: i32) {
+        if aux_ands.is_empty() {
+            return;
+        }
+        f.0.reserve(aux_ands.len());
+        for &(a, b) in aux_ands {
+            let la = lit_ok(f, a, ok);
+            let lb = lit_ok(f, b, ok);
+            let x = self.fresh();
+            self.sat.add_clause(&[-x, la]);
+            self.sat.add_clause(&[-x, lb]);
+            self.sat.add_clause(&[x, -la, -lb]);
+            f.0.push(x);
+        }
+    }
     fn assert_inv(&mut self, f: &Frame, inv: &[Clause]) {
         self.assert_inv_ok(f, inv, 1)
     }
@@ -282,19 +455,34 @@ impl Enc {
 /// it out changes no answer (the big CPU models have many unrelated
 /// properties' logic in one file).
 pub(crate) fn cone(g: &Aig, inv: &[Clause]) -> Vec<bool> {
+    cone_with_aux(g, &[], inv)
+}
+
+/// Cone of `g` needed for `inv` plus pure-state auxiliary AND definitions
+/// `aux_ands` (virtual variables `>= g.nodes.len()`).
+pub(crate) fn cone_with_aux(g: &Aig, aux_ands: &[(Lit, Lit)], inv: &[Clause]) -> Vec<bool> {
+    let n = g.nodes.len();
     let index: HashMap<u32, usize> = g
         .latches
         .iter()
         .enumerate()
         .map(|(i, l)| (var(l.lit), i))
         .collect();
-    let mut need = vec![false; g.nodes.len()];
+    let mut need = vec![false; n];
     let mut stack: Vec<u32> = g
         .bads
         .iter()
-        .chain(&g.constraints)
-        .chain(inv.iter().flatten().filter(|&&l| l | 1 != OK | 1))
-        .map(|&l| var(l))
+        .copied()
+        .chain(g.constraints.iter().copied())
+        .chain(inv.iter().flatten().copied().filter(|&l| l | 1 != OK | 1))
+        .chain(
+            aux_ands
+                .iter()
+                .flat_map(|&(a, b)| [a, b])
+                .filter(|&l| l | 1 != OK | 1),
+        )
+        .map(var)
+        .filter(|&v| (v as usize) < n)
         .collect();
     while let Some(v) = stack.pop() {
         if std::mem::replace(&mut need[v as usize], true) {
@@ -383,6 +571,119 @@ fn check_inductive(
     e.constraints(g, &f1);
     let s = e.violate_inv(&f1, inv);
     e.unsat(&[s], "consecution")
+}
+
+/// Check that `inv` (possibly referencing pure-state `aux_ands`) is an
+/// inductive invariant of `g` that excludes every bad state.
+pub fn check_circuit(
+    g: &Aig,
+    aux_ands: &[(Lit, Lit)],
+    inv: &[Clause],
+    new_sat: &dyn Fn() -> Box<dyn Sat>,
+) -> Result<(), String> {
+    validate_aux_ands(g, aux_ands, false)?;
+    let cone = cone_with_aux(g, aux_ands, inv);
+    // Init.
+    let mut e = Enc::new(new_sat());
+    let mut f0 = e.frame(g, &cone, None);
+    e.extend_aux(&mut f0, aux_ands, 1);
+    e.init(g, &cone, &f0);
+    e.constraints(g, &f0);
+    let s = e.violate_inv(&f0, inv);
+    e.unsat(&[s], "init")?;
+    // Consecution.
+    let mut e = Enc::new(new_sat());
+    let mut f0 = e.frame(g, &cone, None);
+    e.extend_aux(&mut f0, aux_ands, 1);
+    e.assert_inv(&f0, inv);
+    e.constraints(g, &f0);
+    let mut f1 = e.step(g, &cone, &f0);
+    e.extend_aux(&mut f1, aux_ands, 1);
+    e.constraints(g, &f1);
+    let s = e.violate_inv(&f1, inv);
+    e.unsat(&[s], "consecution")?;
+    // Safety.
+    let mut e = Enc::new(new_sat());
+    let mut f0 = e.frame(g, &cone, None);
+    e.extend_aux(&mut f0, aux_ands, 1);
+    e.assert_inv(&f0, inv);
+    e.constraints(g, &f0);
+    let any = e.any_bad(g, &f0);
+    e.unsat(&[any], "safety")
+}
+
+/// Check that `inv` (possibly referencing pure-state `aux_ands` and [`OK`])
+/// is a 2-step folded invariant of `g`.
+pub fn check_folded_circuit(
+    g: &Aig,
+    aux_ands: &[(Lit, Lit)],
+    inv: &[Clause],
+    new_sat: &dyn Fn() -> Box<dyn Sat>,
+) -> Result<(), String> {
+    validate_aux_ands(g, aux_ands, true)?;
+    let cone = cone_with_aux(g, aux_ands, inv);
+    // Init.
+    let mut e = Enc::new(new_sat());
+    let mut f0 = e.frame(g, &cone, None);
+    e.extend_aux(&mut f0, aux_ands, 1);
+    e.init(g, &cone, &f0);
+    e.constraints(g, &f0);
+    let s = e.violate_inv_ok(&f0, inv, 1);
+    e.unsat(&[s], "init")?;
+    // 2-step consecution.
+    let mut e = Enc::new(new_sat());
+    let mut f0 = e.frame(g, &cone, None);
+    e.extend_aux(&mut f0, aux_ands, 1);
+    e.assert_inv_ok(&f0, inv, 1);
+    e.constraints(g, &f0);
+    let f1 = e.step(g, &cone, &f0);
+    e.constraints(g, &f1);
+    let mut f2 = e.step(g, &cone, &f1);
+    e.extend_aux(&mut f2, aux_ands, 1);
+    e.constraints(g, &f2);
+    let s = e.violate_inv_ok(&f2, inv, 1);
+    e.unsat(&[s], "consecution")?;
+    // Safety now and one step on.
+    let mut e = Enc::new(new_sat());
+    let mut f0 = e.frame(g, &cone, None);
+    e.extend_aux(&mut f0, aux_ands, 1);
+    e.assert_inv_ok(&f0, inv, 1);
+    e.constraints(g, &f0);
+    let bad0 = e.any_bad(g, &f0);
+    e.unsat(&[bad0], "safety")?;
+    let f1 = e.step(g, &cone, &f0);
+    e.constraints(g, &f1);
+    let bad1 = e.any_bad(g, &f1);
+    e.unsat(&[bad1], "safety in the second half-step")
+}
+
+/// Verify that `aux_ands` is acyclic and depends only on `Const`, `Latch`es
+/// of `g` (plus `OK` when `allow_ok`), and earlier `aux_ands` (never inputs).
+pub(crate) fn validate_aux_ands(
+    g: &Aig,
+    aux_ands: &[(Lit, Lit)],
+    allow_ok: bool,
+) -> Result<(), String> {
+    let n = g.nodes.len();
+    for (k, &(a, b)) in aux_ands.iter().enumerate() {
+        let limit = n + k;
+        for l in [a, b] {
+            if allow_ok && (l | 1 == OK | 1) {
+                continue;
+            }
+            let v = var(l) as usize;
+            if v >= limit {
+                return Err(format!("aux_and[{k}] references non-earlier variable {v}"));
+            }
+            if v < n && !matches!(g.nodes[v], Node::Const | Node::Latch) {
+                return Err(format!(
+                    "aux_and[{k}] references non-state node {v} ({:?})",
+                    g.nodes[v]
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check that `inv` is an inductive invariant of `g` that excludes every
