@@ -176,6 +176,7 @@ impl Session {
             self.props[i].witness_trace = None;
             self.props[i].engines.clear();
             self.props[i].stats = None;
+            self.props[i].certificate = None;
         }
         self.publish_snapshot();
     }
@@ -197,6 +198,7 @@ impl Session {
             self.props[i].status = status;
             self.props[i].trace = None;
             self.props[i].witness_trace = None;
+            self.props[i].certificate = None;
         }
         self.publish_snapshot();
     }
@@ -363,7 +365,7 @@ impl Session {
     /// and every engine's run is returned for the proof profiler.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_one_with(
-        &self,
+        &mut self,
         engines: &[Arc<dyn Engine>],
         i: usize,
         model: &Path,
@@ -378,6 +380,7 @@ impl Session {
         Vec<EngineRun>,
         Option<crate::stats::ProofStats>,
     ) {
+        self.props[i].certificate = None;
         let kind = self.props[i].kind;
         let text = std::fs::read_to_string(model).unwrap_or_default();
         let has = |op: &str| {
@@ -501,11 +504,10 @@ impl Session {
             max_depth: self.max_trace_length,
         };
         let stop = Some(self.stop.as_ref());
+        let cfg = plan.config.with_require_cert(self.certificates.is_some());
         let before = crate::stats::Usage::now();
         let o = match tracker {
-            None => {
-                portfolio::run_scheduled(&plan.schedule, &req, None, stop, lemma_hub, plan.config)
-            }
+            None => portfolio::run_scheduled(&plan.schedule, &req, None, stop, lemma_hub, cfg),
             Some((t, slot)) => std::thread::scope(|sc| {
                 let (tx, rx) = mpsc::channel::<Progress>();
                 // Ends when the portfolio returns and drops the last sender.
@@ -517,14 +519,7 @@ impl Session {
                         }
                     }
                 });
-                portfolio::run_scheduled(
-                    &plan.schedule,
-                    &req,
-                    Some(tx),
-                    stop,
-                    lemma_hub,
-                    plan.config,
-                )
+                portfolio::run_scheduled(&plan.schedule, &req, Some(tx), stop, lemma_hub, cfg)
             }),
         };
         let usage = before.zip(crate::stats::Usage::now());
@@ -632,10 +627,15 @@ impl Session {
                 r.depth = Some(*d);
             }
         }
+        let winner_cert_owned =
+            matches!(status, Status::Proven { .. } | Status::Unreachable { .. })
+                .then(|| o.winner.as_ref().and_then(|w| w.certificate.clone()))
+                .flatten();
         let winner_cert = o.winner.as_ref().and_then(|w| w.certificate.as_ref());
         let mut stats =
             crate::stats::ProofStats::of_run(&status, &runs, o.wall_ms, winner_cert, usage);
         stats.certificate = certificate;
+        self.props[i].certificate = winner_cert_owned;
         if let Some((dir, key)) = cache_ctx {
             if self.prove_cache_mode.can_write() {
                 crate::cache::store(&dir, &key, kind, &status, Some(&stats));

@@ -11,6 +11,7 @@
 //! - `INFORMAL_SELECTOR_MODEL=<path>`: load a custom JSON model produced by
 //!   `scripts/train_selector.py`.
 //! - `INFORMAL_PORTFOLIO_SLOTS=<n>`: override the host/size-aware slot budget.
+//! - `INFORMAL_PROFILE=core6|core6+2`: override the default portfolio profile.
 
 use crate::portfolio::{self, ScheduleConfig, ScheduledEngine};
 use crate::{Effort, Engine, EngineDomain, EngineKind};
@@ -19,6 +20,149 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+/// Portfolio scheduling profile (CLI `--profile` / `INFORMAL_PROFILE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortfolioProfile {
+    /// Learned Ridge selector with full staged-wave portfolio.
+    #[default]
+    Default,
+    /// Lean 6-engine Wave-0 core (`ic3-mt`, `kind-ic3`, `kind`, `bmc`, `bmc-10`, `bmc-65`).
+    Core6,
+    /// 6-engine Wave-0 core plus `gla` and `imc` delayed into Wave 1.
+    Core6Plus2,
+}
+
+impl PortfolioProfile {
+    /// Parse a CLI or env profile name (`default`, `core6`, `core6+2`).
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" => Ok(Self::Default),
+            "core6" => Ok(Self::Core6),
+            "core6+2" | "core6plus2" => Ok(Self::Core6Plus2),
+            other => Err(format!(
+                "unknown profile `{other}` (expected `default`, `core6`, or `core6+2`)"
+            )),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Core6 => "core6",
+            Self::Core6Plus2 => "core6+2",
+        }
+    }
+
+    /// Resolve [`Self::Default`] against `INFORMAL_PROFILE=core6|core6+2`.
+    pub fn resolve(self) -> Self {
+        if self != Self::Default {
+            return self;
+        }
+        std::env::var("INFORMAL_PROFILE")
+            .ok()
+            .and_then(|v| Self::parse(&v).ok())
+            .unwrap_or(Self::Default)
+    }
+}
+
+const CORE6_ENGINES: &[&str] = &[
+    "informal-ic3-mt",
+    "informal-kind-ic3",
+    "informal-kind",
+    "informal-bmc",
+    "informal-bmc-10",
+    "informal-bmc-65",
+];
+
+const PLUS2_WAVE1_ENGINES: &[&str] = &["informal-gla", "informal-imc"];
+
+/// Build a [`PortfolioPlan`] according to `profile` (honoring `INFORMAL_PROFILE`
+/// when `profile` is [`PortfolioProfile::Default`]).
+///
+/// - [`PortfolioProfile::Core6`]: runs only the 6 core engines in Wave 0
+///   (falling back to `engines` if none match), still respecting mega-AND
+///   (`>= 1.5M` nodes) slot caps and heavy-engine shedding.
+/// - [`PortfolioProfile::Core6Plus2`]: runs the 6 core engines in Wave 0 plus
+///   delays `informal-gla` and `informal-imc` into Wave 1 at
+///   `(timeout / 20).clamp(2s, 15s)`, dropping zero-win engines.
+/// - [`PortfolioProfile::Default`]: delegates to `plan_sequential_safety`.
+pub fn apply_profile(
+    engines: &[Arc<dyn Engine>],
+    profile: PortfolioProfile,
+    f: &Features,
+    timeout: Duration,
+    cap: usize,
+) -> PortfolioPlan {
+    match profile.resolve() {
+        PortfolioProfile::Default => {
+            plan_sequential_safety_default(engines, f, Effort::Standard, timeout, cap)
+        }
+        effective @ (PortfolioProfile::Core6 | PortfolioProfile::Core6Plus2) => {
+            let mega_cone = f.nodes >= 1_500_000;
+            let config = if mega_cone {
+                let base_cap = if cap > 0 {
+                    cap
+                } else {
+                    ScheduleConfig::default_for_host().max_slots
+                };
+                ScheduleConfig::with_slots(size_aware_slot_cap(base_cap, f, Effort::Standard))
+            } else if std::env::var_os("INFORMAL_PORTFOLIO_SLOTS").is_some() {
+                ScheduleConfig::with_slots(cap)
+            } else {
+                ScheduleConfig::unlimited()
+            };
+
+            let mut wave0: Vec<Arc<dyn Engine>> = Vec::new();
+            for &name in CORE6_ENGINES {
+                if let Some(e) = engines.iter().find(|e| e.name() == name) {
+                    wave0.push(e.clone());
+                }
+            }
+            if wave0.is_empty() {
+                wave0 = engines.to_vec();
+            } else if mega_cone {
+                let lean: Vec<Arc<dyn Engine>> = wave0
+                    .iter()
+                    .filter(|e| {
+                        let c = e.capabilities();
+                        !c.multi_worker
+                            && !c.deep_step
+                            && !(c.kind == EngineKind::Bmc && c.min_effort > Effort::Low)
+                    })
+                    .cloned()
+                    .collect();
+                if !lean.is_empty() {
+                    wave0 = lean;
+                }
+            }
+
+            let mut schedule: Vec<ScheduledEngine> =
+                wave0.into_iter().map(ScheduledEngine::immediate).collect();
+
+            if effective == PortfolioProfile::Core6Plus2 {
+                let seen: HashSet<String> = schedule
+                    .iter()
+                    .map(|s| s.engine.name().to_string())
+                    .collect();
+                let delay = (timeout / 20).clamp(Duration::from_secs(2), Duration::from_secs(15));
+                for &name in PLUS2_WAVE1_ENGINES {
+                    if seen.contains(name) {
+                        continue;
+                    }
+                    if let Some(e) = engines.iter().find(|e| e.name() == name) {
+                        if mega_cone && e.capabilities().kind == EngineKind::Interpolation {
+                            continue;
+                        }
+                        schedule.push(ScheduledEngine::delayed(e.clone(), delay));
+                    }
+                }
+            }
+
+            PortfolioPlan { schedule, config }
+        }
+    }
+}
 
 /// Complete staged-wave execution plan: ordered Wave-0/Wave-1 engine schedule
 /// plus the host- and model-size-aware concurrency cap.
@@ -73,8 +217,24 @@ pub(crate) fn base_priority(e: &Arc<dyn Engine>, f: &Features) -> u8 {
 }
 
 /// Assemble a [`PortfolioPlan`] using the learned Ridge selector for sequential
-/// safety models (called by `selector::plan_for_features`).
+/// safety models (called by `selector::plan_for_features`), honoring
+/// `INFORMAL_PROFILE=core6|core6+2` when set.
 pub(crate) fn plan_sequential_safety(
+    engines: &[Arc<dyn Engine>],
+    f: &Features,
+    effort: Effort,
+    timeout: Duration,
+    cap: usize,
+) -> PortfolioPlan {
+    match PortfolioProfile::Default.resolve() {
+        PortfolioProfile::Default => {
+            plan_sequential_safety_default(engines, f, effort, timeout, cap)
+        }
+        profile => apply_profile(engines, profile, f, timeout, cap),
+    }
+}
+
+fn plan_sequential_safety_default(
     engines: &[Arc<dyn Engine>],
     f: &Features,
     effort: Effort,

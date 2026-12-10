@@ -1238,7 +1238,7 @@ impl<'g> Ic3<'g> {
     /// constraints under the given latch and input values: an AND that is
     /// true needs both inputs, a false one needs one false input (one
     /// already needed if possible). Values come from simulating the AIG.
-    fn justify(&self, latches: &[Lit], inputs: &[TLit], target: &[TLit]) -> Vec<bool> {
+    fn justify(&self, latches: &[Lit], inputs: &[TLit], target: &[TLit]) -> (Vec<bool>, Vec<bool>) {
         let g = self.g;
         let n = g.nodes.len();
         let mut val = vec![false; n];
@@ -1315,10 +1315,10 @@ impl<'g> Ic3<'g> {
                 }
             }
         }
-        need
+        (need, val)
     }
 
-    fn lift(&mut self, latches: Cube, inputs: &[TLit], target: &[TLit]) -> Cube {
+    fn lift(&mut self, mut latches: Cube, inputs: &[TLit], target: &[TLit]) -> Cube {
         let g = self.g;
         // The target and the constraints hold in the model; ask for one
         // where some of them fail, with the same inputs and latches: UNSAT,
@@ -1326,20 +1326,70 @@ impl<'g> Ic3<'g> {
         // the lifted cube then satisfies the constraints and reaches target.
         // Only latches and inputs in the cone of the target (and the
         // constraints) can matter; the rest are left out of the query.
-        let roots: Vec<TLit> = target.to_vec();
-        let dom = self.domain(&roots, 0);
         // Justification first: only latches and inputs that some path of
         // controlling values needs go to the SAT core below.
-        let need = self.justify(&latches, inputs, target);
+        let (need, val) = self.justify(&latches, inputs, target);
         let in_cone = |x: TLit| need[x.unsigned_abs() as usize];
-        let all = latches.clone();
-        let mut latches: Cube = latches.into_iter().filter(|&l| in_cone(t(l))).collect();
-        if self.has_inn {
+        let mut roots: Vec<TLit> = target.to_vec();
+        let (all, latches) = if self.has_inn {
+            // Sync every promoted internal signal with the simulated AIG value
+            // `val[v]` (signals outside the previous query's decision domain
+            // are left unassigned in `model()`).
+            for l in &mut latches {
+                let v = var(*l) as usize;
+                if matches!(g.nodes[v], informal_aig::Node::And(..)) {
+                    *l = if val[v] {
+                        2 * v as Lit
+                    } else {
+                        neg(2 * v as Lit)
+                    };
+                }
+            }
+            let all = latches.clone();
+            // Cross-cone pure-state internal signal recall: keep any promoted
+            // pure-state AND node whose latch support is entirely in `need`,
+            // even when it is not syntactically inside `next(target)` (e.g.,
+            // from `bad` or a sibling cone), capped at 256 highest-var signals.
+            const MAX_CROSS_CONE_INN: usize = 256;
+            let n = g.nodes.len();
+            let mut in_support = vec![false; n];
+            for (v, node) in g.nodes.iter().enumerate() {
+                in_support[v] = match *node {
+                    informal_aig::Node::Const => true,
+                    informal_aig::Node::Latch => need[v + 1],
+                    informal_aig::Node::Input => false,
+                    informal_aig::Node::And(a, b) => {
+                        in_support[var(a) as usize] && in_support[var(b) as usize]
+                    }
+                };
+            }
+            let mut kept = Vec::new();
+            let mut extra = Vec::new();
+            for l in latches {
+                let v = var(l) as usize;
+                if need[v + 1] {
+                    kept.push(l);
+                } else if matches!(g.nodes[v], informal_aig::Node::And(..)) && in_support[v] {
+                    extra.push(l);
+                }
+            }
+            if extra.len() > MAX_CROSS_CONE_INN {
+                let drop = extra.len() - MAX_CROSS_CONE_INN;
+                extra.drain(..drop);
+            }
+            roots.extend(extra.iter().map(|&l| t(l)));
+            kept.extend(extra);
             // Highest topological level (largest AIG node var) first so Mini
             // decides compact internal signals before raw latches, yielding
             // internal-signal UNSAT cores (Yu et al., FMCAD'24).
-            latches.sort_unstable_by_key(|a| std::cmp::Reverse(var(*a)));
-        }
+            kept.sort_unstable_by_key(|a| std::cmp::Reverse(var(*a)));
+            (all, kept)
+        } else {
+            let all = latches.clone();
+            let kept: Cube = latches.into_iter().filter(|&l| in_cone(t(l))).collect();
+            (all, kept)
+        };
+        let dom = self.domain(&roots, 0);
         let mut clause: Vec<i32> = target.iter().map(|&x| -x).collect();
         clause.extend(g.constraints.iter().map(|&c| -t(c)));
         let act = self.lift.temp_clause(&clause);
@@ -1455,6 +1505,38 @@ impl<'g> Ic3<'g> {
             &mut out,
             &mut self.dom_gates,
         );
+        // In IC3-INN, an active lemma may reference cross-cone pure-state
+        // internal AND nodes whose underlying latches are in `dom` even though
+        // the AND nodes themselves are not syntactically inside `roots`. Bring
+        // active INN lemma literals (and their defining gates) into `dom` so
+        // `solve_domain` enforces every active INN lemma.
+        if level >= 1 && self.has_inn {
+            let mut added = false;
+            for lemma in self.inf.iter().chain(self.frames[level..].iter().flatten()) {
+                if lemma.iter().any(|&l| {
+                    matches!(
+                        nodes.get(var(l) as usize),
+                        Some(informal_aig::Node::And(..))
+                    )
+                }) {
+                    for &l in lemma {
+                        let tv = var(l) + 1;
+                        if self.mark[tv as usize] != ep {
+                            self.dom_stack.push(tv);
+                            added = true;
+                        }
+                    }
+                }
+            }
+            if added {
+                grow(
+                    &mut self.dom_stack,
+                    &mut self.mark,
+                    &mut out,
+                    &mut self.dom_gates,
+                );
+            }
+        }
         // Closing over lemmas keeps predecessors inside F_i; without it a
         // predecessor may break a lemma outside the cone. Both are sound:
         // UNSAT on part of the clauses is UNSAT, the cone holds the whole
@@ -2519,5 +2601,50 @@ impl<'g> Ic3<'g> {
 
     pub fn depth(&self) -> usize {
         self.top()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ic3_inn_lift_recalls_cross_cone_internal_signal_and_syncs_value() {
+        // `c' = (a & i) & b` does NOT syntactically contain `v = a & b`, while
+        // `v` is a promoted pure-state internal signal whose latch support
+        // `{a, b}` is entirely needed to justify `c' = 1`.
+        let mut g = Aig::new();
+        let i = g.input();
+        let a = g.latch(Init::Zero);
+        let b = g.latch(Init::Zero);
+        let c = g.latch(Init::Zero);
+        let ai = g.and(a, i);
+        let c_next = g.and(ai, b);
+        let v = g.and(a, b);
+        let v_next = g.and(a, b); // dummy next(v) = a & b (a' = a, b' = b)
+        g.set_next(a, a);
+        g.set_next(b, b);
+        g.set_next(c, c_next);
+        g.bads.push(c);
+
+        let extra_frozen = vec![var(v), var(v_next)];
+        let tpl = std::sync::Arc::new(cnf::build_with_frozen(&g, &extra_frozen, &|| false));
+        let make = Box::new(|| -> Box<dyn Sat> { Box::new(informal_sat::Mini::with_seed(4)) });
+        let mut ic3 = Ic3::with_internal_signals_until(
+            &g,
+            tpl,
+            vec![(var(v), v_next, Some(false))],
+            make,
+            Config::default(),
+            &|| false,
+        )
+        .unwrap();
+
+        // Pass stale `neg(v)` (as `model()` produces when `v` was outside the
+        // previous SAT query's decision domain) alongside `a = 1, b = 1, c = 0`.
+        let state = vec![a, b, neg(c), neg(v)];
+        let lifted = ic3.lift(state, &[t(i)], &[t(c_next)]);
+        assert_eq!(ic3.stats_lift_fallbacks, 0);
+        assert_eq!(lifted, vec![v]);
     }
 }

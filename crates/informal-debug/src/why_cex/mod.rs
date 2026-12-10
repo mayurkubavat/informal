@@ -395,6 +395,7 @@ $enddefinitions $end
             macro_call: None,
             span: None,
             stats: None,
+            certificate: None,
         };
 
         for (idx, (name, task)) in [
@@ -590,6 +591,7 @@ $enddefinitions $end
             macro_call: Some(mc.clone()),
             span: Some(mc.span.clone()),
             stats: None,
+            certificate: None,
         });
 
         let rep = slice_property_cex(&s, "top.a_macro", 64).unwrap();

@@ -239,6 +239,62 @@ mod tests {
         let (r_inn, r_gla) = run_both("refine-bug", refine_bug);
         assert_eq!(r_inn.verdict, Verdict::Unsafe { depth: Some(6) });
         assert_eq!(r_gla.verdict, Verdict::Unsafe { depth: Some(6) });
+        assert!(matches!(r_inn.certificate, Some(Certificate::Trace { .. })));
         assert!(matches!(r_gla.certificate, Some(Certificate::Trace { .. })));
+    }
+
+    #[test]
+    fn ic3_inn_proves_period2_toggle_clock_with_valid_witness_circuit() {
+        if informal_sat::Cadical::signature().is_none() {
+            return;
+        }
+        // Period-2 toggle-clock safe model: `clk` toggles every cycle; a 3-bit
+        // counter increments and wraps at 5 only when `clk == 1`, so `cnt == 7`
+        // is unreachable. With default clock folding active, `Ic3InnEngine`
+        // certifies a two-step invariant whose witness circuit builds cleanly.
+        let clocked_safe = "\
+1 sort bitvec 3
+2 sort bitvec 1
+3 zero 1
+4 state 1 cnt
+5 init 1 4 3
+6 zero 2
+7 state 2 clk
+8 init 2 7 6
+9 not 2 7
+10 next 2 7 9
+11 one 1
+12 add 1 4 11
+13 constd 1 5
+14 eq 2 4 13
+15 ite 1 14 3 12
+16 ite 1 7 15 4
+17 next 1 4 16
+18 constd 1 7
+19 eq 2 4 18
+20 bad 19
+";
+        let dir =
+            std::env::temp_dir().join(format!("informal-ic3-clocked-safe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clocked.btor2");
+        std::fs::write(&path, clocked_safe).unwrap();
+        let req = CheckRequest::new(path.clone(), ModelFormat::Btor2, Duration::from_secs(15));
+        let res = Ic3InnEngine
+            .check(&req, &RunContext::new(req.timeout))
+            .unwrap();
+        assert_eq!(res.verdict, Verdict::Safe);
+        let cert = res.certificate.as_ref().expect("expected SAFE certificate");
+        assert!(
+            matches!(
+                cert,
+                Certificate::TwoStep { .. } | Certificate::CircuitInvariant { two_step: true, .. }
+            ),
+            "expected two-step certificate on period-2 toggle-clock model, got {cert:?}"
+        );
+        let g = informal_bmc::load_aig(&path).unwrap();
+        let wit = informal_bmc::certificate::witness_circuit(&g, cert).unwrap();
+        assert_eq!(wit.circuit.bads.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -38,13 +38,22 @@ impl Session {
             effort: self.effort,
             max_depth: self.max_trace_length,
         };
-        let safety = informal_engine::selector::select_for_btor_with_effort(
+        let plan = informal_engine::selector::plan_for_model(
             engines,
-            &isolated,
+            &req.model,
+            req.format,
             !self.engine_filter.is_empty(),
             self.effort,
+            self.time_limit,
         );
-        let o = portfolio::run_until(&safety, &req, None, Some(self.stop.as_ref()));
+        let o = portfolio::run_scheduled(
+            &plan.schedule,
+            &req,
+            None,
+            Some(self.stop.as_ref()),
+            None,
+            plan.config.with_require_cert(self.certificates.is_some()),
+        );
         let verdict = portfolio::verdict(&o);
         if let (Some(dir), Some(w), true) = (&self.certificates, &o.winner, verdict.is_definitive())
         {
@@ -106,13 +115,22 @@ impl Session {
             effort: self.effort,
             max_depth: self.max_trace_length,
         };
-        let safety = informal_engine::selector::select_for_btor_with_effort(
+        let plan = informal_engine::selector::plan_for_model(
             engines,
-            &isolated,
+            &req.model,
+            req.format,
             !self.engine_filter.is_empty(),
             self.effort,
+            self.time_limit,
         );
-        let o = portfolio::run_until(&safety, &req, None, Some(self.stop.as_ref()));
+        let o = portfolio::run_scheduled(
+            &plan.schedule,
+            &req,
+            None,
+            Some(self.stop.as_ref()),
+            None,
+            plan.config.with_require_cert(self.certificates.is_some()),
+        );
         let verdict = portfolio::verdict(&o);
         match verdict {
             Verdict::Unsafe { depth } => {
@@ -418,13 +436,23 @@ impl Session {
         };
         // A justice target: the liveness engines (informal-klive and those
         // that read justice lines).
-        let live = informal_engine::selector::select_for_btor_with_effort(
-            &self.active_engines(),
-            &text,
+        let active = self.active_engines();
+        let plan = informal_engine::selector::plan_for_model(
+            &active,
+            &req.model,
+            req.format,
             !self.engine_filter.is_empty(),
             self.effort,
+            self.time_limit,
         );
-        let o = portfolio::run_until(&live, &req, None, Some(self.stop.as_ref()));
+        let o = portfolio::run_scheduled(
+            &plan.schedule,
+            &req,
+            None,
+            Some(self.stop.as_ref()),
+            None,
+            plan.config.with_require_cert(self.certificates.is_some()),
+        );
         let _ = std::fs::remove_file(&path);
         match portfolio::verdict(&o) {
             Verdict::Unsafe { .. } => Ok(true),

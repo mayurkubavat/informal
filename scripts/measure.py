@@ -219,6 +219,7 @@ def run(args):
             ],
             {},
         ),
+        "inhouse-core6p2": (["--engines", "/dev/null"], {"INFORMAL_PROFILE": "core6+2"}),
     }
     each, extra_env = presets.get(args.config, (["--each", "--only", args.config], {}))
     run_env = {**os.environ, **extra_env} if extra_env else None

@@ -6,7 +6,6 @@ members = ["crates/informal-ir", "crates/informal-engine", "crates/informal-engi
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/mayurkubavat/informal"
 publish = false
 
 [workspace.dependencies]
@@ -38,7 +37,6 @@ svlang = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.8.0" }
 svlang-lint = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.8.0" }
 svlang-model = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.8.0" }
 informal-bitwuzla = { path = "crates/informal-bitwuzla" }
-informal-llm = { path = "crates/informal-llm" }
 informal-mcp = { path = "crates/informal-mcp" }
 informal-upf = { path = "crates/informal-upf" }
 informal-liberty = { path = "crates/informal-liberty" }

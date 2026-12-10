@@ -76,6 +76,7 @@ impl Session {
             macro_call: None,
             span: None,
             stats: None,
+            certificate: None,
         });
         Ok(name)
     }
@@ -147,6 +148,7 @@ impl Session {
                 macro_call: src.macro_call.clone(),
                 span: src.span.clone(),
                 stats: None,
+                certificate: None,
             });
             let prov = format!("{full_name} <- {}", src.name);
             if !self.assumed_from_assert.contains(&prov) {

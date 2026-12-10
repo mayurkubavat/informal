@@ -8,6 +8,7 @@
 //! `informal-fpv` re-exports every module here at its old path.
 
 pub mod ag;
+pub mod app_runner;
 pub mod cache;
 pub mod complexity;
 pub mod cov;

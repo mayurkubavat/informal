@@ -8,16 +8,18 @@
 //! of clock cycles (including covert storage channels through registers/FIFOs);
 //! `cex` witnesses an exact information-leakage path.
 
+use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::miter::{
     build_miter_btor2, parse_full_model, replay_miter_cex, resolve_signal, MiterSpec,
 };
 use crate::session::Session;
-use informal_engine::{portfolio, CheckRequest, ModelFormat, Verdict};
+use informal_engine::{LemmaHub, Verdict};
 use informal_ir::Op;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 static SPV_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -88,6 +90,9 @@ pub fn prove_spv(
         0
     };
     let top = s.design.top.clone();
+    let active_engines = s.active_engines();
+    let explicit_filter = !s.engine_filter.is_empty();
+    let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
     std::fs::create_dir_all(&s.workdir).map_err(|e| format!("check_spv: {e}"))?;
 
     for idx in indices {
@@ -181,12 +186,6 @@ pub fn prove_spv(
             None
         };
 
-        let engines = informal_engine::selector::select_for_btor(
-            &s.active_engines(),
-            informal_svlang::split_trace(&full_btor).0,
-            false,
-        );
-
         let mut worst_status = SpvStatus::Proven;
         let mut winner_eng: Option<String> = None;
         let mut total_ms = 0u128;
@@ -248,25 +247,34 @@ pub fn prove_spv(
                     .join(format!("spv_{}_{seq}.btor2", std::process::id()))
             };
             std::fs::write(&path, engine_btor).map_err(|e| format!("check_spv: {e}"))?;
-            let req = CheckRequest {
-                model: path.clone(),
-                format: ModelFormat::Btor2,
-                timeout,
-                effort: s.effort,
-                max_depth: s.max_trace_length,
-            };
-            let run = portfolio::run_until(&engines, &req, None, Some(s.stop.as_ref()));
+            let cert_label = format!("spv_{}_{}", rule.name, sink.name);
+            let run = run_app_target(
+                s,
+                &path,
+                engine_btor,
+                AppRunOpts {
+                    engines: &active_engines,
+                    explicit_filter,
+                    timeout,
+                    effort: s.effort,
+                    max_depth: s.max_trace_length,
+                    lemma_hub: lemma_hub.clone(),
+                    cache_tag: Some("spv"),
+                    cert_label: Some(&cert_label),
+                    require_cert: false,
+                },
+            );
             if !keep_spv {
                 let _ = std::fs::remove_file(&path);
             }
-            total_ms += run.wall_ms;
-            if let Some(w) = &run.winner {
-                winner_eng = Some(w.engine.clone());
+            total_ms += u128::from(run.wall_ms);
+            if let Some(eng) = run.winner_engine {
+                winner_eng = Some(eng);
             }
-            match portfolio::verdict(&run) {
+            match run.verdict {
                 Verdict::Safe => {}
                 Verdict::Unsafe { mut depth } => {
-                    let witness = run.winner.as_ref().and_then(|w| w.witness.as_deref());
+                    let witness = run.witness.as_deref();
                     let tag = format!("spv_{}", rule.name);
                     match replay_miter_cex(s, &tag, &miter_btor, witness, depth) {
                         Ok((vcd_path, d)) => {

@@ -79,18 +79,39 @@ pub struct CacheEntry {
 /// adding or removing unrelated properties in the same task never perturbs a
 /// target's cache key.
 pub fn cache_key(kind: Kind, btor_model: &str) -> String {
+    cache_key_with_namespace(
+        "informal-prove-cache-raw-v1",
+        "informal-prove-cache-v1",
+        kind.label(),
+        btor_model,
+    )
+}
+
+/// Computes the cone-of-influence content-addressed SHA-256 hex key for a
+/// Formal App target, namespaced by `tag` (e.g., `"sec"`, `"xprop"`, `"spv"`,
+/// `"cov_unr"`, `"lp_formal"`, `"lp_waiver"`) so app cache entries never
+/// collide with FPV `Assert`/`Cover` keys or with other apps.
+pub fn cache_key_tagged(tag: &str, btor_model: &str) -> String {
+    cache_key_with_namespace(
+        "informal-app-cache-raw-v1",
+        "informal-app-cache-v1",
+        tag,
+        btor_model,
+    )
+}
+
+fn cache_key_with_namespace(
+    raw_header: &str,
+    canonical_header: &str,
+    label: &str,
+    btor_model: &str,
+) -> String {
     use informal_ir::{Entry, Op, Sort};
     use std::collections::{HashMap, HashSet};
 
     let (engine_part, _) = informal_svlang::split_trace(btor_model);
     let Ok(m) = informal_ir::parse(engine_part) else {
-        return sha256_hex(
-            format!(
-                "informal-prove-cache-raw-v1\n{}\n{engine_part}",
-                kind.label()
-            )
-            .as_bytes(),
-        );
+        return sha256_hex(format!("{raw_header}\n{label}\n{engine_part}").as_bytes());
     };
 
     let mut state_updates: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -150,8 +171,9 @@ pub fn cache_key(kind: Kind, btor_model: &str) -> String {
 
     let mut remap: HashMap<u32, u32> = HashMap::with_capacity(reached.len());
     let mut canonical = String::with_capacity(reached.len() * 24 + 48);
-    canonical.push_str("informal-prove-cache-v1\n");
-    canonical.push_str(kind.label());
+    canonical.push_str(canonical_header);
+    canonical.push('\n');
+    canonical.push_str(label);
     canonical.push('\n');
 
     let map_signed = |a: i64, remap: &HashMap<u32, u32>| -> i64 {
@@ -269,7 +291,46 @@ pub fn store(dir: &Path, key: &str, kind: Kind, status: &Status, stats: Option<&
         invariant_clauses: stats.and_then(|s| s.invariant_clauses),
         evidence: stats.and_then(|s| s.evidence.clone()),
     };
-    let Ok(json) = serde_json::to_string_pretty(&entry) else {
+    write_entry_atomic(dir, key, &entry);
+}
+
+/// Looks up a cached Formal App `Safe`/`Proven` proof by its tagged key,
+/// returning the original winning prover engine name on hit.
+pub fn lookup_app(dir: &Path, key: &str) -> Option<String> {
+    let path = entry_path(dir, key);
+    let raw = std::fs::read_to_string(path).ok()?;
+    let entry: CacheEntry = serde_json::from_str(&raw).ok()?;
+    if entry.version != 1
+        || !entry.kind.starts_with("app:")
+        || entry.status != "safe"
+        || entry.engine.is_empty()
+    {
+        return None;
+    }
+    Some(entry.engine)
+}
+
+/// Atomically stores a definitive Formal App `Safe`/`Proven` proof under `key`.
+pub fn store_app(dir: &Path, key: &str, tag: &str, engine: &str, wall_ms: u64) {
+    if engine.is_empty() || engine.starts_with("cache(") || engine == "elaboration" {
+        return;
+    }
+    let entry = CacheEntry {
+        version: 1,
+        kind: format!("app:{tag}"),
+        status: "safe".to_string(),
+        engine: engine.to_string(),
+        orig_wall_ms: wall_ms,
+        depth: None,
+        depth_kind: None,
+        invariant_clauses: None,
+        evidence: None,
+    };
+    write_entry_atomic(dir, key, &entry);
+}
+
+fn write_entry_atomic(dir: &Path, key: &str, entry: &CacheEntry) {
+    let Ok(json) = serde_json::to_string_pretty(entry) else {
         return;
     };
     let dst = entry_path(dir, key);

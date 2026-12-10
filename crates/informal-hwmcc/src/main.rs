@@ -13,8 +13,11 @@
 
 use anyhow::{bail, Context, Result};
 use informal_bmc::certificate;
-use informal_engine::{portfolio, Certificate, CheckRequest, Effort, Engine, ModelFormat, Verdict};
-use std::io::{BufRead, BufReader};
+use informal_engine::learned::{self, PortfolioProfile};
+use informal_engine::{
+    portfolio, Certificate, CheckRequest, Effort, Engine, ModelFormat, ScheduleConfig, Verdict,
+};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +35,7 @@ Options:
   --timeout <SEC>     Wall-clock budget in seconds (default: 3600)
   --mem-gb <GB>       Memory budget in GB (default: 90% cgroup / 75% host)
   --effort <LEVEL>    low | standard | high (default: standard)
+  --profile <NAME>    default | core6 | core6+2 (default: default)
   --only <ENGINES>    Comma-separated native engine subset
   -v, --verbose       Print engine summary to stderr
   -h, --help          Show this message and exit
@@ -44,6 +48,7 @@ struct Args {
     timeout: u64,
     mem_gb: Option<f64>,
     effort: Effort,
+    profile: PortfolioProfile,
     only: Vec<String>,
     verbose: bool,
 }
@@ -67,6 +72,7 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<ParseOutcome> {
     let mut timeout = 3600u64;
     let mut mem_gb = None;
     let mut effort = Effort::Standard;
+    let mut profile = PortfolioProfile::Default;
     let mut only = Vec::new();
     let mut verbose = false;
     let mut positional_only = false;
@@ -106,6 +112,10 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<ParseOutcome> {
                     _ => bail!("unknown --effort {raw} (expected low|standard|high)"),
                 };
             }
+            "--profile" => {
+                let raw = args.next().context("--profile requires a value")?;
+                profile = PortfolioProfile::parse(&raw).map_err(|e| anyhow::anyhow!(e))?;
+            }
             "--only" => {
                 let raw = args.next().context("--only requires a value")?;
                 only.extend(
@@ -133,6 +143,10 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<ParseOutcome> {
                     "high" => Effort::High,
                     _ => bail!("unknown --effort {raw} (expected low|standard|high)"),
                 };
+            }
+            s if s.starts_with("--profile=") => {
+                let raw = &s["--profile=".len()..];
+                profile = PortfolioProfile::parse(raw).map_err(|e| anyhow::anyhow!(e))?;
             }
             s if s.starts_with("--only=") => {
                 let raw = &s["--only=".len()..];
@@ -162,6 +176,7 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<ParseOutcome> {
         timeout: timeout.max(1),
         mem_gb,
         effort,
+        profile,
         only,
         verbose,
     }))
@@ -281,18 +296,25 @@ fn run(args: Args) -> Result<&'static str> {
         ),
     };
     informal_engine::memory::set_budget(budget);
-    informal_engine::memory::on_memout(|| println!("unknown"));
+    informal_engine::memory::on_memout(|| {
+        println!("unknown");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    });
 
     if !args.model.is_file() {
         bail!("model file not found: {}", args.model.display());
     }
     let format = detect_format(&args.model)?;
-    if format == ModelFormat::Btor2 {
+    let btor_model = if format == ModelFormat::Btor2 {
         let src = std::fs::read_to_string(&args.model)
             .with_context(|| format!("reading {}", args.model.display()))?;
-        let _ = informal_ir::parse(&src)
-            .with_context(|| format!("parsing {}", args.model.display()))?;
-    }
+        Some(
+            informal_ir::parse(&src)
+                .with_context(|| format!("parsing {}", args.model.display()))?,
+        )
+    } else {
+        None
+    };
 
     let engines = native_engines(&args.only)?;
     let mut req = CheckRequest::new(
@@ -301,14 +323,45 @@ fn run(args: Args) -> Result<&'static str> {
         Duration::from_secs(args.timeout),
     );
     req.effort = args.effort;
-    let plan = informal_engine::selector::plan_for_model(
-        &engines,
-        &req.model,
-        req.format,
-        !args.only.is_empty(),
-        req.effort,
-        req.timeout,
-    );
+    let plan = if args.only.is_empty() && args.profile != PortfolioProfile::Default {
+        let fmt_ok: Vec<_> = engines
+            .iter()
+            .filter(|e| e.capabilities().formats.contains(&req.format))
+            .cloned()
+            .collect();
+        let features = match format {
+            ModelFormat::Btor2 => btor_model.as_ref().map(informal_ir::Features::of),
+            ModelFormat::Aiger => std::fs::File::open(&req.model).ok().and_then(|mut file| {
+                let mut buf = [0u8; 512];
+                let n = file.read(&mut buf).ok()?;
+                informal_engine::selector::aiger_features(&buf[..n])
+            }),
+        };
+        match features {
+            Some(f) if f.justice == 0 && f.array_states == 0 && !f.has_arrays => {
+                let host_cap = ScheduleConfig::default_for_host().max_slots;
+                let cap = learned::size_aware_slot_cap(host_cap, &f, req.effort);
+                learned::apply_profile(&fmt_ok, args.profile, &f, req.timeout, cap)
+            }
+            _ => informal_engine::selector::plan_for_model(
+                &engines,
+                &req.model,
+                req.format,
+                false,
+                req.effort,
+                req.timeout,
+            ),
+        }
+    } else {
+        informal_engine::selector::plan_for_model(
+            &engines,
+            &req.model,
+            req.format,
+            !args.only.is_empty(),
+            req.effort,
+            req.timeout,
+        )
+    };
     let cfg = plan.config.with_require_cert(true);
     let out = portfolio::run_scheduled(&plan.schedule, &req, None, None, None, cfg);
 
@@ -447,5 +500,32 @@ mod tests {
         };
         assert_eq!(a.cert_sat, None);
         assert_eq!(a.cert_unsat, Some(PathBuf::from("/tmp/u.aig")));
+        assert_eq!(a.profile, PortfolioProfile::Default);
+    }
+
+    #[test]
+    fn parses_profile_option_variants_and_rejects_unknown() {
+        let parse = |argv: &[&str]| parse_args(argv.iter().map(|s| (*s).to_string()));
+
+        let c6 = match parse(&["informal-hwmcc", "--profile", "core6", "m.aig"]).unwrap() {
+            ParseOutcome::Run(a) => a,
+            _ => panic!("expected Run"),
+        };
+        assert_eq!(c6.profile, PortfolioProfile::Core6);
+
+        let c62 = match parse(&["informal-hwmcc", "--profile=core6+2", "m.aig"]).unwrap() {
+            ParseOutcome::Run(a) => a,
+            _ => panic!("expected Run"),
+        };
+        assert_eq!(c62.profile, PortfolioProfile::Core6Plus2);
+
+        let def = match parse(&["informal-hwmcc", "--profile=default", "m.aig"]).unwrap() {
+            ParseOutcome::Run(a) => a,
+            _ => panic!("expected Run"),
+        };
+        assert_eq!(def.profile, PortfolioProfile::Default);
+
+        assert!(parse(&["informal-hwmcc", "--profile", "bogus", "m.aig"]).is_err());
+        assert!(parse(&["informal-hwmcc", "--profile=bogus", "m.aig"]).is_err());
     }
 }

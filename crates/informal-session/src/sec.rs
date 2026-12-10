@@ -17,9 +17,10 @@
 //! `imp.*` VCD traces (`<workdir>/<check>.vcd`) and keep `<workdir>/<check>.trace.btor2`
 //! so `why_cex` slices the exact diverging paths across both designs.
 
+use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::miter::{parse_full_model, resolve_signal};
 use crate::session::Session;
-use informal_engine::{portfolio, CheckRequest, EngineKind, ModelFormat, Verdict};
+use informal_engine::{EngineKind, LemmaHub, Verdict};
 use informal_ir::{Entry, Model, Op, Sort};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -1192,6 +1193,7 @@ pub(crate) fn prove_sec_from_btor(
     std::fs::create_dir_all(&s.workdir).map_err(|e| format!("check_sec: {e}"))?;
 
     let mut checks = Vec::with_capacity(targets.len());
+    let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
     for tgt in &targets {
         let full_miter = build_dual_miter_btor2(
             &m_spec,
@@ -1210,29 +1212,32 @@ pub(crate) fn prove_sec_from_btor(
         std::fs::write(&btor_path, engine_btor).map_err(|e| format!("check_sec: {e}"))?;
         std::fs::write(&trace_btor_path, &full_miter).map_err(|e| format!("check_sec: {e}"))?;
 
-        let chosen = informal_engine::selector::select_for_btor(
-            &active_engines,
+        let run = run_app_target(
+            s,
+            &btor_path,
             engine_btor,
-            explicit_filter,
+            AppRunOpts {
+                engines: &active_engines,
+                explicit_filter,
+                timeout,
+                effort: s.effort,
+                max_depth: s.max_trace_length,
+                lemma_hub: lemma_hub.clone(),
+                cache_tag: Some("sec"),
+                cert_label: Some(&tgt.name),
+                require_cert: false,
+            },
         );
-        let req = CheckRequest {
-            model: btor_path.clone(),
-            format: ModelFormat::Btor2,
-            timeout,
-            effort: s.effort,
-            max_depth: s.max_trace_length,
-        };
-        let run = portfolio::run_until(&chosen, &req, None, Some(s.stop.as_ref()));
-        let eng = run.winner.as_ref().map(|w| w.engine.clone());
+        let eng = run.winner_engine;
         let mut trace_path = None;
-        let status = match portfolio::verdict(&run) {
+        let status = match run.verdict {
             Verdict::Safe => {
                 let _ = std::fs::remove_file(&btor_path);
                 let _ = std::fs::remove_file(&trace_btor_path);
                 SecStatus::Proven
             }
             Verdict::Unsafe { mut depth } => {
-                let witness = run.winner.as_ref().and_then(|w| w.witness.as_deref());
+                let witness = run.witness.as_deref();
                 match s.write_trace(&tgt.name, &btor_path, witness, depth) {
                     Ok((path, d)) => {
                         depth.get_or_insert(d as u32);
@@ -1264,7 +1269,7 @@ pub(crate) fn prove_sec_from_btor(
             latency: tgt.latency,
             status,
             engine: eng,
-            ms: run.wall_ms,
+            ms: u128::from(run.wall_ms),
             trace: trace_path,
         });
     }

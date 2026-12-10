@@ -249,6 +249,7 @@ impl Session {
                 macro_call: f.macro_call.clone(),
                 span: f.span.clone(),
                 stats: None,
+                certificate: None,
             });
         }
     }

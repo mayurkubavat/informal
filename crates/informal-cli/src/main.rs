@@ -531,7 +531,16 @@ fn main() -> anyhow::Result<()> {
                     fmt_name
                 );
             }
-            let o = portfolio::run_scheduled(&plan.schedule, &req, None, None, None, plan.config);
+            let require_cert =
+                certificate.is_some() && std::env::var_os("INFORMAL_NO_CERT").is_none();
+            let o = portfolio::run_scheduled(
+                &plan.schedule,
+                &req,
+                None,
+                None,
+                None,
+                plan.config.with_require_cert(require_cert),
+            );
             for r in &o.runs {
                 match r {
                     Ok(r) => match &r.verdict {

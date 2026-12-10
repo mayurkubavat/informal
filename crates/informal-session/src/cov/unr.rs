@@ -4,13 +4,40 @@ use super::btor_synth::{build_node_names, collect_rtl_nodes, session_clock_names
 use super::import::match_imported_hit;
 use super::unr_models::{measure_condition_mcdc, measure_expression_fec, measure_fsm_unr};
 use super::{classify_unr_kind, CovItem, CovModel, CovStatus, UnrKind};
+use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::session::{only_target, target_name, Session};
-use informal_engine::{portfolio, CheckRequest, EngineKind, ModelFormat, Verdict};
+use informal_engine::{EngineKind, LemmaHub, Verdict};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 static COV_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static ACTIVE_UNR_HUB: RefCell<Option<Arc<LemmaHub>>> = const { RefCell::new(None) };
+}
+
+struct UnrHubGuard {
+    prev: Option<Arc<LemmaHub>>,
+}
+
+impl UnrHubGuard {
+    fn install(hub: Option<Arc<LemmaHub>>) -> Self {
+        let prev = ACTIVE_UNR_HUB.with(|slot| slot.replace(hub));
+        Self { prev }
+    }
+}
+
+impl Drop for UnrHubGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        ACTIVE_UNR_HUB.with(|slot| {
+            *slot.borrow_mut() = prev;
+        });
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct UnrModelFlags {
@@ -34,7 +61,7 @@ pub(super) struct SolveVerdict {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn solve_single_obligation(
     s: &Session,
-    safety_engines: &[std::sync::Arc<dyn informal_engine::Engine>],
+    safety_engines: &[Arc<dyn informal_engine::Engine>],
     isolated_btor: &str,
     name: &str,
     model_kind: CovModel,
@@ -43,6 +70,40 @@ pub(super) fn solve_single_obligation(
     active_assumes: &[String],
     abstractions: &[String],
     timeout: Duration,
+    formal_checks_run: &mut usize,
+    sim_skipped: &mut usize,
+) -> Result<SolveVerdict, String> {
+    let hub = ACTIVE_UNR_HUB.with(|slot| slot.borrow().clone());
+    solve_target(
+        s,
+        safety_engines,
+        isolated_btor,
+        name,
+        model_kind,
+        file,
+        line,
+        active_assumes,
+        abstractions,
+        timeout,
+        hub,
+        formal_checks_run,
+        sim_skipped,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_target(
+    s: &Session,
+    safety_engines: &[Arc<dyn informal_engine::Engine>],
+    isolated_btor: &str,
+    name: &str,
+    model_kind: CovModel,
+    file: Option<&str>,
+    line: Option<u32>,
+    active_assumes: &[String],
+    abstractions: &[String],
+    timeout: Duration,
+    lemma_hub: Option<Arc<LemmaHub>>,
     formal_checks_run: &mut usize,
     sim_skipped: &mut usize,
 ) -> Result<SolveVerdict, String> {
@@ -79,23 +140,30 @@ pub(super) fn solve_single_obligation(
         .workdir
         .join(format!("cov_{}_{tmp_id}.btor2", std::process::id()));
     std::fs::write(&model_path, isolated_btor).map_err(|e| format!("check_cov: {e}"))?;
-    let req = CheckRequest {
-        model: model_path.clone(),
-        format: ModelFormat::Btor2,
-        timeout,
-        effort: s.effort,
-        max_depth: s.max_trace_length,
-    };
-    let selected = informal_engine::selector::select_for_btor(
-        safety_engines,
+    let has_unbounded_prover = safety_engines.iter().any(|e| {
+        let caps = e.capabilities();
+        caps.proves && caps.kind != EngineKind::Bmc
+    });
+    let res = run_app_target(
+        s,
+        &model_path,
         isolated_btor,
-        !s.engine_filter.is_empty(),
+        AppRunOpts {
+            engines: safety_engines,
+            explicit_filter: !s.engine_filter.is_empty(),
+            timeout,
+            effort: s.effort,
+            max_depth: s.max_trace_length,
+            lemma_hub,
+            cache_tag: (s.prove_bound.is_none() && has_unbounded_prover).then_some("cov_unr"),
+            cert_label: Some(name),
+            require_cert: false,
+        },
     );
-    let run = portfolio::run_until(&selected, &req, None, Some(s.stop.as_ref()));
     let _ = std::fs::remove_file(&model_path);
 
-    let winner_engine = run.winner.as_ref().map(|w| w.engine.clone());
-    match portfolio::verdict(&run) {
+    let winner_engine = res.winner_engine;
+    match res.verdict {
         Verdict::Unsafe { .. } => Ok(SolveVerdict {
             status: CovStatus::Covered,
             provenance: Some(format!(
@@ -109,15 +177,15 @@ pub(super) fn solve_single_obligation(
         }),
         Verdict::Safe => {
             // Soundness guardrail: never classify a bounded or BMC-only result as UNR.
-            let unbounded_proof = s.prove_bound.is_none()
-                && winner_engine.as_deref().is_some_and(|wname| {
-                    selected.iter().any(|e| {
-                        e.name() == wname && {
-                            let caps = e.capabilities();
-                            caps.proves && caps.kind != EngineKind::Bmc
-                        }
-                    })
-                });
+            let winner_is_prover = winner_engine.as_deref().is_some_and(|wname| {
+                safety_engines.iter().any(|e| {
+                    e.name() == wname && {
+                        let caps = e.capabilities();
+                        caps.proves && caps.kind != EngineKind::Bmc
+                    }
+                })
+            });
+            let unbounded_proof = s.prove_bound.is_none() && (res.cached || winner_is_prover);
             if !unbounded_proof {
                 return Ok(SolveVerdict {
                     status: CovStatus::Undetermined,
@@ -175,6 +243,8 @@ pub(super) fn measure_task_unr(
         .into_iter()
         .filter(|e| e.capabilities().kind != EngineKind::Liveness)
         .collect();
+    let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
+    let _hub_guard = UnrHubGuard::install(lemma_hub.clone());
     std::fs::create_dir_all(&s.workdir).map_err(|e| format!("check_cov: {e}"))?;
 
     let mut out = Vec::new();
@@ -198,7 +268,7 @@ pub(super) fn measure_task_unr(
         };
         let keep = target_name(&p.name);
         let isolated = only_target(engine_btor, &keep);
-        let v = solve_single_obligation(
+        let v = solve_target(
             s,
             &safety_engines,
             &isolated,
@@ -209,6 +279,7 @@ pub(super) fn measure_task_unr(
             active_assumes,
             abstractions,
             timeout,
+            lemma_hub.clone(),
             formal_checks_run,
             sim_skipped,
         )?;
@@ -303,7 +374,7 @@ pub(super) fn measure_task_unr(
             } else {
                 let keep = target_name(&p.name);
                 let isolated = only_target(engine_btor, &keep);
-                solve_single_obligation(
+                solve_target(
                     s,
                     &safety_engines,
                     &isolated,
@@ -314,6 +385,7 @@ pub(super) fn measure_task_unr(
                     active_assumes,
                     abstractions,
                     timeout,
+                    lemma_hub.clone(),
                     formal_checks_run,
                     sim_skipped,
                 )?

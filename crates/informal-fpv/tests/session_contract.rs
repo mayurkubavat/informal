@@ -78,6 +78,7 @@ fn canonical_session() -> Session {
         miter_backed: false,
         macro_call: None,
         span: None,
+        certificate: None,
     };
 
     // Every Status variant + Assume represented under task `Protocol` while

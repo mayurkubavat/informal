@@ -9,14 +9,16 @@
 //! `lp_ret_value_preserved_<reg>` proofs on the power-aware model.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
-use informal_engine::{portfolio, CheckRequest, ModelFormat, Verdict};
+use informal_engine::{LemmaHub, Verdict};
 use informal_svlang::struct_graph::StructuralGraph;
 use informal_upf::{PowerDomainId, ResolvedPowerIntent};
 
 use super::iso_ret_models::{build_pa_model, PaMode, PaModel};
 use super::pa_instrument::{inject_lp_domain_trace_signals, sanitize_sym};
 use super::power_expr::{extract_domain_controls, normalize_sva_signal, BoolExpr};
+use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::lp::rules::lookup_rule;
 use crate::lp::static_rtl::assign_cell_domains;
 use crate::lp::{LpSeverity, LpStatus, LpViolation};
@@ -349,6 +351,7 @@ fn prove_retention_preservation(s: &mut Session, pa: &PaModel) -> Result<(), Str
     };
     let active_engines = s.active_engines();
     let explicit_filter = !s.engine_filter.is_empty();
+    let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
     std::fs::create_dir_all(&s.workdir).map_err(|e| format!("check_lp -stage formal: {e}"))?;
 
     for reg in &pa.retained_regs {
@@ -392,13 +395,14 @@ fn prove_retention_preservation(s: &mut Session, pa: &PaModel) -> Result<(), Str
             emit_trace_outputs: true,
         };
         let full_miter = build_miter_btor2(&gm, &spec)?;
-        let prop_idx = register_and_prove_miter_prop(
+        let prop_idx = register_and_prove_miter_prop_with_hub(
             s,
             &full_name,
             format!("2-copy retention value preservation on {}", reg.reg_path),
             &full_miter,
             &active_engines,
             explicit_filter,
+            lemma_hub.clone(),
         )?;
 
         if matches!(s.props[prop_idx].status, Status::Cex { .. }) {
@@ -430,8 +434,28 @@ pub(crate) fn register_and_prove_miter_prop(
     full_name: &str,
     expr_desc: String,
     full_miter_btor: &str,
-    active_engines: &[std::sync::Arc<dyn informal_engine::Engine>],
+    active_engines: &[Arc<dyn informal_engine::Engine>],
     explicit_filter: bool,
+) -> Result<usize, String> {
+    register_and_prove_miter_prop_with_hub(
+        s,
+        full_name,
+        expr_desc,
+        full_miter_btor,
+        active_engines,
+        explicit_filter,
+        None,
+    )
+}
+
+pub(crate) fn register_and_prove_miter_prop_with_hub(
+    s: &mut Session,
+    full_name: &str,
+    expr_desc: String,
+    full_miter_btor: &str,
+    active_engines: &[Arc<dyn informal_engine::Engine>],
+    explicit_filter: bool,
+    lemma_hub: Option<Arc<LemmaHub>>,
 ) -> Result<usize, String> {
     if !s.tasks.iter().any(|t| t.name == LOW_POWER_TASK) {
         reset_low_power_task(s)?;
@@ -465,6 +489,7 @@ pub(crate) fn register_and_prove_miter_prop(
             macro_call: None,
             span: None,
             stats: None,
+            certificate: None,
         });
         s.props.len() - 1
     };
@@ -477,30 +502,35 @@ pub(crate) fn register_and_prove_miter_prop(
     std::fs::write(&trace_btor_path, full_miter_btor)
         .map_err(|e| format!("LP formal write trace.btor2: {e}"))?;
 
-    let chosen =
-        informal_engine::selector::select_for_btor(active_engines, engine_btor, explicit_filter);
-    let req = CheckRequest {
-        model: btor_path.clone(),
-        format: ModelFormat::Btor2,
-        timeout: s.time_limit,
-        effort: s.effort,
-        max_depth: s.max_trace_length,
-    };
     let before = crate::stats::Usage::now();
-    let run = portfolio::run_until(&chosen, &req, None, Some(s.stop.as_ref()));
+    let res = run_app_target(
+        s,
+        &btor_path,
+        engine_btor,
+        AppRunOpts {
+            engines: active_engines,
+            explicit_filter,
+            timeout: s.time_limit,
+            effort: s.effort,
+            max_depth: s.max_trace_length,
+            lemma_hub,
+            cache_tag: Some("lp_formal"),
+            cert_label: Some(full_name),
+            require_cert: false,
+        },
+    );
     let usage = before.zip(crate::stats::Usage::now());
-    let eng = run
-        .winner
-        .as_ref()
-        .map(|w| w.engine.clone())
+    let eng = res
+        .winner_engine
+        .clone()
         .unwrap_or_else(|| "portfolio".to_string());
-    let ms = run.wall_ms;
+    let ms = u128::from(res.wall_ms);
 
     let mut trace_path = None;
-    let status = match portfolio::verdict(&run) {
+    let status = match res.verdict {
         Verdict::Safe => Status::Proven { engine: eng, ms },
         Verdict::Unsafe { mut depth } => {
-            let witness = run.winner.as_ref().and_then(|w| w.witness.as_deref());
+            let witness = res.witness.as_deref();
             match s.write_trace(full_name, &btor_path, witness, depth) {
                 Ok((path, d)) => {
                     depth.get_or_insert(d as u32);
@@ -524,12 +554,17 @@ pub(crate) fn register_and_prove_miter_prop(
         Verdict::Unknown { reason } => Status::Undetermined { reason },
     };
 
-    let stats = crate::stats::ProofStats::of_run(&status, &run.profile, ms, None, usage);
+    let profile = res.outcome.map(|o| o.profile).unwrap_or_default();
+    let cert = matches!(status, Status::Proven { .. })
+        .then_some(res.certificate)
+        .flatten();
+    let stats = crate::stats::ProofStats::of_run(&status, &profile, ms, cert.as_ref(), usage);
     let p = &mut s.props[prop_idx];
     p.status = status;
     p.trace = trace_path;
-    p.engines = run.profile;
+    p.engines = profile;
     p.stats = Some(stats);
+    p.certificate = cert;
     Ok(prop_idx)
 }
 

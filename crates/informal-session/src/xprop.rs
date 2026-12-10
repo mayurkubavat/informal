@@ -10,17 +10,19 @@
 //! where `sink_0 != sink_1` after reset is a true X-propagation bug (`cex`);
 //! `proven` certifies zero X-leakage across all reachable post-reset cycles.
 
+use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::miter::{
     build_miter_btor2, collect_xprop_sinks, parse_full_model, replay_miter_cex, resolve_signal,
     MiterSpec,
 };
 use crate::session::{glob, Session};
-use informal_engine::{portfolio, CheckRequest, ModelFormat, Verdict};
+use informal_engine::{LemmaHub, Verdict};
 use informal_ir::Op;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 static XPROP_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -199,11 +201,9 @@ pub fn prove(
         0
     };
     let timeout = timeout_override.unwrap_or(s.time_limit);
-    let engines = informal_engine::selector::select_for_btor(
-        &s.active_engines(),
-        informal_svlang::split_trace(&full_btor).0,
-        false,
-    );
+    let active_engines = s.active_engines();
+    let explicit_filter = !s.engine_filter.is_empty();
+    let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
     std::fs::create_dir_all(&s.workdir).map_err(|e| format!("check_xprop: {e}"))?;
 
     let mut items = Vec::with_capacity(targets.len());
@@ -252,21 +252,29 @@ pub fn prove(
             .workdir
             .join(format!("xprop_{}_{seq}.btor2", std::process::id()));
         std::fs::write(&path, engine_btor).map_err(|e| format!("check_xprop: {e}"))?;
-        let req = CheckRequest {
-            model: path.clone(),
-            format: ModelFormat::Btor2,
-            timeout,
-            effort: s.effort,
-            max_depth: s.max_trace_length,
-        };
-        let run = portfolio::run_until(&engines, &req, None, Some(s.stop.as_ref()));
+        let tag = format!("xprop_{name}");
+        let run = run_app_target(
+            s,
+            &path,
+            engine_btor,
+            AppRunOpts {
+                engines: &active_engines,
+                explicit_filter,
+                timeout,
+                effort: s.effort,
+                max_depth: s.max_trace_length,
+                lemma_hub: lemma_hub.clone(),
+                cache_tag: Some("xprop"),
+                cert_label: Some(&tag),
+                require_cert: false,
+            },
+        );
         let _ = std::fs::remove_file(&path);
-        let eng = run.winner.as_ref().map(|w| w.engine.clone());
-        let (status, trace) = match portfolio::verdict(&run) {
+        let eng = run.winner_engine;
+        let (status, trace) = match run.verdict {
             Verdict::Safe => (XpropStatus::Proven, None),
             Verdict::Unsafe { mut depth } => {
-                let witness = run.winner.as_ref().and_then(|w| w.witness.as_deref());
-                let tag = format!("xprop_{name}");
+                let witness = run.witness.as_deref();
                 match replay_miter_cex(s, &tag, &miter_btor, witness, depth) {
                     Ok((vcd_path, d)) => {
                         depth.get_or_insert(d as u32);
@@ -288,7 +296,7 @@ pub fn prove(
             category: cat,
             status,
             engine: eng,
-            ms: run.wall_ms,
+            ms: u128::from(run.wall_ms),
             trace,
         });
     }

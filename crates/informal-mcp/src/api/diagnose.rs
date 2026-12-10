@@ -1,3 +1,4 @@
+use super::diagnose_apps;
 use super::{
     err, find, no_trace_err, opt_bool, opt_str, opt_u64, prop_view, req_str, strings, Api, Reply,
 };
@@ -5,7 +6,7 @@ use crate::{cone, diagnose, vcd};
 use informal_fpv::session::glob;
 use informal_fpv::Kind;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const MAX_FRAMES: usize = 256;
 const MAX_SIGNALS: usize = 64;
@@ -147,111 +148,8 @@ impl Api {
         let max_events = opt_u64(args, "max_events")?.unwrap_or(64) as usize;
         let rep = self.on_shell(false, move |sh| {
             let s = sh.session.borrow();
-            let top = s.design.top.as_deref();
-            let match_sec = |key: &str| {
-                s.sec
-                    .checks
-                    .iter()
-                    .find(|c| c.name == key || c.imp_sig == key)
-                    .map(|chk| {
-                        if chk.trace.is_none() {
-                            Err(err(
-                                "no_trace",
-                                format!(
-                                    "{} has no trace: its status is {}",
-                                    chk.name,
-                                    chk.status.word()
-                                ),
-                            ))
-                        } else {
-                            Ok(format!("sec::{}", chk.name))
-                        }
-                    })
-            };
-            let match_xprop = |key: &str| {
-                s.xprop
-                    .items
-                    .iter()
-                    .find(|it| {
-                        it.name == key
-                            || top.is_some_and(|t| it.name == format!("{t}.{key}"))
-                            || format!("xprop_{}", it.name) == key
-                    })
-                    .map(|it| {
-                        if !matches!(it.status, informal_fpv::xprop::XpropStatus::Cex { .. })
-                            || it.trace.is_none()
-                        {
-                            Err(err(
-                                "no_trace",
-                                format!(
-                                    "{} has no trace: its status is {}",
-                                    it.name,
-                                    it.status.word()
-                                ),
-                            ))
-                        } else {
-                            Ok(format!("xprop::{}", it.name))
-                        }
-                    })
-            };
-            let match_spv = |key: &str| {
-                s.spv
-                    .iter()
-                    .find(|r| r.name == key || format!("spv_{}", r.name) == key)
-                    .map(|rule| {
-                        if !matches!(rule.status, informal_fpv::spv::SpvStatus::Cex { .. })
-                            || rule.trace.is_none()
-                        {
-                            Err(err(
-                                "no_trace",
-                                format!(
-                                    "{} has no trace: its status is {}",
-                                    rule.name,
-                                    rule.status.word()
-                                ),
-                            ))
-                        } else {
-                            Ok(format!("spv::{}", rule.name))
-                        }
-                    })
-            };
-
-            let match_prop = |prop_name: &str| {
-                find(&s, prop_name).map(|i| {
-                    let p = &s.props[i];
-                    if p.trace.is_none() {
-                        Err(no_trace_err(p))
-                    } else {
-                        Ok(p.name.clone())
-                    }
-                })
-            };
-
-            let target_name = if let Some(key) = name.strip_prefix("sec::") {
-                match_sec(key)
-                    .or_else(|| match_prop(&name).ok())
-                    .ok_or_else(|| err("not_found", format!("no SEC check named {key}")))??
-            } else if let Some(key) = name.strip_prefix("xprop::") {
-                match_xprop(key)
-                    .or_else(|| match_prop(&name).ok())
-                    .ok_or_else(|| err("not_found", format!("no X-prop item named {key}")))??
-            } else if let Some(key) = name.strip_prefix("spv::") {
-                match_spv(key)
-                    .or_else(|| match_prop(&name).ok())
-                    .ok_or_else(|| err("not_found", format!("no SPV rule named {key}")))??
-            } else if let Ok(res) = match_prop(&name) {
-                res?
-            } else if let Some(res) = match_sec(&name) {
-                res?
-            } else if let Some(res) = match_xprop(&name) {
-                res?
-            } else if let Some(res) = match_spv(&name) {
-                res?
-            } else {
-                let _ = find(&s, &name)?;
-                unreachable!()
-            };
-            informal_fpv::why_cex::slice_property_cex(&s, &target_name, max_events)
+            let target = diagnose_apps::resolve_target(&s, &name)?;
+            informal_fpv::why_cex::slice_property_cex(&s, &target.slice_target, max_events)
                 .map_err(|e| err("internal", e))
         })??;
         let events: Vec<Value> = rep
@@ -297,28 +195,26 @@ impl Api {
         Ok(reply)
     }
 
-    /// High-signal single-call CEX dossier: fuses property status, backward
-    /// `why_cex` causal slice, trimmed trace on active signals only, primary
-    /// input vs DUT state roles, RTL driver snippets, and formal-lint hits.
+    /// High-signal single-call CEX dossier: fuses property (or `sec::`/`xprop::`/`spv::`
+    /// app check) status, backward `why_cex` causal slice, trimmed trace on active
+    /// signals only, primary input vs DUT state roles, RTL driver snippets, and
+    /// formal-lint hits.
     pub(super) fn cex_diagnose(&self, args: &Value) -> Reply {
         let name = req_str(args, "name")?;
         let window = opt_u64(args, "window")?.unwrap_or(6).min(32) as usize;
         let max_events = opt_u64(args, "max_events")?.unwrap_or(24).min(64) as usize;
         let ctx_lines = opt_u64(args, "source_context_lines")?.unwrap_or(4).min(12) as usize;
 
-        let (prop_clone, view, rep, vcd_text, scopes, sv_req, rst, compiled) =
+        let (target, rep, vcd_text, scopes, sv_req, rst, compiled, sec_spec) =
             self.on_shell(false, move |sh| {
                 let s = sh.session.borrow();
-                let i = find(&s, &name)?;
-                let p = &s.props[i];
-                let Some(path) = &p.trace else {
-                    return Err(no_trace_err(p));
-                };
-                let rep = informal_fpv::why_cex::slice_property_cex(&s, &p.name, max_events)
-                    .map_err(|e| err("internal", e))?;
-                let vcd_text = std::fs::read_to_string(path)
-                    .map_err(|e| err("internal", format!("{path}: {e}")))?;
-                let sv_req = informal_svlang::Request {
+                let target = diagnose_apps::resolve_target(&s, &name)?;
+                let rep =
+                    informal_fpv::why_cex::slice_property_cex(&s, &target.slice_target, max_events)
+                        .map_err(|e| err("internal", e))?;
+                let vcd_text = std::fs::read_to_string(&target.trace_path)
+                    .map_err(|e| err("internal", format!("{}: {e}", target.trace_path)))?;
+                let mut sv_req = informal_svlang::Request {
                     files: s.design.files.clone(),
                     defines: s.design.defines.clone(),
                     incdirs: s.design.incdirs.clone(),
@@ -330,23 +226,37 @@ impl Api {
                     black_box_modules: s.design.bbox.clone(),
                     ..Default::default()
                 };
-                Ok((
-                    p.clone(),
-                    prop_view(p, false),
-                    rep,
-                    vcd_text,
+                let (mut scopes, mut rst, mut compiled) = (
                     s.design.hierarchy.clone(),
-                    sv_req,
                     s.reset.clone(),
                     s.compiled.clone(),
+                );
+                let sec_spec = if let Some((imp, spec, sec_rst)) =
+                    diagnose_apps::sec_overlay(&s, &target.kind)
+                {
+                    if !imp.scopes.is_empty() {
+                        scopes = imp.scopes;
+                    }
+                    sv_req = imp.req;
+                    rst = sec_rst.or(rst);
+                    compiled = imp.compiled.or(compiled);
+                    Some((spec.scopes, spec.req, spec.compiled))
+                } else {
+                    None
+                };
+                Ok((
+                    target, rep, vcd_text, scopes, sv_req, rst, compiled, sec_spec,
                 ))
             })??;
+        let spec_scopes = sec_spec
+            .as_ref()
+            .map_or(&[][..], |(sc, _, _)| sc.as_slice());
 
         let mut signal_roles = BTreeMap::new();
         for sig in &rep.active_signals {
             signal_roles.insert(
                 sig.clone(),
-                diagnose::classify_signal_role(sig, &scopes).to_string(),
+                diagnose_apps::classify_role(sig, &target.kind, &scopes, spec_scopes).to_string(),
             );
         }
 
@@ -367,7 +277,7 @@ impl Api {
             .filter(|s| !s.name.starts_with("informal.") && matches_active(&s.name))
             .take(24)
             .map(|s| {
-                let role = diagnose::classify_signal_role(&s.name, &scopes);
+                let role = diagnose_apps::classify_role(&s.name, &target.kind, &scopes, spec_scopes);
                 json!({
                     "name": s.name,
                     "width": s.width,
@@ -383,7 +293,8 @@ impl Api {
                 .filter(|s| !s.name.starts_with("informal."))
                 .take(12)
                 .map(|s| {
-                    let role = diagnose::classify_signal_role(&s.name, &scopes);
+                    let role =
+                        diagnose_apps::classify_role(&s.name, &target.kind, &scopes, spec_scopes);
                     json!({
                         "name": s.name,
                         "width": s.width,
@@ -401,29 +312,45 @@ impl Api {
             Some("primary_input") => 1,
             _ => 2,
         });
+        let mut seen_drivers: HashSet<(bool, String)> = HashSet::new();
         let mut driver_snippets = Vec::new();
-        for sig in driver_targets.into_iter().take(6) {
-            let sig_macro = compiled.as_ref().and_then(|c| c.macro_call_for_signal(sig));
+        for sig in driver_targets {
+            if driver_snippets.len() >= 6 {
+                break;
+            }
+            let (base_sig, is_spec) = diagnose_apps::strip_app_signal(sig, &target.kind);
+            if !seen_drivers.insert((is_spec, base_sig.to_string())) {
+                continue;
+            }
+            let (nav_req, nav_compiled) = match (is_spec, sec_spec.as_ref()) {
+                (true, Some((_, req, comp))) => (req, comp.as_ref().or(compiled.as_ref())),
+                _ => (&sv_req, compiled.as_ref()),
+            };
+            let sig_macro = nav_compiled.and_then(|c| c.macro_call_for_signal(base_sig));
             let mut entries = Vec::new();
-            if let Ok(nav) = informal_svlang::assist::navigate_signal(&sv_req, sig) {
-                let refs = if !nav.drivers.is_empty() {
-                    &nav.drivers
-                } else {
-                    &nav.declarations
-                };
-                for r in refs.iter().take(2) {
-                    let mut entry = json!({
-                        "file": r.file,
-                        "line": r.line,
-                        "role": r.role,
-                        "kind": r.kind,
-                    });
-                    if let Some(sn) = diagnose::read_snippet(&r.file, r.line as usize, ctx_lines) {
-                        entry["snippet"] = sn["snippet"].clone();
+            if !nav_req.files.is_empty() {
+                if let Ok(nav) = informal_svlang::assist::navigate_signal(nav_req, base_sig) {
+                    let refs = if !nav.drivers.is_empty() {
+                        &nav.drivers
                     } else {
-                        entry["snippet"] = json!(r.snippet);
+                        &nav.declarations
+                    };
+                    for r in refs.iter().take(2) {
+                        let mut entry = json!({
+                            "file": r.file,
+                            "line": r.line,
+                            "role": r.role,
+                            "kind": r.kind,
+                        });
+                        if let Some(sn) =
+                            diagnose::read_snippet(&r.file, r.line as usize, ctx_lines)
+                        {
+                            entry["snippet"] = sn["snippet"].clone();
+                        } else {
+                            entry["snippet"] = json!(r.snippet);
+                        }
+                        entries.push(entry);
                     }
-                    entries.push(entry);
                 }
             }
             if entries.is_empty() {
@@ -457,8 +384,11 @@ impl Api {
             }
         }
 
-        let lint_raw =
-            informal_svlang::assist::lint_formal_ready(&sv_req, rst.as_deref()).unwrap_or_default();
+        let lint_raw = if sv_req.files.is_empty() {
+            Vec::new()
+        } else {
+            informal_svlang::assist::lint_formal_ready(&sv_req, rst.as_deref()).unwrap_or_default()
+        };
         let lint_rules: Vec<String> = lint_raw.iter().map(|f| f.rule.clone()).collect();
         let lint_findings: Vec<Value> = lint_raw
             .into_iter()
@@ -497,11 +427,11 @@ impl Api {
             .collect();
 
         let triage_hint =
-            diagnose::cex_triage_hint(&prop_clone, &rep.active_signals, &signal_roles, &lint_rules);
+            diagnose_apps::triage_hint(&target.kind, &rep, &signal_roles, &lint_rules);
 
         Ok(json!({
             "schema": "informal.cex_diagnose/1",
-            "property": view,
+            "property": target.view,
             "causal_slice": {
                 "failure_frame": rep.failure_frame,
                 "total_frames": rep.total_frames,

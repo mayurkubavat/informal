@@ -1419,6 +1419,91 @@ mod tests {
     }
 
     #[test]
+    fn folded_circuit_invariant_witness_verifies_two_step_and_rejects_weak() {
+        // Period-2 toggle-clock AIG:
+        // - `clk` starts at 0 and toggles every cycle (`clk' = !clk`).
+        // - On even steps (`clk = 0`): `a' = inp, b' = !inp`, `c' = (a != b)`.
+        // - On odd steps (`clk = 1`):  `a' = inp, b' = inp`,  `c' = 0`.
+        // - `bad = c`.
+        // On even steps `clk = 0, c = 0, a == b`, while on odd steps `clk = 1` and
+        // `a != b`. Express `a == b` via pure-state `aux_ands` (`x = a & !b`,
+        // `y = !a & b`, clauses `[!clk], [!c], [!x], [!y]`) with `two_step: true`.
+        let mut g = Aig::new();
+        let inp = g.input();
+        let clk = g.latch(Init::Zero);
+        let a = g.latch(Init::Zero);
+        let b = g.latch(Init::Zero);
+        let c = g.latch(Init::Zero);
+        g.set_next(clk, neg(clk));
+        g.set_next(a, inp);
+        let b_next = mux(&mut g, clk, inp, neg(inp));
+        g.set_next(b, b_next);
+        let neq = g.xor(a, b);
+        let c_next = g.and(neg(clk), neq);
+        g.set_next(c, c_next);
+        g.bads.push(c);
+
+        let n = g.nodes.len() as u32;
+        let aux_x = 2 * n;
+        let aux_y = 2 * (n + 1);
+        let aux_ands = vec![(a, neg(b)), (neg(a), b)];
+        let clauses = vec![
+            vec![neg(clk)],
+            vec![neg(c)],
+            vec![neg(aux_x)],
+            vec![neg(aux_y)],
+        ];
+        assert_eq!(
+            certify::check_folded_circuit(&g, &aux_ands, &clauses, &sat),
+            Ok(())
+        );
+        let valid = Certificate::CircuitInvariant {
+            aux_ands: aux_ands.clone(),
+            clauses: clauses.clone(),
+            two_step: true,
+        };
+        assert_eq!(check(&g, &valid), Ok(()));
+
+        // Round-trip through binary AIGER witness file and re-verify.
+        let w = witness_circuit(&g, &valid).unwrap();
+        assert!(w.circuit.latches.len() > g.latches.len());
+        let bytes = witness_file(&g, &w, "folded_circuit.aig");
+        let parsed = aiger::read(&bytes).unwrap();
+        assert_eq!(accepted(&g, &w, &parsed), Ok(()));
+
+        // The same clauses are NOT a 1-step invariant (odd steps have clk = 1 and a != b).
+        let one_step = Certificate::CircuitInvariant {
+            aux_ands,
+            clauses,
+            two_step: false,
+        };
+        assert_eq!(check(&g, &one_step), Err("step fails".into()));
+
+        // Weakening by dropping `[!aux_y]` allows `clk=0, a=0, b=1, c=0 -> c'=1`.
+        let weak_aux = vec![(a, neg(b))];
+        let weak_clauses = vec![vec![neg(clk)], vec![neg(c)], vec![neg(aux_x)]];
+        assert!(certify::check_folded_circuit(&g, &weak_aux, &weak_clauses, &sat).is_err());
+        let weak = Certificate::CircuitInvariant {
+            aux_ands: weak_aux,
+            clauses: weak_clauses,
+            two_step: true,
+        };
+        assert!(check(&g, &weak).is_err());
+
+        // Referencing a primary input inside `aux_ands` must be rejected by both
+        // `check_folded_circuit` and `witness_circuit`.
+        let inp_aux = vec![(a, inp)];
+        let inp_clauses = vec![vec![neg(clk)], vec![neg(aux_x)]];
+        assert!(certify::check_folded_circuit(&g, &inp_aux, &inp_clauses, &sat).is_err());
+        let with_inp = Certificate::CircuitInvariant {
+            aux_ands: inp_aux,
+            clauses: inp_clauses,
+            two_step: true,
+        };
+        assert!(witness_circuit(&g, &with_inp).is_err());
+    }
+
+    #[test]
     fn traces_become_aiger_witnesses_only_when_they_replay() {
         // counter2: 2-bit counter with enable, bad = (q == 3).
         let mut g = Aig::new();

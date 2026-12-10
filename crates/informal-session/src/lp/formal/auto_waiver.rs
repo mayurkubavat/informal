@@ -18,16 +18,18 @@
 //! - Solver `Unknown` -> remains `LpStatus::Open` (sound over-approximation).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
-use informal_engine::{portfolio, CheckRequest, ModelFormat, Verdict};
+use informal_engine::{LemmaHub, Verdict};
 use informal_svlang::struct_graph::StructuralGraph;
 use informal_upf::ResolvedPowerIntent;
 
-use super::aag::{register_and_prove_miter_prop, LOW_POWER_TASK};
+use super::aag::{register_and_prove_miter_prop_with_hub, LOW_POWER_TASK};
 use super::corrupt_2copy::{backward_cone_nodes, collect_top_output_targets};
 use super::iso_ret_models::{build_pa_model, strip_top_prefix, CrossingBoundaryInfo, PaMode};
 use super::pa_instrument::sanitize_sym;
+use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::lp::{LpAutoFormalMeta, LpStatus, LpViolation};
 use crate::miter::{build_miter_btor2, parse_full_model, MiterSpec};
 use crate::session::{Kind, Session, Status};
@@ -102,6 +104,7 @@ pub fn run_prove_waivers(
     let reset = s.reset.clone();
     let active_engines = s.active_engines();
     let explicit_filter = !s.engine_filter.is_empty();
+    let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
     std::fs::create_dir_all(&s.workdir).map_err(|e| format!("check_lp -prove_waivers: {e}"))?;
 
     for vi in open_indices {
@@ -167,29 +170,32 @@ pub fn run_prove_waivers(
             std::fs::write(&tmp_path, engine_btor)
                 .map_err(|e| format!("check_lp -prove_waivers: {e}"))?;
 
-            let chosen = informal_engine::selector::select_for_btor(
-                &active_engines,
+            let res = run_app_target(
+                s,
+                &tmp_path,
                 engine_btor,
-                explicit_filter,
+                AppRunOpts {
+                    engines: &active_engines,
+                    explicit_filter,
+                    timeout: s.time_limit,
+                    effort: s.effort,
+                    max_depth: s.max_trace_length,
+                    lemma_hub: lemma_hub.clone(),
+                    cache_tag: Some("lp_waiver"),
+                    cert_label: Some(&full_name),
+                    require_cert: false,
+                },
             );
-            let req = CheckRequest {
-                model: tmp_path.clone(),
-                format: ModelFormat::Btor2,
-                timeout: s.time_limit,
-                effort: s.effort,
-                max_depth: s.max_trace_length,
-            };
-            let run = portfolio::run_until(&chosen, &req, None, Some(s.stop.as_ref()));
             let _ = std::fs::remove_file(&tmp_path);
-            if let Some(ref w) = run.winner {
-                last_engine = w.engine.clone();
+            if let Some(eng) = res.winner_engine {
+                last_engine = eng;
             }
 
-            match portfolio::verdict(&run) {
+            match res.verdict {
                 Verdict::Safe => {}
                 Verdict::Unsafe { .. } => {
                     all_safe = false;
-                    let prop_idx = register_and_prove_miter_prop(
+                    let prop_idx = register_and_prove_miter_prop_with_hub(
                         s,
                         &full_name,
                         format!(
@@ -199,6 +205,7 @@ pub fn run_prove_waivers(
                         &full_miter,
                         &active_engines,
                         explicit_filter,
+                        lemma_hub.clone(),
                     )?;
                     if matches!(s.props[prop_idx].status, Status::Cex { .. }) {
                         cex_found = Some((full_name, s.props[prop_idx].trace.clone()));

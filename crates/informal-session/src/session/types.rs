@@ -189,6 +189,10 @@ pub struct Property {
     /// engine ran on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<crate::stats::ProofStats>,
+    /// Winning proof certificate retained in memory for fast certificate-replay
+    /// proof-core minimization (`proof_core.rs`) and audit inspection.
+    #[serde(skip)]
+    pub certificate: Option<informal_engine::Certificate>,
 }
 
 impl Property {
@@ -210,6 +214,7 @@ impl Property {
         self.under_ai.clear();
         self.vacuity = None;
         self.stats = None;
+        self.certificate = None;
     }
 }
 

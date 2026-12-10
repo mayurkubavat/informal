@@ -206,6 +206,8 @@ fn memout(usage: u64, budget: u64, hard: u64) -> ! {
             f();
         }
     }
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let _ = std::io::Write::flush(&mut std::io::stderr());
     std::process::exit(MEMOUT_EXIT)
 }
 

@@ -64,6 +64,7 @@ fn make_prop(task: &str, short: &str, kind: Kind, expr: &str, status: Status) ->
         macro_call: None,
         span: None,
         stats: None,
+        certificate: None,
     }
 }
 

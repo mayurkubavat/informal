@@ -4,6 +4,7 @@
 
 mod apps;
 mod diagnose;
+mod diagnose_apps;
 mod live_read;
 mod lp;
 mod prove;
