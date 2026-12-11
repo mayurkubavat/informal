@@ -138,6 +138,7 @@ impl Session {
             bbox_array_words: self.design.bbox_a,
             trace_outputs: false,
             skip_initial_checks: self.design.skip_initial_checks,
+            verify_initial_checks: self.design.verify_initial_checks,
             isunknown_is_false: self.design.isunknown_is_false,
             ..Default::default()
         };
@@ -484,6 +485,7 @@ impl Session {
             reset: self.reset.clone(),
             tick: self.tick_reset(),
             skip_initial_checks: self.design.skip_initial_checks,
+            verify_initial_checks: self.design.verify_initial_checks,
             isunknown_is_false: self.design.isunknown_is_false,
             ..Default::default()
         };

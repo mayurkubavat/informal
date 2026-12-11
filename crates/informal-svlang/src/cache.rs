@@ -90,6 +90,18 @@ fn canonicalize_path(p: &Path) -> PathBuf {
         .unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
+/// Computes lowercase hex SHA-256 digest of a file on disk if readable.
+pub fn sha256_file_hex(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    Some(hex)
+}
+
 /// Content + metadata fingerprint of a single source or `` `include `` file
 /// read during compilation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -524,7 +536,7 @@ pub fn compile_cached_cancel(
     if cancelled() {
         return Err("cancelled".into());
     }
-    let diagnostics: Vec<Diagnostic> = diags
+    let mut diagnostics: Vec<Diagnostic> = diags
         .iter()
         .map(|d| {
             let macro_call = if d.column == 0 && d.line > 0 && !d.file.is_empty() {
@@ -548,6 +560,10 @@ pub fn compile_cached_cancel(
             }
         })
         .collect();
+    diagnostics.extend(crate::ieee_extra::check_duplicate_default_clocking(
+        compilation.trees(),
+        &elaborated.design.files,
+    ));
     let check_ok = !diagnostics.iter().any(|d| d.severity == "error");
     let inferred_single_top = if req.top.is_none() && check_ok && elaborated.design.tops.len() == 1
     {
@@ -607,7 +623,7 @@ pub fn design_from_compiled(compiled: &CompiledDesign, req: &Request) -> Design 
             black_box_modules: stub_modules,
             black_box_instances: Vec::new(),
             blast_memories_up_to: None,
-            skip_initial_checks: req.skip_initial_checks,
+            skip_initial_checks: req.skip_initial_checks || req.verify_initial_checks,
             isunknown_is_false: req.isunknown_is_false,
             bbox_mul_width: req.bbox_mul_width,
             bbox_array_words: req.bbox_array_words,
@@ -625,6 +641,14 @@ pub fn design_from_compiled(compiled: &CompiledDesign, req: &Request) -> Design 
                     false,
                     false,
                 );
+                if req.verify_initial_checks {
+                    let _ = crate::ieee_extra::initial_time0_checks(
+                        &compiled.compilation,
+                        &compiled.elaborated.design,
+                        &mut nl,
+                        req,
+                    );
+                }
                 crate::immediate_checks(compiled.compilation.trees(), &nl, &mut properties);
             }
             LowerOutcome::Unsupported(ds) => {
@@ -727,7 +751,7 @@ pub fn lower_from_compiled_cancel(
         black_box_modules: req.black_box_modules.clone(),
         black_box_instances: req.black_box_instances.clone(),
         blast_memories_up_to: Some(crate::BLAST_WORDS),
-        skip_initial_checks: req.skip_initial_checks,
+        skip_initial_checks: req.skip_initial_checks || req.verify_initial_checks,
         isunknown_is_false: req.isunknown_is_false,
         bbox_mul_width: req.bbox_mul_width,
         bbox_array_words: req.bbox_array_words,

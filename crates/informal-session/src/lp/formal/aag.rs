@@ -17,7 +17,7 @@ use informal_upf::{PowerDomainId, ResolvedPowerIntent};
 
 use super::iso_ret_models::{build_pa_model, PaMode, PaModel};
 use super::pa_instrument::{inject_lp_domain_trace_signals, sanitize_sym};
-use super::power_expr::{extract_domain_controls, normalize_sva_signal, BoolExpr};
+use super::power_expr::{extract_domain_controls, normalize_sva_signal, switch_on_expr, BoolExpr};
 use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::lp::rules::lookup_rule;
 use crate::lp::static_rtl::assign_cell_domains;
@@ -263,6 +263,79 @@ pub fn run_aag(
         }
     }
 
+    // 2b. UPF 3.1 staggered power-switch ramp / inrush current budget assertions (`set_inrush_limit`).
+    for rule in &resolved.intent.inrush_limits {
+        let mut ramp_terms: Vec<(String, u64)> = Vec::new();
+        for sw in &resolved.intent.power_switches {
+            let sw_leaf = sw.name.rsplit('/').next().unwrap_or(&sw.name);
+            let matches_sw = rule.switches.is_empty()
+                || rule.switches.iter().any(|r| {
+                    let rl = r.trim_start_matches('/');
+                    sw.name == *r || sw.name == rl || sw_leaf == rl
+                });
+            let matches_dom = rule.domains.is_empty()
+                || rule.domains.iter().any(|d| {
+                    resolved.resolve_domain(d, &rule.scope)
+                        == resolved.resolve_domain(&sw.domain, &sw.scope)
+                });
+            if !matches_sw || !matches_dom {
+                continue;
+            }
+            let Some(on_e) = switch_on_expr(sw) else {
+                continue;
+            };
+            let on_sva = on_e.to_sva(&sw.scope, top_ref);
+            let ack_sva = sw
+                .ack_ports
+                .iter()
+                .find(|(_, sig)| !sig.is_empty())
+                .map(|(_, sig)| normalize_sva_signal(sig, &sw.scope, top_ref));
+            let ramp_sva = match ack_sva {
+                Some(ack) => format!("(({on_sva}) && !({ack}))"),
+                None => format!("$rose({on_sva})"),
+            };
+            let cur_ua = rule
+                .switch_currents_ua
+                .get(&sw.name)
+                .or_else(|| rule.switch_currents_ua.get(sw_leaf))
+                .copied()
+                .or(sw.inrush_current_ua)
+                .unwrap_or(1_000);
+            ramp_terms.push((ramp_sva, cur_ua));
+        }
+
+        if ramp_terms.is_empty() {
+            continue;
+        }
+        let rname = sanitize_sym(&rule.name);
+        if let Some(max_c) = rule.max_concurrent {
+            let sum = ramp_terms
+                .iter()
+                .map(|(r, _)| format!("(({r}) ? 16'd1 : 16'd0)"))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            try_add(
+                s,
+                Kind::Assert,
+                format!("lp_inrush_concurrent_{rname}"),
+                format!("(({sum}) <= 16'd{max_c})"),
+            );
+        }
+        if let Some(max_ua) = rule.max_current_ua {
+            let sum = ramp_terms
+                .iter()
+                .map(|(r, ua)| format!("(({r}) ? 32'd{ua} : 32'd0)"))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            try_add(
+                s,
+                Kind::Assert,
+                format!("lp_inrush_current_{rname}"),
+                format!("(({sum}) <= 32'd{max_ua})"),
+            );
+        }
+    }
+
     // 3. Prove SVA AAG properties in `LowPower`.
     if !added_indices.is_empty() {
         s.prove(&added_indices)
@@ -301,6 +374,8 @@ pub fn run_aag(
             if kind == Kind::Assert && matches!(status_clone, Status::Cex { .. }) {
                 let rule_id = if prop_name.contains("lp_pst_no_illegal_") {
                     "LP_PST_ILLEGAL_REACHED"
+                } else if prop_name.contains("lp_inrush_") {
+                    "LP_INRUSH_BUDGET"
                 } else {
                     "LP_PMU_SEQ_FAIL"
                 };

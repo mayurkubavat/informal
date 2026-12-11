@@ -7,7 +7,8 @@ use informal_tcl::Value;
 use crate::expr_bv::qualify_logic_expr_in_scope;
 use crate::ir::{
     split_tcl_list, AppliesTo, ClampValue, DeferredOp, DesignAttribute, InterfaceCellRule,
-    PortAttribute, RepeaterStrategy, RetId, RetentionStrategy, Sense, UpfLoc, UpfVersion,
+    PortAttribute, RepeaterStrategy, RetId, RetentionStrategy, Sense, SimCorruptionControl, UpfLoc,
+    UpfVersion,
 };
 
 use super::eval::{loc_err, parse_bool_literal, resolve_scope_arg, UpfArgs, UpfEvalState};
@@ -590,4 +591,78 @@ pub(crate) fn cmd_use_interface_cell(
         loc,
     });
     Ok(Value::Str(name))
+}
+
+/// IEEE 1801-2018 (UPF 3.1) `sim_corruption_control`: enables or disables
+/// power-down corruption simulation/verification per domain or element list.
+pub(crate) fn cmd_sim_corruption_control(
+    st: &mut UpfEvalState,
+    a: &[String],
+    loc: Option<UpfLoc>,
+) -> Result<Value, String> {
+    let args = UpfArgs::parse(
+        a,
+        &[("-domain", 1), ("-elements", 1), ("-exclude_elements", 1)],
+        &["-enable", "-disable", "-transitive"],
+        &[],
+        &mut st.intent,
+        loc.clone(),
+    )?;
+    args.check_max_pos(1)?;
+    let has_enable_flag = args.bool_val("-enable")?.unwrap_or(false);
+    let has_disable_flag = args.bool_val("-disable")?.unwrap_or(false);
+    if has_enable_flag && has_disable_flag {
+        return Err(loc_err(
+            loc.as_ref(),
+            "sim_corruption_control: cannot specify both -enable and -disable",
+        ));
+    }
+    let enable = if has_enable_flag {
+        true
+    } else if has_disable_flag {
+        false
+    } else if let Some(pos) = args.pos.first() {
+        match pos.trim().to_ascii_lowercase().as_str() {
+            "enable" | "on" | "true" | "1" => true,
+            "disable" | "off" | "false" | "0" => false,
+            _ => {
+                return Err(loc_err(
+                    loc.as_ref(),
+                    &format!(
+                        "sim_corruption_control: expected enable|disable|true|false, got `{pos}`"
+                    ),
+                ));
+            }
+        }
+    } else {
+        return Err(loc_err(
+            loc.as_ref(),
+            "sim_corruption_control: missing enable/disable mode (use `enable`/`disable` or `-enable`/`-disable`)",
+        ));
+    };
+
+    let domain = args.val("-domain").map(|d| st.qualify_ref(d));
+    let elements: Vec<String> = args
+        .all("-elements")
+        .flat_map(|v| st.qualify_list(&v[0]))
+        .collect();
+    let exclude_elements: Vec<String> = args
+        .all("-exclude_elements")
+        .flat_map(|v| st.qualify_list(&v[0]))
+        .collect();
+    let transitive = args.bool_val("-transitive")?.unwrap_or(false);
+    let order = st.next_order();
+    st.intent
+        .sim_corruption_controls
+        .push(SimCorruptionControl {
+            scope: st.current_scope.clone(),
+            domain,
+            elements,
+            exclude_elements,
+            enable,
+            transitive,
+            precedence_order: order,
+            loc,
+        });
+    Ok(Value::Str(if enable { "1" } else { "0" }.to_string()))
 }

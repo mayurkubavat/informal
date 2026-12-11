@@ -33,9 +33,9 @@ informal-car = { path = "crates/informal-car" }
 informal-ic3 = { path = "crates/informal-ic3" }
 informal-swarm = { path = "crates/informal-swarm" }
 informal-svlang = { path = "crates/informal-svlang" }
-svlang = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.8.0" }
-svlang-lint = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.8.0" }
-svlang-model = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.8.0" }
+svlang = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.9.0" }
+svlang-lint = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.9.0" }
+svlang-model = { git = "https://github.com/mayurkubavat/svlang.git", tag = "v0.9.0" }
 informal-bitwuzla = { path = "crates/informal-bitwuzla" }
 informal-mcp = { path = "crates/informal-mcp" }
 informal-upf = { path = "crates/informal-upf" }

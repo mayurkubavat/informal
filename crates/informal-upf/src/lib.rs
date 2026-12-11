@@ -33,13 +33,13 @@ pub use ir::{
     escape_glob, escape_glob_brackets, escape_rtl_brackets, glob, is_glob_char_class,
     normalize_scope, parse_uv_scalar, qualify_name, qualify_ref, qualify_signal_ref,
     split_tcl_list, strip_outer_braces, AppliesTo, ClampValue, DeferredOp, DesignAttribute,
-    DiagSeverity, IllegalStateCombination, InterfaceCellRule, IsoId, IsolationStrategy,
-    LevelShifterStrategy, LsId, LsRule, PortAttribute, PortStateDef, PowerDomain, PowerDomainId,
-    PowerIntent, PowerStateDef, PowerSwitchDef, PowerSwitchId, PstId, PstRow, PstTable,
-    RepeaterStrategy, RetId, RetentionStrategy, Sense, SimState, StrategyLocation, SupplyDirection,
-    SupplyEquivalence, SupplyNet, SupplyNetId, SupplyPort, SupplyPortId, SupplyRailState,
-    SupplySet, SupplySetId, SwitchStateExpr, UpfDiag, UpfLoc, UpfVersion, VoltageSpec,
-    DEFAULT_VOLTAGE_TOL_UV, UV_PER_VOLT,
+    DiagSeverity, IllegalStateCombination, InrushLimitRule, InterfaceCellRule, IsoId,
+    IsolationStrategy, LevelShifterStrategy, LsId, LsRule, PortAttribute, PortStateDef,
+    PowerDomain, PowerDomainId, PowerIntent, PowerStateDef, PowerSwitchDef, PowerSwitchId, PstId,
+    PstRow, PstTable, RepeaterStrategy, RetId, RetentionStrategy, Sense, SimCorruptionControl,
+    SimState, StrategyLocation, SupplyDirection, SupplyEquivalence, SupplyNet, SupplyNetId,
+    SupplyPort, SupplyPortId, SupplyRailState, SupplySet, SupplySetId, SwitchStateExpr, UpfDiag,
+    UpfLoc, UpfVersion, VoltageSpec, DEFAULT_VOLTAGE_TOL_UV, UV_PER_VOLT,
 };
 pub use pst::{sat_backend_name, LsRequirement, PstSat, PstWitness, SupplyLogicConstraint};
 pub use resolve::{

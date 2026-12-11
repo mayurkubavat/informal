@@ -109,6 +109,10 @@ multi_driver_struct a_data b3850c73e381df53 lines=54 state=4 input=3 bad=1 const
 multi_driver_struct a_comb 0edbcf106312d353 lines=54 state=4 input=3 bad=1 constraint=1 justice=0
 oob_read a_oob 7d0ad8518ccf85b5 lines=30 state=0 input=3 bad=1 constraint=0 justice=0
 oob_write a_oob 4821c06c20c90f92 lines=37 state=0 input=2 bad=1 constraint=0 justice=0
+packed_range_cast packed_range_cast.a_width_cast 6aa18dafd0128332 lines=126 state=12 input=4 bad=1 constraint=1 justice=0
+packed_range_cast packed_range_cast.a_signed_cast 6e6dc73d34b56422 lines=126 state=12 input=4 bad=1 constraint=1 justice=0
+packed_range_cast packed_range_cast.a_struct_cast 91196bfb56440c6f lines=126 state=12 input=4 bad=1 constraint=1 justice=0
+packed_range_cast packed_range_cast.a_signed_cex 381ddfd0cfc815eb lines=126 state=12 input=4 bad=1 constraint=1 justice=0
 rtl_assume rtl_assume.u.a_in fb68a65f1b8f8299 lines=59 state=4 input=4 bad=1 constraint=2 justice=0
 rtl_assume rtl_assume.u.a_free 34c0ce11ae73c766 lines=59 state=4 input=4 bad=1 constraint=2 justice=0
 rtl_assume x_low f232219494f07819 lines=59 state=4 input=4 bad=1 constraint=2 justice=0

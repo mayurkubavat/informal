@@ -44,10 +44,12 @@ pub(crate) fn driver(req: &Request) -> svlang::Driver {
     d
 }
 
-/// For the two constructs a user may choose to have left out: how.
+/// For constructs a user may choose to lower under a 2-state assumption: how.
 pub(crate) fn hint(message: &str) -> &'static str {
     if message.contains("$isunknown") {
         " (`set_lowering isunknown_is_false on` lowers $isunknown as 0)"
+    } else if message.contains("$countbits with x/z") {
+        " (`set_lowering isunknown_is_false on` treats x/z control bits as matching 0 bits)"
     } else if message.contains("immediate assertion on a non-constant value inside initial block") {
         " (`set_lowering skip_initial_checks on` leaves such checks out)"
     } else {
@@ -63,9 +65,6 @@ pub(crate) fn show(d: &NetlistDiag) -> String {
     }
 }
 
-/// Compile the concurrent properties written in the RTL into checks, and
-/// list them: each with its full hierarchical name, and why not when it
-/// uses an operator svlang does not compile yet.
 /// How properties are compiled: the cycles in reset whose attempts are left
 /// out, for every clock and for one clock and edge.
 fn property_options(
@@ -573,6 +572,9 @@ pub(crate) fn model_cancel(
             let _ =
                 nl.compile_external_properties_with_trees(comp.trees(), design, &ext, &cov_opts);
         }
+    }
+    if req.verify_initial_checks {
+        crate::ieee_extra::initial_time0_checks(comp, design, &mut nl, req).map_err(|e| vec![e])?;
     }
     // The labelled immediate assertions are targets of the model too, under
     // their labels (the ones that cannot be listed were reported at compile).

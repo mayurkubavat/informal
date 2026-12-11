@@ -269,6 +269,88 @@ pub fn run_stage1(resolved: &ResolvedPowerIntent, sat: &mut PstSat) -> Vec<LpVio
         }
     }
 
+    // 7. UPF 3.1 `sim_corruption_control` target validation & audit note.
+    for ctrl in &resolved.intent.sim_corruption_controls {
+        if let Some(ref dom) = ctrl.domain {
+            if resolved.resolve_domain(dom, &ctrl.scope).is_none() {
+                push_violation(
+                    &mut out,
+                    &mut seen,
+                    "UPF_UNRESOLVED_TARGET",
+                    LpSeverity::Error,
+                    Some(dom.clone()),
+                    None,
+                    dom.clone(),
+                    format!("sim_corruption_control: unresolved domain `{dom}`"),
+                    ctrl.loc.clone(),
+                );
+            }
+        }
+        let target_desc = ctrl
+            .domain
+            .clone()
+            .or_else(|| ctrl.elements.first().cloned())
+            .unwrap_or_else(|| "<global>".to_string());
+        push_violation(
+            &mut out,
+            &mut seen,
+            "UPF_SIM_CORRUPTION_CONTROL",
+            LpSeverity::Note,
+            ctrl.domain.clone(),
+            None,
+            target_desc.clone(),
+            format!(
+                "sim_corruption_control {} for `{target_desc}`",
+                if ctrl.enable { "enabled" } else { "disabled" }
+            ),
+            ctrl.loc.clone(),
+        );
+    }
+
+    // 8. UPF 3.1 `set_inrush_limit` target validation.
+    for rule in &resolved.intent.inrush_limits {
+        for dom in &rule.domains {
+            if resolved.resolve_domain(dom, &rule.scope).is_none() {
+                push_violation(
+                    &mut out,
+                    &mut seen,
+                    "UPF_UNRESOLVED_TARGET",
+                    LpSeverity::Error,
+                    Some(dom.clone()),
+                    None,
+                    dom.clone(),
+                    format!(
+                        "set_inrush_limit `{}`: unresolved domain `{dom}`",
+                        rule.name
+                    ),
+                    rule.loc.clone(),
+                );
+            }
+        }
+        for sw_ref in &rule.switches {
+            let found = resolved.intent.power_switches.iter().any(|sw| {
+                sw.name == *sw_ref
+                    || sw.name.rsplit('/').next() == Some(sw_ref.trim_start_matches('/'))
+            });
+            if !found {
+                push_violation(
+                    &mut out,
+                    &mut seen,
+                    "UPF_UNRESOLVED_TARGET",
+                    LpSeverity::Error,
+                    None,
+                    None,
+                    sw_ref.clone(),
+                    format!(
+                        "set_inrush_limit `{}`: unresolved power switch `{sw_ref}`",
+                        rule.name
+                    ),
+                    rule.loc.clone(),
+                );
+            }
+        }
+    }
+
     out
 }
 

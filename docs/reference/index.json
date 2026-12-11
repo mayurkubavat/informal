@@ -3095,6 +3095,119 @@
       ],
       "summary": "Return Tcl list of properties filtered by type and status",
       "usage": "get_props [-type assert|assume|cover] [-status S]"
+    },
+    {
+      "category": "design_setup",
+      "equivalent": "Alias: `load_sdc`",
+      "example": "read_sdc -mode func -apply chip_func.sdc",
+      "flavor": "common",
+      "ignored_options": [],
+      "name": "read_sdc",
+      "notes": "Supports create_clock, create_generated_clock, set_clock_groups, set_input_delay, set_output_delay, set_false_path, set_multicycle_path, and set_case_analysis.",
+      "options": [
+        {
+          "desc": "Target timing/constraint mode (default `func`)",
+          "flag": "-mode <name>"
+        },
+        {
+          "desc": "Immediately apply clock period ratios and case-analysis constraints to the session",
+          "flag": "-apply"
+        }
+      ],
+      "summary": "Load an SDC 2.1 timing/clock constraint file into a named mode overlay",
+      "usage": "read_sdc [-mode <func|scan|mbist|...>] [-apply] <file.sdc>"
+    },
+    {
+      "category": "design_setup",
+      "equivalent": "Alias: `read_sdc`",
+      "example": "load_sdc -mode scan chip_scan.sdc",
+      "flavor": "common",
+      "ignored_options": [],
+      "name": "load_sdc",
+      "notes": "",
+      "options": [
+        {
+          "desc": "Target timing/constraint mode (default `func`)",
+          "flag": "-mode <name>"
+        },
+        {
+          "desc": "Immediately apply clock period ratios and case-analysis constraints to the session",
+          "flag": "-apply"
+        }
+      ],
+      "summary": "Load an SDC 2.1 timing/clock constraint file (alias for `read_sdc`)",
+      "usage": "load_sdc [-mode <func|scan|mbist|...>] [-apply] <file.sdc>"
+    },
+    {
+      "category": "design_setup",
+      "equivalent": null,
+      "example": "set_sdc_mode scan -apply",
+      "flavor": "common",
+      "ignored_options": [],
+      "name": "set_sdc_mode",
+      "notes": "With no arguments, returns the current active SDC mode name.",
+      "options": [
+        {
+          "desc": "Apply mode clocks and set_case_analysis assumptions to the session (default)",
+          "flag": "-apply"
+        },
+        {
+          "desc": "Switch active mode metadata without altering session clocks or assumptions",
+          "flag": "-no_apply"
+        }
+      ],
+      "summary": "Switch active SDC mode overlay (`func`, `scan`, `mbist`, ...) and apply its clocks/constraints",
+      "usage": "set_sdc_mode [<mode>] [-apply|-no_apply]"
+    },
+    {
+      "category": "design_setup",
+      "equivalent": null,
+      "example": "report_sdc -json",
+      "flavor": "common",
+      "ignored_options": [],
+      "name": "report_sdc",
+      "notes": "",
+      "options": [
+        {
+          "desc": "Inspect one specific SDC mode instead of the active mode",
+          "flag": "-mode <name>"
+        },
+        {
+          "desc": "Emit structured JSON instead of a one-line summary",
+          "flag": "-json"
+        }
+      ],
+      "summary": "Report loaded SDC 2.1 constraints and multi-mode overlays",
+      "usage": "report_sdc [-mode <name>] [-json]"
+    },
+    {
+      "category": "formal_apps",
+      "equivalent": null,
+      "example": "load_overlay design_graph.json",
+      "flavor": "common",
+      "ignored_options": [],
+      "name": "load_overlay",
+      "notes": "Unifies RTL, CSR/RDL/IP-XACT, UPF, and multi-mode SDC artifacts and returns the merged DesignGraph JSON.",
+      "options": [],
+      "summary": "Ingest a DesignGraph (`design_graph/1`) multi-domain JSON overlay with SHA-256 provenance",
+      "usage": "load_overlay <design_graph.json>"
+    },
+    {
+      "category": "formal_apps",
+      "equivalent": null,
+      "example": "report_overlay -json",
+      "flavor": "common",
+      "ignored_options": [],
+      "name": "report_overlay",
+      "notes": "",
+      "options": [
+        {
+          "desc": "Emit the full `design_graph/1` JSON document including provenance digests and cross-links",
+          "flag": "-json"
+        }
+      ],
+      "summary": "Export the live unified DesignGraph (`design_graph/1`) overlay and provenance graph",
+      "usage": "report_overlay [-json]"
     }
   ],
   "version": "0.1.0"

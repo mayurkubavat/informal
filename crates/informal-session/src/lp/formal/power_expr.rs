@@ -370,7 +370,7 @@ fn switch_port_map(sw: &PowerSwitchDef) -> BTreeMap<String, String> {
     map
 }
 
-fn switch_on_expr(sw: &PowerSwitchDef) -> Option<BoolExpr> {
+pub(crate) fn switch_on_expr(sw: &PowerSwitchDef) -> Option<BoolExpr> {
     let map = switch_port_map(sw);
     let mut exprs = Vec::new();
     for st in &sw.on_states {

@@ -26,6 +26,7 @@ pub mod help;
 mod lp;
 mod props;
 mod prove_cmd;
+mod sdc_overlay;
 mod tasks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,6 +469,12 @@ const COMMON: &[(&str, Body)] = &[
     ("set_lp_waiver", lp::set_lp_waiver),
     ("compare_upf", lp::compare_upf),
     ("check_lpv", lp::check_lpv),
+    ("read_sdc", sdc_overlay::read_sdc),
+    ("load_sdc", sdc_overlay::read_sdc),
+    ("set_sdc_mode", sdc_overlay::set_sdc_mode),
+    ("report_sdc", sdc_overlay::report_sdc),
+    ("load_overlay", sdc_overlay::load_overlay),
+    ("report_overlay", sdc_overlay::report_overlay),
 ];
 
 const JG: &[(&str, Body)] = &[

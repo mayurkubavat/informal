@@ -384,6 +384,18 @@ pub const RULES: &[LpRuleMeta] = &[
         default_severity: LpSeverity::Error,
         summary: "Power-aware RTL+UPF vs Netlist+UPF equivalence check found clamp or logic mismatch",
     },
+    LpRuleMeta {
+        id: "UPF_SIM_CORRUPTION_CONTROL",
+        stage: LpStage::Upf,
+        default_severity: LpSeverity::Note,
+        summary: "UPF 3.1 sim_corruption_control directive modifies power-down corruption modeling",
+    },
+    LpRuleMeta {
+        id: "LP_INRUSH_BUDGET",
+        stage: LpStage::Formal,
+        default_severity: LpSeverity::Error,
+        summary: "Simultaneous power-switch ramp exceeds UPF 3.1 inrush current or concurrency limit",
+    },
 ];
 
 pub fn lookup_rule(id: &str) -> Option<&'static LpRuleMeta> {

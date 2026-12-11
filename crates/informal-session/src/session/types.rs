@@ -367,6 +367,10 @@ pub struct Design {
     /// `initial` blocks are left out of the model, not reported as
     /// unsupported.
     pub skip_initial_checks: bool,
+    /// `set_lowering verify_initial_checks on`: immediate assertions/assumptions/
+    /// covers in `initial` blocks are formally checked at cycle 0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verify_initial_checks: bool,
     /// `set_lowering isunknown_is_false on`: `$isunknown(x)` is 0 in the
     /// model, not reported as unsupported.
     pub isunknown_is_false: bool,
@@ -475,6 +479,12 @@ pub struct Session {
     /// Low-Power Verification (`lp_static` / `lp_formal`) state (`load_upf`, `check_lp`).
     #[serde(default, skip_serializing_if = "crate::lp::LpState::is_empty")]
     pub lp: crate::lp::LpState,
+    /// Native SDC 2.1 multi-mode timing/clock constraint state (`read_sdc`, `set_sdc_mode`).
+    #[serde(skip)]
+    pub sdc: crate::sdc::SdcState,
+    /// DesignGraph multi-domain overlay & provenance state (`load_overlay`, `report_overlay`).
+    #[serde(skip)]
+    pub overlay: crate::overlay::OverlayState,
     /// Provenance of helper assumptions created via `assume -from_assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumed_from_assert: Vec<String>,

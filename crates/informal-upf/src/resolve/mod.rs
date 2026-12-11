@@ -313,4 +313,44 @@ impl ResolvedPowerIntent {
         }
         None
     }
+
+    /// Evaluates IEEE 1801-2018 (UPF 3.1) `sim_corruption_control` directives in
+    /// declaration precedence order for `(pd_id, element_path)`.
+    /// Returns `true` if corruption is explicitly disabled for this domain/element.
+    pub fn is_corruption_disabled(&self, pd_id: PowerDomainId, element_path: Option<&str>) -> bool {
+        if self.intent.sim_corruption_controls.is_empty() {
+            return false;
+        }
+        let mut sorted: Vec<&crate::ir::SimCorruptionControl> =
+            self.intent.sim_corruption_controls.iter().collect();
+        sorted.sort_by_key(|r| r.precedence_order);
+
+        let norm_elem = element_path.map(|e| e.trim_start_matches('/').replace('.', "/"));
+        let mut enabled = true;
+        for rule in sorted {
+            let domain_matches = match rule.domain.as_deref() {
+                Some(d) => lookup_scoped(&self.domain_by_name, d, &rule.scope) == Some(pd_id),
+                None => true,
+            };
+            if !domain_matches {
+                continue;
+            }
+            if let Some(ref elem) = norm_elem {
+                if !rule.exclude_elements.is_empty()
+                    && matches_any_element_in_scope(&rule.exclude_elements, &rule.scope, elem)
+                {
+                    continue;
+                }
+                if !rule.elements.is_empty()
+                    && !matches_any_element_in_scope(&rule.elements, &rule.scope, elem)
+                {
+                    continue;
+                }
+            } else if !rule.elements.is_empty() {
+                continue;
+            }
+            enabled = rule.enable;
+        }
+        !enabled
+    }
 }

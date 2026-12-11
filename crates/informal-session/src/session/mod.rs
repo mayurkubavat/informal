@@ -75,6 +75,8 @@ impl Session {
             sec: crate::sec::SecState::default(),
             ag: crate::ag::AgState::default(),
             lp: crate::lp::LpState::default(),
+            sdc: crate::sdc::SdcState::default(),
+            overlay: crate::overlay::OverlayState::default(),
             assumed_from_assert: Vec::new(),
             counter_abstractions: Vec::new(),
             prove_bound: None,

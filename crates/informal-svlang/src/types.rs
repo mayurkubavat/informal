@@ -423,6 +423,10 @@ pub struct Request {
     /// otherwise not supported. Only those checks are not made; the
     /// design's behaviour is the same. Off unless the user asks.
     pub skip_initial_checks: bool,
+    /// Formally verify immediate assertions/assumptions/covers inside `initial`
+    /// blocks at cycle 0 (`set_lowering verify_initial_checks on`) by gating
+    /// them with a time-0 one-shot state (`init=1, next=0`).
+    pub verify_initial_checks: bool,
     /// Lower `$isunknown(x)` as 0, since the model has no unknown value;
     /// it is otherwise not supported. A check such as `assert
     /// (!$isunknown(x))` then always holds and says nothing about the

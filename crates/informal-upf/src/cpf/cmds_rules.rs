@@ -172,6 +172,7 @@ pub(crate) fn cmd_create_power_switch_rule(
         off_states,
         error_states: Vec::new(),
         mapped_cells: Vec::new(),
+        inrush_current_ua: None,
         loc,
     });
     st.cpf_state.finalized = false;

@@ -85,18 +85,23 @@ pub(super) fn set_lowering(s: &mut Session, a: &[String]) -> Result<Value, Strin
     // unless the user says to leave them out. Nothing is on by default.
     let state = |on: bool| if on { "on" } else { "off" };
     let Some(name) = a.get(1) else {
-        return Ok(Value::from(format!(
+        let mut msg = format!(
             "skip_initial_checks {} isunknown_is_false {}",
             state(s.design.skip_initial_checks),
             state(s.design.isunknown_is_false)
-        )));
+        );
+        if s.design.verify_initial_checks {
+            msg.push_str(" verify_initial_checks on");
+        }
+        return Ok(Value::from(msg));
     };
     let option = match name.as_str() {
         "skip_initial_checks" => &mut s.design.skip_initial_checks,
+        "verify_initial_checks" => &mut s.design.verify_initial_checks,
         "isunknown_is_false" => &mut s.design.isunknown_is_false,
         _ => {
             return Err(format!(
-            "set_lowering: unknown option {name}; options: skip_initial_checks, isunknown_is_false"
+            "set_lowering: unknown option {name}; options: skip_initial_checks, verify_initial_checks, isunknown_is_false"
         ))
         }
     };

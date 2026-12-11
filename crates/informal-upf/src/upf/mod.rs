@@ -802,6 +802,18 @@ pub(crate) fn register_upf_commands(
     register_cmd(
         interp,
         state,
+        "::upf::sim_corruption_control",
+        cmds_ret_psw_port::cmd_sim_corruption_control,
+    );
+    register_cmd(
+        interp,
+        state,
+        "::upf::set_inrush_limit",
+        cmds_supply::cmd_set_inrush_limit,
+    );
+    register_cmd(
+        interp,
+        state,
         "::upf::find_objects",
         finder::cmd_find_objects,
     );

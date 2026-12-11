@@ -235,6 +235,27 @@ pub(super) fn summary() -> Value {
                     &["properties", "cut_points", "pending_proposals"],
                 ),
             ),
+            (
+                "sdc",
+                obj(
+                    &[
+                        ("active_mode", s("Active SDC timing/constraint mode")),
+                        ("modes", list(s(""), "Loaded SDC constraint modes")),
+                    ],
+                    &["active_mode", "modes"],
+                ),
+            ),
+            (
+                "overlay",
+                obj(
+                    &[
+                        ("schema", s("DesignGraph multi-domain overlay schema")),
+                        ("sources", n("Number of provenance-tracked source artifacts")),
+                        ("cross_links", n("Number of cross-domain links")),
+                    ],
+                    &["schema", "sources", "cross_links"],
+                ),
+            ),
         ],
         &["schema", "mode", "elaborated", "properties", "ai"],
     )

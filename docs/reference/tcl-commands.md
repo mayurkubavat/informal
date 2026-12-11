@@ -14,11 +14,11 @@ Complete reference for all commands available in `informal shell`, generated dir
 
 ## Contents by Category
 
-- **Design Setup (Analyze, Elaborate, Clocks, Reset, Blackbox)** (14 commands)
+- **Design Setup (Analyze, Elaborate, Clocks, Reset, Blackbox)** (18 commands)
 - **Properties, Cut Points, and Tasks** (12 commands)
 - **Proving, Engines, and Reporting** (22 commands)
 - **Debugging, Complexity, and Abstraction** (12 commands)
-- **Formal Apps** (15 commands)
+- **Formal Apps** (17 commands)
 - **Environment, Vacuity, Lowering, and Proof Cache** (6 commands)
 - **Shell Utilities** (5 commands)
 
@@ -325,6 +325,82 @@ sim_save_reset
 
 ```tcl
 sim_save_reset
+```
+
+### `read_sdc` (`common`)
+
+Load an SDC 2.1 timing/clock constraint file into a named mode overlay
+
+```tcl
+read_sdc [-mode <func|scan|mbist|...>] [-apply] <file.sdc>
+```
+
+| Option | Description |
+| --- | --- |
+| `-mode <name>` | Target timing/constraint mode (default `func`) |
+| `-apply` | Immediately apply clock period ratios and case-analysis constraints to the session |
+
+**Cross-flavor equivalent:** Alias: `load_sdc`
+
+**Notes:** Supports create_clock, create_generated_clock, set_clock_groups, set_input_delay, set_output_delay, set_false_path, set_multicycle_path, and set_case_analysis.
+
+```tcl
+read_sdc -mode func -apply chip_func.sdc
+```
+
+### `load_sdc` (`common`)
+
+Load an SDC 2.1 timing/clock constraint file (alias for `read_sdc`)
+
+```tcl
+load_sdc [-mode <func|scan|mbist|...>] [-apply] <file.sdc>
+```
+
+| Option | Description |
+| --- | --- |
+| `-mode <name>` | Target timing/constraint mode (default `func`) |
+| `-apply` | Immediately apply clock period ratios and case-analysis constraints to the session |
+
+**Cross-flavor equivalent:** Alias: `read_sdc`
+
+```tcl
+load_sdc -mode scan chip_scan.sdc
+```
+
+### `set_sdc_mode` (`common`)
+
+Switch active SDC mode overlay (`func`, `scan`, `mbist`, ...) and apply its clocks/constraints
+
+```tcl
+set_sdc_mode [<mode>] [-apply|-no_apply]
+```
+
+| Option | Description |
+| --- | --- |
+| `-apply` | Apply mode clocks and set_case_analysis assumptions to the session (default) |
+| `-no_apply` | Switch active mode metadata without altering session clocks or assumptions |
+
+**Notes:** With no arguments, returns the current active SDC mode name.
+
+```tcl
+set_sdc_mode scan -apply
+```
+
+### `report_sdc` (`common`)
+
+Report loaded SDC 2.1 constraints and multi-mode overlays
+
+```tcl
+report_sdc [-mode <name>] [-json]
+```
+
+| Option | Description |
+| --- | --- |
+| `-mode <name>` | Inspect one specific SDC mode instead of the active mode |
+| `-json` | Emit structured JSON instead of a one-line summary |
+
+```tcl
+report_sdc -json
 ```
 
 ## Properties, Cut Points, and Tasks
@@ -1693,6 +1769,36 @@ check_lpv [-stage upf|rtl|design|netlist|pg|formal|all] [-prove_corruption] [-pr
 
 ```tcl
 check_lpv -stage formal
+```
+
+### `load_overlay` (`common`)
+
+Ingest a DesignGraph (`design_graph/1`) multi-domain JSON overlay with SHA-256 provenance
+
+```tcl
+load_overlay <design_graph.json>
+```
+
+**Notes:** Unifies RTL, CSR/RDL/IP-XACT, UPF, and multi-mode SDC artifacts and returns the merged DesignGraph JSON.
+
+```tcl
+load_overlay design_graph.json
+```
+
+### `report_overlay` (`common`)
+
+Export the live unified DesignGraph (`design_graph/1`) overlay and provenance graph
+
+```tcl
+report_overlay [-json]
+```
+
+| Option | Description |
+| --- | --- |
+| `-json` | Emit the full `design_graph/1` JSON document including provenance digests and cross-links |
+
+```tcl
+report_overlay -json
 ```
 
 ## Environment, Vacuity, Lowering, and Proof Cache

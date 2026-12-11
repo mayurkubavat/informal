@@ -228,6 +228,8 @@ pub struct PowerSwitchDef {
     pub off_states: Vec<SwitchStateExpr>,
     pub error_states: Vec<SwitchStateExpr>,
     pub mapped_cells: Vec<String>,
+    #[serde(default)]
+    pub inrush_current_ua: Option<u64>,
     pub loc: Option<UpfLoc>,
 }
 
@@ -243,5 +245,33 @@ pub struct RepeaterStrategy {
     pub sink_filter: Option<String>,
     pub repeater_supply: Option<String>,
     pub mapped_cells: Vec<String>,
+    pub loc: Option<UpfLoc>,
+}
+
+/// IEEE 1801-2018 (UPF 3.1) `sim_corruption_control` directive enabling or
+/// disabling power-down corruption per power domain or design element.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimCorruptionControl {
+    pub scope: String,
+    pub domain: Option<String>,
+    pub elements: Vec<String>,
+    pub exclude_elements: Vec<String>,
+    pub enable: bool,
+    pub transitive: bool,
+    pub precedence_order: u32,
+    pub loc: Option<UpfLoc>,
+}
+
+/// UPF 3.1 `set_inrush_limit` rule constraining concurrent power-switch ramps
+/// and aggregate simultaneous inrush current (microamps).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InrushLimitRule {
+    pub name: String,
+    pub scope: String,
+    pub switches: Vec<String>,
+    pub domains: Vec<String>,
+    pub max_concurrent: Option<u32>,
+    pub max_current_ua: Option<u64>,
+    pub switch_currents_ua: BTreeMap<String, u64>,
     pub loc: Option<UpfLoc>,
 }

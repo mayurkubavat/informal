@@ -43,6 +43,12 @@ Quick-reference matrix mapping JasperGold (`jg`), VC Formal (`vcf`), and flavor-
 | `set_lp_waiver` | Formal Apps | Add, list, remove, or clear manual low-power rule waivers |
 | `compare_upf` | Formal Apps | Check symbolic domain, PST, and strategy equivalence between two UPF/CPF files |
 | `check_lpv` | Formal Apps | Run low-power verification (concise alias for `check_lp -stage formal`) |
+| `read_sdc` | Design Setup (Analyze, Elaborate, Clocks, Reset, Blackbox) | Load an SDC 2.1 timing/clock constraint file into a named mode overlay |
+| `load_sdc` | Design Setup (Analyze, Elaborate, Clocks, Reset, Blackbox) | Load an SDC 2.1 timing/clock constraint file (alias for `read_sdc`) |
+| `set_sdc_mode` | Design Setup (Analyze, Elaborate, Clocks, Reset, Blackbox) | Switch active SDC mode overlay (`func`, `scan`, `mbist`, ...) and apply its clocks/constraints |
+| `report_sdc` | Design Setup (Analyze, Elaborate, Clocks, Reset, Blackbox) | Report loaded SDC 2.1 constraints and multi-mode overlays |
+| `load_overlay` | Formal Apps | Ingest a DesignGraph (`design_graph/1`) multi-domain JSON overlay with SHA-256 provenance |
+| `report_overlay` | Formal Apps | Export the live unified DesignGraph (`design_graph/1`) overlay and provenance graph |
 
 ## JasperGold (`jg`) Commands
 

@@ -117,6 +117,30 @@
               ],
               "type": "string"
             },
+            "overlay": {
+              "properties": {
+                "cross_links": {
+                  "description": "Number of cross-domain links",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "schema": {
+                  "description": "DesignGraph multi-domain overlay schema",
+                  "type": "string"
+                },
+                "sources": {
+                  "description": "Number of provenance-tracked source artifacts",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "schema",
+                "sources",
+                "cross_links"
+              ],
+              "type": "object"
+            },
             "properties": {
               "properties": {
                 "assert": {
@@ -153,6 +177,26 @@
             "schema": {
               "const": "informal.summary/1",
               "type": "string"
+            },
+            "sdc": {
+              "properties": {
+                "active_mode": {
+                  "description": "Active SDC timing/constraint mode",
+                  "type": "string"
+                },
+                "modes": {
+                  "description": "Loaded SDC constraint modes",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "active_mode",
+                "modes"
+              ],
+              "type": "object"
             },
             "tasks": {
               "description": "Each task: its own properties, assumptions and cut points, proved on its own model",
@@ -363,6 +407,30 @@
           ],
           "type": "string"
         },
+        "overlay": {
+          "properties": {
+            "cross_links": {
+              "description": "Number of cross-domain links",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "schema": {
+              "description": "DesignGraph multi-domain overlay schema",
+              "type": "string"
+            },
+            "sources": {
+              "description": "Number of provenance-tracked source artifacts",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema",
+            "sources",
+            "cross_links"
+          ],
+          "type": "object"
+        },
         "properties": {
           "properties": {
             "assert": {
@@ -399,6 +467,26 @@
         "schema": {
           "const": "informal.summary/1",
           "type": "string"
+        },
+        "sdc": {
+          "properties": {
+            "active_mode": {
+              "description": "Active SDC timing/constraint mode",
+              "type": "string"
+            },
+            "modes": {
+              "description": "Loaded SDC constraint modes",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "active_mode",
+            "modes"
+          ],
+          "type": "object"
         },
         "tasks": {
           "description": "Each task: its own properties, assumptions and cut points, proved on its own model",

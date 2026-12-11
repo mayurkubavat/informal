@@ -1,6 +1,7 @@
 //! Automated CSR / Register-Block Formal Verification App (`check_csr`).
 //!
-//! Ingests **OpenTitan HJSON/JSON**, **CSV**, or **UVM RAL SystemVerilog
+//! Ingests **OpenTitan HJSON/JSON**, **CSV**, **SystemRDL 2.0 (`.rdl`)**,
+//! **IEEE 1685 IP-XACT XML (`.xml`)**, or **UVM RAL SystemVerilog
 //! (`uvm_reg_block` / `uvm_reg`)** register specifications, resolves each
 //! register/field against the elaborated RTL netlist, and populates task `CSR`
 //! (or `-task <name>`) with formal SVA assertions verifying:
@@ -18,6 +19,9 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
+
+pub use crate::ipxact::parse_ipxact_csr;
+pub use crate::rdl::parse_rdl_csr;
 
 pub const DEFAULT_CSR_TASK: &str = "CSR";
 
@@ -657,6 +661,16 @@ pub fn load_csr_into_session(
                 .map_err(|e| format!("check_csr: {}: {e}", path.display()))?;
             parse_csv_csr(&txt)?
         }
+        "rdl" => {
+            let txt = std::fs::read_to_string(path)
+                .map_err(|e| format!("check_csr: {}: {e}", path.display()))?;
+            crate::rdl::parse_rdl_csr(&txt)?
+        }
+        "xml" => {
+            let txt = std::fs::read_to_string(path)
+                .map_err(|e| format!("check_csr: {}: {e}", path.display()))?;
+            crate::ipxact::parse_ipxact_csr(&txt)?
+        }
         _ => {
             let txt = std::fs::read_to_string(path)
                 .map_err(|e| format!("check_csr: {}: {e}", path.display()))?;
@@ -669,6 +683,35 @@ pub fn load_csr_into_session(
             path.display()
         ));
     }
+
+    // Record CSR specification metadata for DesignGraph overlay provenance (OVL-01).
+    let canon_spec = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string();
+    let fmt = match ext.as_str() {
+        "rdl" => "systemrdl",
+        "xml" => "ipxact",
+        "csv" => "csv",
+        "sv" | "svh" => "uvm_ral",
+        _ => "hjson",
+    };
+    s.overlay.csr_records.retain(|r| r.spec_path != canon_spec);
+    s.overlay
+        .csr_records
+        .push(informal_session::overlay::CsrOverlayRecord {
+            spec_path: canon_spec,
+            format: fmt.to_string(),
+            registers: specs
+                .iter()
+                .map(|r| informal_session::overlay::CsrOverlayReg {
+                    name: r.name.clone(),
+                    offset: r.offset,
+                    reg_width: r.reg_width,
+                    fields: r.fields.iter().map(|f| f.name.clone()).collect(),
+                })
+                .collect(),
+        });
 
     let top = s.design.top.clone().unwrap_or_default();
     let top_prefix = format!("{top}.");

@@ -313,6 +313,7 @@ pub(crate) fn cmd_create_power_switch(
             ("-off_state", 1),
             ("-error_state", 1),
             ("-ack_delay", 1),
+            ("-inrush_current", 1),
         ],
         &[],
         &[("-name_prefix", 1), ("-name_suffix", 1)],
@@ -408,6 +409,11 @@ pub(crate) fn cmd_create_power_switch(
         error_states.push(parse_switch_state(&v[0], false)?);
     }
 
+    let inrush_current_ua = match args.val("-inrush_current") {
+        Some(raw_i) => Some(parse_current_ua(raw_i).map_err(|e| loc_err(loc.as_ref(), &e))?),
+        None => None,
+    };
+
     let id = PowerSwitchId(st.intent.power_switches.len() as u32);
     st.intent.power_switches.push(PowerSwitchDef {
         id,
@@ -425,6 +431,7 @@ pub(crate) fn cmd_create_power_switch(
         off_states,
         error_states,
         mapped_cells: Vec::new(),
+        inrush_current_ua,
         loc,
     });
     Ok(Value::Str(name))
@@ -508,4 +515,137 @@ pub(crate) fn cmd_set_equivalent(
         loc,
     });
     Ok(().into())
+}
+
+/// Parses a current magnitude string into microamps (`uA`).
+/// Accepts `<num>uA`, `<num>mA`, `<num>A`, or bare `<num>` (treated as `mA`).
+pub(crate) fn parse_current_ua(raw: &str) -> Result<u64, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("empty current specification".to_string());
+    }
+    let lower = s.to_ascii_lowercase();
+    let (num_str, mult) = if let Some(n) = lower.strip_suffix("ua") {
+        (n.trim(), 1.0_f64)
+    } else if let Some(n) = lower.strip_suffix("ma") {
+        (n.trim(), 1_000.0_f64)
+    } else if let Some(n) = lower.strip_suffix('a') {
+        (n.trim(), 1_000_000.0_f64)
+    } else {
+        (lower.as_str(), 1_000.0_f64)
+    };
+    let val: f64 = num_str
+        .parse()
+        .map_err(|_| format!("invalid current value `{raw}`"))?;
+    if !val.is_finite() || val <= 0.0 {
+        return Err(format!("current value must be positive, got `{raw}`"));
+    }
+    Ok((val * mult).round() as u64)
+}
+
+/// UPF 3.1 `set_inrush_limit`: constrains concurrent power-switch ramp count
+/// and/or aggregate simultaneous inrush current budget.
+pub(crate) fn cmd_set_inrush_limit(
+    st: &mut UpfEvalState,
+    a: &[String],
+    loc: Option<UpfLoc>,
+) -> Result<Value, String> {
+    let args = UpfArgs::parse(
+        a,
+        &[
+            ("-switches", 1),
+            ("-domains", 1),
+            ("-max_concurrent", 1),
+            ("-max_current", 1),
+            ("-switch_current", 1),
+        ],
+        &[],
+        &[],
+        &mut st.intent,
+        loc.clone(),
+    )?;
+    args.check_max_pos(1)?;
+    let rule_idx = st.intent.inrush_limits.len() + 1;
+    let name = args
+        .pos
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("inrush_limit_{rule_idx}"));
+    let switches: Vec<String> = args
+        .all("-switches")
+        .flat_map(|v| split_tcl_list(&v[0]))
+        .map(|s| st.qualify_ref(&s))
+        .collect();
+    let domains: Vec<String> = args
+        .all("-domains")
+        .flat_map(|v| split_tcl_list(&v[0]))
+        .map(|d| st.qualify_ref(&d))
+        .collect();
+    let max_concurrent = match args.val("-max_concurrent") {
+        Some(raw) => {
+            let n: u32 = raw.trim().parse().map_err(|_| {
+                loc_err(
+                    loc.as_ref(),
+                    &format!("set_inrush_limit: invalid -max_concurrent `{raw}`"),
+                )
+            })?;
+            if n == 0 {
+                return Err(loc_err(
+                    loc.as_ref(),
+                    "set_inrush_limit: -max_concurrent must be >= 1",
+                ));
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    let max_current_ua = match args.val("-max_current") {
+        Some(raw) => Some(parse_current_ua(raw).map_err(|e| {
+            loc_err(
+                loc.as_ref(),
+                &format!("set_inrush_limit: -max_current: {e}"),
+            )
+        })?),
+        None => None,
+    };
+    if max_concurrent.is_none() && max_current_ua.is_none() {
+        return Err(loc_err(
+            loc.as_ref(),
+            "set_inrush_limit: must specify at least one of -max_concurrent or -max_current",
+        ));
+    }
+    let mut switch_currents_ua = BTreeMap::new();
+    for v in args.all("-switch_current") {
+        let toks = split_tcl_list(&v[0]);
+        if toks.is_empty() || !toks.len().is_multiple_of(2) {
+            return Err(loc_err(
+                loc.as_ref(),
+                &format!(
+                    "set_inrush_limit: -switch_current expects pairs `{{sw1 cur1 ...}}`, got `{}`",
+                    v[0]
+                ),
+            ));
+        }
+        for pair in toks.chunks(2) {
+            let sw = st.qualify_ref(&pair[0]);
+            let cur = parse_current_ua(&pair[1]).map_err(|e| {
+                loc_err(
+                    loc.as_ref(),
+                    &format!("set_inrush_limit: -switch_current `{}`: {e}", pair[0]),
+                )
+            })?;
+            switch_currents_ua.insert(sw, cur);
+        }
+    }
+    st.intent.inrush_limits.push(crate::ir::InrushLimitRule {
+        name: name.clone(),
+        scope: st.current_scope.clone(),
+        switches,
+        domains,
+        max_concurrent,
+        max_current_ua,
+        switch_currents_ua,
+        loc,
+    });
+    Ok(Value::Str(name))
 }

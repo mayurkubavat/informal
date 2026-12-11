@@ -27,8 +27,9 @@ pub use state::{
     SimState, SupplyRailState, UpfVersion, VoltageSpec,
 };
 pub use strategy::{
-    AppliesTo, ClampValue, IsolationStrategy, LevelShifterStrategy, LsRule, PowerSwitchDef,
-    RepeaterStrategy, RetentionStrategy, Sense, StrategyLocation, SwitchStateExpr,
+    AppliesTo, ClampValue, InrushLimitRule, IsolationStrategy, LevelShifterStrategy, LsRule,
+    PowerSwitchDef, RepeaterStrategy, RetentionStrategy, Sense, SimCorruptionControl,
+    StrategyLocation, SwitchStateExpr,
 };
 pub use supply::{
     PortStateDef, SupplyDirection, SupplyEquivalence, SupplyNet, SupplyPort, SupplySet,
@@ -93,6 +94,10 @@ pub struct PowerIntent {
     pub repeater_strategies: Vec<RepeaterStrategy>,
     pub design_attributes: Vec<DesignAttribute>,
     pub interface_cells: Vec<InterfaceCellRule>,
+    #[serde(default)]
+    pub sim_corruption_controls: Vec<SimCorruptionControl>,
+    #[serde(default)]
+    pub inrush_limits: Vec<InrushLimitRule>,
     pub deferred_ops: Vec<DeferredOp>,
     pub diagnostics: Vec<UpfDiag>,
 }
@@ -121,6 +126,8 @@ impl Default for PowerIntent {
             repeater_strategies: Vec::new(),
             design_attributes: Vec::new(),
             interface_cells: Vec::new(),
+            sim_corruption_controls: Vec::new(),
+            inrush_limits: Vec::new(),
             deferred_ops: Vec::new(),
             diagnostics: Vec::new(),
         }

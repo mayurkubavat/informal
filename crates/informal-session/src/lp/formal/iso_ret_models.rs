@@ -234,6 +234,7 @@ pub fn build_pa_model_with_skip(
             let rel_upf = rel.replace('.', "/");
             let clean = sanitize_sym(rel);
 
+            let corr_disabled = resolved.is_corruption_disabled(pd_id, Some(&rel_upf));
             if let Some(_ret_strat) = match_retention_for_state(resolved, pd_id, sym, &rel_upf) {
                 let sh_id = em.alloc_state(w, &format!("lp.ret.{clean}"));
                 let sh_init = orig_init
@@ -255,40 +256,46 @@ pub fn build_pa_model_with_skip(
                     None => sh_id as i64,
                 };
 
-                if let Some(bk) = dom.ret_backup_on {
-                    let bk_off = em.not1(bk);
-                    match mode {
-                        PaMode::TwoCopy => {
-                            cond_state_corruptions.push(CondDivergence {
-                                node_id: sh_id,
-                                corrupt_cond: bk_off,
-                                label: format!("ret_bk_{clean}"),
-                            });
+                if !corr_disabled {
+                    if let Some(bk) = dom.ret_backup_on {
+                        let bk_off = em.not1(bk);
+                        match mode {
+                            PaMode::TwoCopy => {
+                                cond_state_corruptions.push(CondDivergence {
+                                    node_id: sh_id,
+                                    corrupt_cond: bk_off,
+                                    label: format!("ret_bk_{clean}"),
+                                });
+                            }
+                            PaMode::SingleCopySec => {
+                                let xi = em.alloc_input(w, &format!("informal_lp_retbk_{clean}"));
+                                sh_next = em.ite(w, bk_off, xi as i64, sh_next);
+                            }
+                            PaMode::IsoClampOnly => {}
                         }
-                        PaMode::SingleCopySec => {
-                            let xi = em.alloc_input(w, &format!("informal_lp_retbk_{clean}"));
-                            sh_next = em.ite(w, bk_off, xi as i64, sh_next);
-                        }
-                        PaMode::IsoClampOnly => {}
                     }
                 }
                 em.emit_next(w, sh_id, sh_next);
 
                 let restore_cond = dom.ret_restore.map(|rs| em.and1(rs, dom.on));
-                let sec_corrupt = match mode {
-                    PaMode::TwoCopy => {
-                        cond_state_corruptions.push(CondDivergence {
-                            node_id: l.id,
-                            corrupt_cond: dom.state_corrupt,
-                            label: format!("ret_prim_{clean}"),
-                        });
-                        None
+                let sec_corrupt = if corr_disabled {
+                    None
+                } else {
+                    match mode {
+                        PaMode::TwoCopy => {
+                            cond_state_corruptions.push(CondDivergence {
+                                node_id: l.id,
+                                corrupt_cond: dom.state_corrupt,
+                                label: format!("ret_prim_{clean}"),
+                            });
+                            None
+                        }
+                        PaMode::SingleCopySec => {
+                            let xi = em.alloc_input(w, &format!("informal_lp_retp_{clean}"));
+                            Some((dom.state_corrupt, xi as i64))
+                        }
+                        PaMode::IsoClampOnly => None,
                     }
-                    PaMode::SingleCopySec => {
-                        let xi = em.alloc_input(w, &format!("informal_lp_retp_{clean}"));
-                        Some((dom.state_corrupt, xi as i64))
-                    }
-                    PaMode::IsoClampOnly => None,
                 };
                 ret_wraps.insert(
                     l.id,
@@ -315,19 +322,21 @@ pub fn build_pa_model_with_skip(
                 });
             } else {
                 non_retained_states.insert(l.id, (rel.to_string(), dom.name.clone()));
-                match mode {
-                    PaMode::TwoCopy => {
-                        cond_state_corruptions.push(CondDivergence {
-                            node_id: l.id,
-                            corrupt_cond: dom.state_corrupt,
-                            label: format!("nonret_{clean}"),
-                        });
+                if !corr_disabled {
+                    match mode {
+                        PaMode::TwoCopy => {
+                            cond_state_corruptions.push(CondDivergence {
+                                node_id: l.id,
+                                corrupt_cond: dom.state_corrupt,
+                                label: format!("nonret_{clean}"),
+                            });
+                        }
+                        PaMode::SingleCopySec => {
+                            let xi = em.alloc_input(w, &format!("informal_lp_nonret_{clean}"));
+                            nonret_sec_wraps.insert(l.id, (w, dom.state_corrupt, xi as i64));
+                        }
+                        PaMode::IsoClampOnly => {}
                     }
-                    PaMode::SingleCopySec => {
-                        let xi = em.alloc_input(w, &format!("informal_lp_nonret_{clean}"));
-                        nonret_sec_wraps.insert(l.id, (w, dom.state_corrupt, xi as i64));
-                    }
-                    PaMode::IsoClampOnly => {}
                 }
             }
         }
@@ -390,29 +399,33 @@ pub fn build_pa_model_with_skip(
             };
             let sig_label = sanitize_sym(strip_top_prefix(&src_net.full_path, top));
 
+            let cross_corr_disabled = resolved
+                .is_corruption_disabled(src_pd, Some(&src_net.upf_path))
+                || resolved.is_corruption_disabled(src_pd, Some(&dst_net.upf_path));
             // Create a dedicated non-constant boundary carrier when injecting corruption so
             // shared constants (`const 1 1`) or `src_pd` internal readers are never corrupted.
-            let (mut boundary_ref, div_node) = if mode == PaMode::IsoClampOnly {
-                (raw_src_ref, None)
-            } else {
-                let carrier = make_carrier_node(&mut em, w, raw_src_ref);
-                match mode {
-                    PaMode::TwoCopy => {
-                        cond_divergences.push(CondDivergence {
-                            node_id: carrier,
-                            corrupt_cond: src_dom.corrupt,
-                            label: format!("cross_{sig_label}"),
-                        });
-                        (carrier as i64, Some(carrier))
+            let (mut boundary_ref, div_node) =
+                if mode == PaMode::IsoClampOnly || cross_corr_disabled {
+                    (raw_src_ref, None)
+                } else {
+                    let carrier = make_carrier_node(&mut em, w, raw_src_ref);
+                    match mode {
+                        PaMode::TwoCopy => {
+                            cond_divergences.push(CondDivergence {
+                                node_id: carrier,
+                                corrupt_cond: src_dom.corrupt,
+                                label: format!("cross_{sig_label}"),
+                            });
+                            (carrier as i64, Some(carrier))
+                        }
+                        PaMode::SingleCopySec => {
+                            let xi = em.alloc_input(w, &format!("informal_lp_cross_{sig_label}"));
+                            let cor = em.ite(w, src_dom.corrupt, xi as i64, raw_src_ref);
+                            (cor, None)
+                        }
+                        PaMode::IsoClampOnly => (raw_src_ref, None),
                     }
-                    PaMode::SingleCopySec => {
-                        let xi = em.alloc_input(w, &format!("informal_lp_cross_{sig_label}"));
-                        let cor = em.ite(w, src_dom.corrupt, xi as i64, raw_src_ref);
-                        (cor, None)
-                    }
-                    PaMode::IsoClampOnly => (raw_src_ref, None),
-                }
-            };
+                };
 
             if let Some(iso) = iso_strat {
                 if let Some(iso_en) = compile_iso_enable(&mut em, iso, top) {

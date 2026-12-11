@@ -12,6 +12,7 @@ pub mod cache;
 mod compile_lower;
 pub mod filelist;
 pub mod gate_fast;
+pub(crate) mod ieee_extra;
 pub mod macro_attr;
 pub mod ral;
 pub mod struct_graph;

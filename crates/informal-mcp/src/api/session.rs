@@ -604,7 +604,7 @@ fn summary(s: &Session, mode: Mode, state: &State) -> Value {
     let of = |k: Kind| s.props.iter().filter(|p| p.kind == k).count();
     let targets = s.props.iter().filter(|p| p.kind != Kind::Assume);
     let i = state.inner.lock().unwrap();
-    json!({
+    let mut out = json!({
         "schema": "informal.summary/1",
         "mode": mode.label(),
         "elaborated": s.elaborated,
@@ -633,7 +633,22 @@ fn summary(s: &Session, mode: Mode, state: &State) -> Value {
             "cut_points": s.tasks.iter().map(|t| t.ai_stopats.len()).sum::<usize>(),
             "pending_proposals": i.proposals.iter().filter(|p| p.state == "pending").count(),
         },
-    })
+    });
+    if !s.sdc.modes.is_empty() {
+        out["sdc"] = json!({
+            "active_mode": s.sdc.active_mode,
+            "modes": s.sdc.modes.keys().collect::<Vec<_>>(),
+        });
+    }
+    if !s.overlay.loaded_overlays.is_empty() || !s.overlay.csr_records.is_empty() {
+        let ovl = informal_fpv::overlay::export_design_graph_overlay(s);
+        out["overlay"] = json!({
+            "schema": ovl.schema,
+            "sources": ovl.provenance.sources.len(),
+            "cross_links": ovl.cross_links.len(),
+        });
+    }
+    out
 }
 
 fn scope_view(sc: &informal_svlang::Scope, depth: u64, signals: bool) -> Value {
