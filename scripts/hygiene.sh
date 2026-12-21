@@ -18,45 +18,26 @@ else
     echo "hygiene: no origin/main here, so unpushed commit messages were NOT checked"
 fi
 
-# Hard per-file LOC ceiling: <= 850 for .rs in crates/, <= 600 for .ts/.tsx in ui/src/.
-# Frozen legacy exemptions ONLY (ZERO exemptions for informal-upf, informal-liberty,
-# informal-svlang, informal-session/{session,miter,lp}, informal-debug/why_cex, informal-compat/compat/apps,
-# informal-mcp/src, FormalApps).
-is_exempt_rs() {
-    case "$1" in
-        engines/bit/bmc/src/ic3.rs|\
-        engines/core/sat/src/mini.rs|\
-        crates/informal-cli/src/main.rs|\
-        crates/informal-session/src/complexity.rs|\
-        crates/informal-app-csr/src/csr.rs|\
-        crates/informal-session/src/sec.rs|\
-        crates/informal-compat/src/compat/help.rs|\
-        crates/informal-compat/src/compat/mod.rs|\
-        crates/informal-mcp/tests/session.rs) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
+# Hard per-file LOC ceiling: <= 850 for .rs in crates/, engines/, and ui/src-tauri/src/
+# (ZERO Rust exemptions); <= 600 for .ts/.tsx in ui/src/ (frozen legacy UI exemptions only).
 is_exempt_ts() {
     case "$1" in
         ui/src/App.tsx|\
         ui/src/backend.ts|\
         ui/src/mock.ts|\
         ui/src/components/TraceView.tsx|\
-        ui/src/components/SchematicView.tsx|\
-        ui/src/components/SourceView.tsx) return 0 ;;
+        ui/src/components/SchematicView.tsx) return 0 ;;
         *) return 1 ;;
     esac
 }
 
 while IFS= read -r -d '' f; do
-    is_exempt_rs "$f" && continue
     lines=$(wc -l < "$f" | tr -d ' ')
     if [ "$lines" -gt 850 ]; then
         echo "hygiene: Rust file exceeds 850 LOC limit ($lines): $f"
         bad=1
     fi
-done < <(find crates engines -type f -name '*.rs' -not -path '*/target/*' -print0)
+done < <(find crates engines ui/src-tauri/src -type f -name '*.rs' -not -path '*/target/*' -print0)
 
 if [ -d ui/src ]; then
     while IFS= read -r -d '' f; do

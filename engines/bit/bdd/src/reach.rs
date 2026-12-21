@@ -4,7 +4,7 @@
 
 use crate::bdd::{neg, Abort, Bdd, BddMgr, FALSE, TRUE};
 use informal_aig::{is_neg, var, Aig, Init, Lit, Node};
-use informal_bmc::{ic3, PreparedTrace};
+use informal_bmc::{format_named_witness, ic3, PreparedTrace};
 use informal_engine::{Progress, RunContext};
 
 /// Default ROBDD node cap before aborting gracefully so BDD blowup never
@@ -23,8 +23,11 @@ pub enum ReachOutcome {
     Safe(Vec<ic3::Cube>),
     /// Minimum-depth counterexample found and traced backward through onion rings.
     Unsafe {
+        /// Counterexample depth on the prepared model.
         depth: usize,
+        /// Replayable concrete trace on the prepared model.
         trace: PreparedTrace,
+        /// Named witness in `informalw 1` format.
         witness: String,
     },
     /// Aborted due to cancellation, timeout, memory limit, node cap, or cube cap.
@@ -164,28 +167,49 @@ impl<'a, 'ctx> AigEval<'a, 'ctx> {
         Ok(if is_neg(lit) { neg(b) } else { b })
     }
 
-    fn eval_var(&mut self, v: usize) -> Result<Bdd, Abort> {
-        if let Some(b) = self.cache[v] {
+    /// Iteratively evaluate AIG node `root` into its ROBDD so deep AND chains
+    /// never overflow the call stack.
+    fn eval_var(&mut self, root: usize) -> Result<Bdd, Abort> {
+        if let Some(b) = self.cache[root] {
             return Ok(b);
         }
-        let b = match self.g.nodes[v] {
-            Node::Const => FALSE,
-            Node::Input => {
-                let mi = self.input_idx_of[v].expect("input index");
-                self.mgr.var(self.layout.input_var[mi])?
+        let mut stack: Vec<(usize, bool)> = vec![(root, false)];
+        while let Some((v, expanded)) = stack.pop() {
+            if self.cache[v].is_some() {
+                continue;
             }
-            Node::Latch => {
-                let li = self.latch_idx_of[v].expect("latch index");
-                self.mgr.var(self.layout.curr_var[li])?
+            match self.g.nodes[v] {
+                Node::Const => self.cache[v] = Some(FALSE),
+                Node::Input => {
+                    let mi = self.input_idx_of[v].expect("input index");
+                    self.cache[v] = Some(self.mgr.var(self.layout.input_var[mi])?);
+                }
+                Node::Latch => {
+                    let li = self.latch_idx_of[v].expect("latch index");
+                    self.cache[v] = Some(self.mgr.var(self.layout.curr_var[li])?);
+                }
+                Node::And(a, b) => {
+                    let va = var(a) as usize;
+                    let vb = var(b) as usize;
+                    if expanded {
+                        let ba_raw = self.cache[va].expect("child a evaluated");
+                        let bb_raw = self.cache[vb].expect("child b evaluated");
+                        let ba = if is_neg(a) { neg(ba_raw) } else { ba_raw };
+                        let bb = if is_neg(b) { neg(bb_raw) } else { bb_raw };
+                        self.cache[v] = Some(self.mgr.and(ba, bb)?);
+                    } else {
+                        stack.push((v, true));
+                        if self.cache[vb].is_none() {
+                            stack.push((vb, false));
+                        }
+                        if self.cache[va].is_none() {
+                            stack.push((va, false));
+                        }
+                    }
+                }
             }
-            Node::And(a, b) => {
-                let ba = self.eval_lit(a)?;
-                let bb = self.eval_lit(b)?;
-                self.mgr.and(ba, bb)?
-            }
-        };
-        self.cache[v] = Some(b);
-        Ok(b)
+        }
+        Ok(self.cache[root].expect("root evaluated"))
     }
 }
 
@@ -271,10 +295,16 @@ fn run_inner(
 
     // Check depth 0 directly against `init_raw ∧ c_bdd ∧ bad_bdd` before quantifying inputs
     // so frame-0 primary inputs shared across `Init::Expr`, constraints, and bads are never decoupled.
+    let cex_model = CexModel {
+        g,
+        layout: &layout,
+        init_raw,
+        c_bdd,
+        bad_c_bdd,
+        next_bdds: &next_bdds,
+    };
     if mgr.and(init_c, bad_bdd)? != FALSE {
-        return extract_cex(
-            g, &layout, &mut mgr, &[r0], init_raw, c_bdd, bad_c_bdd, &next_bdds,
-        );
+        return extract_cex(&cex_model, &mut mgr, &[r0]);
     }
     if g.latches.is_empty() {
         return extract_safe_certificate(g, &layout, &mut mgr, r0, max_isop_cubes);
@@ -282,9 +312,25 @@ fn run_inner(
 
     // 2. Build Burch–Clarke–Long partitioned transition clusters + early-quantification schedule.
     let (pre_mask, pre_qid, clusters) = build_clusters(&layout, &mut mgr, &next_bdds)?;
+    let trans = TransitionRel {
+        layout: &layout,
+        c_bdd,
+        c_state,
+        pre_mask: &pre_mask,
+        pre_qid,
+        clusters: &clusters,
+    };
 
     // 3. Frontier forward symbolic reachability with shortest-path onion rings.
-    let mut reached = r0;
+    //
+    // Soundness invariant for `Init::Expr`: at cycle 0, `init_raw(s_0, i_0)`
+    // couples initial latch values with cycle-0 inputs, so a state `s in r0`
+    // may satisfy `bad_state(s)` for some input `i` forbidden at cycle 0.
+    // Keeping `reached = FALSE` initially when `has_expr_init` is true ensures
+    // any state in `r0` revisited at depth `>= 1` (with fresh unconstrained
+    // inputs) is still tested against `bad_state` rather than masked by `r0`.
+    let has_expr_init = g.latches.iter().any(|l| matches!(l.init, Init::Expr(_)));
+    let mut reached = if has_expr_init { FALSE } else { r0 };
     let mut frontier = r0;
     let mut rings = vec![r0];
     let mut depth = 0usize;
@@ -304,17 +350,13 @@ fn run_inner(
         });
 
         let step_src = if depth == 0 { init_c } else { frontier };
-        let img = image_step(
-            &layout, &mut mgr, step_src, c_bdd, c_state, &pre_mask, pre_qid, &clusters,
-        )?;
+        let img = image_step(&trans, &mut mgr, step_src)?;
         let new_states = mgr.and(img, neg(reached))?;
         depth += 1;
 
         if mgr.and(new_states, bad_state)? != FALSE {
             rings.push(new_states);
-            return extract_cex(
-                g, &layout, &mut mgr, &rings, init_raw, c_bdd, bad_c_bdd, &next_bdds,
-            );
+            return extract_cex(&cex_model, &mut mgr, &rings);
         }
         if new_states == FALSE {
             break;
@@ -324,7 +366,8 @@ fn run_inner(
         frontier = new_states;
     }
 
-    extract_safe_certificate(g, &layout, &mut mgr, reached, max_isop_cubes)
+    let all_reached = mgr.or(r0, reached)?;
+    extract_safe_certificate(g, &layout, &mut mgr, all_reached, max_isop_cubes)
 }
 
 fn build_clusters(
@@ -403,26 +446,25 @@ fn build_clusters(
     Ok((pre_mask, pre_qid, clusters))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn image_step(
-    layout: &Layout,
-    mgr: &mut BddMgr<'_>,
-    frontier: Bdd,
+struct TransitionRel<'a> {
+    layout: &'a Layout,
     c_bdd: Bdd,
     c_state: Bdd,
-    pre_mask: &[bool],
+    pre_mask: &'a [bool],
     pre_qid: u32,
-    clusters: &[Cluster],
-) -> Result<Bdd, Abort> {
-    let mut acc = mgr.and_exists(frontier, c_bdd, pre_mask, pre_qid)?;
-    for cl in clusters {
+    clusters: &'a [Cluster],
+}
+
+fn image_step(rel: &TransitionRel<'_>, mgr: &mut BddMgr<'_>, frontier: Bdd) -> Result<Bdd, Abort> {
+    let mut acc = mgr.and_exists(frontier, rel.c_bdd, rel.pre_mask, rel.pre_qid)?;
+    for cl in rel.clusters {
         if acc == FALSE {
             return Ok(FALSE);
         }
         acc = mgr.and_exists(acc, cl.bdd, &cl.quant_mask, cl.quant_id)?;
     }
-    let renamed = mgr.rename_preserving_order(acc, &layout.next_to_curr)?;
-    mgr.and(renamed, c_state)
+    let renamed = mgr.rename_preserving_order(acc, &rel.layout.next_to_curr)?;
+    mgr.and(renamed, rel.c_state)
 }
 
 fn extract_safe_certificate(
@@ -449,50 +491,53 @@ fn extract_safe_certificate(
     Ok(ReachOutcome::Safe(lemmas))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn extract_cex(
-    g: &Aig,
-    layout: &Layout,
-    mgr: &mut BddMgr<'_>,
-    rings: &[Bdd],
+struct CexModel<'a> {
+    g: &'a Aig,
+    layout: &'a Layout,
     init_raw: Bdd,
     c_bdd: Bdd,
     bad_c_bdd: Bdd,
-    next_bdds: &[Bdd],
+    next_bdds: &'a [Bdd],
+}
+
+fn extract_cex(
+    m: &CexModel<'_>,
+    mgr: &mut BddMgr<'_>,
+    rings: &[Bdd],
 ) -> Result<ReachOutcome, Abort> {
     let d = rings.len() - 1;
     let mut inputs: Vec<Vec<bool>> = vec![Vec::new(); d + 1];
 
     // Pick a bad (s_d, i_d) in the final onion ring.
-    let mut end_set = mgr.and(rings[d], bad_c_bdd)?;
+    let mut end_set = mgr.and(rings[d], m.bad_c_bdd)?;
     if d == 0 {
-        end_set = mgr.and(end_set, init_raw)?;
+        end_set = mgr.and(end_set, m.init_raw)?;
     }
     let assign = mgr
         .any_sat(end_set)
         .expect("non-empty bad intersection must have a satisfying assignment");
-    let (mut cur_state, end_in) = unpack_assignment(g, layout, &assign);
+    let (mut cur_state, end_in) = unpack_assignment(m.g, m.layout, &assign);
     inputs[d] = end_in;
 
     // Walk backward through onion rings `t = d-1 ..= 0`.
     for t in (0..d).rev() {
-        let mut pre = mgr.and(rings[t], c_bdd)?;
+        let mut pre = mgr.and(rings[t], m.c_bdd)?;
         if t == 0 {
-            pre = mgr.and(pre, init_raw)?;
+            pre = mgr.and(pre, m.init_raw)?;
         }
-        for (li, &nb) in next_bdds.iter().enumerate() {
+        for (li, &nb) in m.next_bdds.iter().enumerate() {
             let target = if cur_state[li] { nb } else { neg(nb) };
             pre = mgr.and(pre, target)?;
         }
         let step_assign = mgr
             .any_sat(pre)
             .expect("onion ring predecessor must be satisfiable");
-        let (prev_state, step_in) = unpack_assignment(g, layout, &step_assign);
+        let (prev_state, step_in) = unpack_assignment(m.g, m.layout, &step_assign);
         cur_state = prev_state;
         inputs[t] = step_in;
     }
 
-    let witness = format_named_witness(g, &cur_state, &inputs);
+    let witness = format_named_witness(m.g, &cur_state, &inputs);
     let trace = PreparedTrace {
         init: cur_state,
         inputs,
@@ -518,26 +563,29 @@ fn unpack_assignment(g: &Aig, layout: &Layout, assign: &[(u32, bool)]) -> (Vec<b
     (state, inp)
 }
 
-fn format_named_witness(g: &Aig, init: &[bool], inputs: &[Vec<bool>]) -> String {
-    let bit = |b: bool| if b { '1' } else { '0' };
-    let d = inputs.len().saturating_sub(1);
-    let mut s = format!("informalw 1\ndepth {d}\ninit");
-    for (l, &val) in g.latches.iter().zip(init) {
-        if matches!(l.init, Init::Zero | Init::One) {
-            continue;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn aig_eval_handles_deep_chain_without_stack_overflow() {
+        let mut g = Aig::new();
+        let a = g.input();
+        let b = g.input();
+        let mut cur = a;
+        for i in 0..20_000usize {
+            let rhs = if i % 2 == 0 { b } else { a };
+            cur = g.and(cur, rhs);
         }
-        if let Some(name) = g.names.get(&var(l.lit)) {
-            s += &format!(" {name}={}", bit(val));
-        }
+        g.bads.push(cur);
+
+        let layout = Layout::build(&g);
+        let ctx = RunContext::new(Duration::from_secs(10));
+        let mut mgr = BddMgr::new(&ctx, DEFAULT_MAX_NODES);
+        let mut ev = AigEval::new(&g, &layout, &mut mgr);
+        let bdd = ev.eval_lit(cur).unwrap();
+        assert_ne!(bdd, FALSE);
+        assert_ne!(bdd, TRUE);
     }
-    for (f, frame_in) in inputs.iter().enumerate() {
-        s += &format!("\n@{f}");
-        for (&i, &val) in g.inputs.iter().zip(frame_in) {
-            if let Some(name) = g.names.get(&var(i)) {
-                s += &format!(" {name}={}", bit(val));
-            }
-        }
-    }
-    s.push('\n');
-    s
 }

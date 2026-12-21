@@ -14,6 +14,7 @@ use super::cells_aon::{
 use super::pg_ctx::{pin_parent_nets, push_violation, GatePgCtx};
 use crate::lp::LpViolation;
 
+/// Checks a Liberty level-shifter leaf cell for direction, voltage-range, and ordering violations.
 pub fn check_ls_cell(
     ctx: &mut GatePgCtx<'_>,
     sat: &mut PstSat,
@@ -196,6 +197,7 @@ pub fn check_ls_cell(
     }
 }
 
+/// Verifies retention cell control pins are connected and driven by always-on cones.
 pub fn check_ret_cell_pins(
     ctx: &mut GatePgCtx<'_>,
     cid: CellId,
@@ -248,6 +250,7 @@ pub fn check_ret_cell_pins(
     }
 }
 
+/// Flags sequential cells covered by UPF retention strategies that were not mapped to retention cells.
 pub fn check_retention_mapping(ctx: &GatePgCtx<'_>, out: &mut Vec<LpViolation>) {
     if ctx.resolved.intent.retention_strategies.is_empty() {
         return;

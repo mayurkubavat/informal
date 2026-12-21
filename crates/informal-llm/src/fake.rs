@@ -18,6 +18,7 @@ pub struct Fake {
 }
 
 impl Fake {
+    /// Build a scripted provider that cycles through `replies`.
     pub fn new(replies: Vec<String>) -> Self {
         Fake {
             name: "fake".into(),
@@ -37,6 +38,7 @@ impl Fake {
         }
     }
 
+    /// Build a scripted provider from a [`ProviderConfig`] entry.
     pub fn from_config(name: &str, cfg: &ProviderConfig) -> Self {
         Fake {
             name: name.to_string(),

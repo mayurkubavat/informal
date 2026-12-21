@@ -174,11 +174,59 @@ pub fn btor2_symbols(model: &str) -> (Decls, Decls) {
     (inputs, states)
 }
 
+/// For each Btor2 `state` in declaration order, return the starting index in
+/// `Aig::inputs` of its synthetic free-next inputs when the model defines no
+/// `next` line for that state (matching `informal_aig::btor::from_btor2_raw`),
+/// or `None` when the state has an explicit `next` transition.
+fn btor2_free_next_offsets(model: &str) -> Vec<Option<usize>> {
+    let mut sorts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut real_input_bits = 0usize;
+    let mut states: Vec<(&str, usize)> = Vec::new();
+    let mut has_next: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for l in model.lines() {
+        let l = l.split(';').next().unwrap_or("");
+        let w: Vec<&str> = l.split_whitespace().collect();
+        match w.as_slice() {
+            [id, "sort", "bitvec", width, ..] => {
+                sorts.insert(id, width.parse().unwrap_or(0));
+            }
+            [_, "input", sort, ..] => {
+                real_input_bits += sorts.get(sort).copied().unwrap_or(0);
+            }
+            [id, "state", sort, ..] => {
+                let width = sorts.get(sort).copied().unwrap_or(0);
+                states.push((id, width));
+            }
+            [_, "next", _, target, ..] => {
+                has_next.insert(target.trim_start_matches('-'));
+            }
+            _ => {}
+        }
+    }
+    let mut next_offset = real_input_bits;
+    states
+        .into_iter()
+        .map(|(id, width)| {
+            if has_next.contains(id) {
+                None
+            } else {
+                let off = next_offset;
+                next_offset += width;
+                Some(off)
+            }
+        })
+        .collect()
+}
+
 /// A Btor2 witness as a named witness, for the Btor2 model text `model`.
 /// Frame 0's state assignments (`#0`) give the initial values; later state
-/// frames, which only restate what the model computes, are ignored.
+/// frames (`#k`, `k > 0`) are ignored for states with a `next` line, while
+/// free-next states (states without a `next` line) are recorded as their
+/// synthetic input assignments (`i<offset>`) in frame `@(k - 1)` so bit-level
+/// replay reproduces their cycle-`k` values faithfully.
 pub fn from_btor2(witness: &str, model: &str) -> Result<String, String> {
     let (inputs, states) = btor2_symbols(model);
+    let free_next_offsets = btor2_free_next_offsets(model);
     let mut lines = witness
         .lines()
         .map(str::trim)
@@ -228,8 +276,37 @@ pub fn from_btor2(witness: &str, model: &str) -> Result<String, String> {
         }
         Ok(())
     };
+    let assign_free_next = |l: &str, out: &mut BTreeMap<String, bool>| -> Result<(), String> {
+        let mut w = l.split_whitespace();
+        let idx: usize = w
+            .next()
+            .and_then(|i| i.parse().ok())
+            .ok_or_else(|| format!("bad state line `{l}`"))?;
+        let bits = w.next().ok_or_else(|| format!("bad state line `{l}`"))?;
+        if bits.contains('[') {
+            return Err("array witnesses are not supported".into());
+        }
+        let (name, width) = states
+            .get(idx)
+            .ok_or_else(|| format!("state {idx} is not in the model"))?;
+        if bits.len() != *width as usize {
+            return Err(format!(
+                "state {name}: {} bits for width {width}",
+                bits.len()
+            ));
+        }
+        let Some(offset) = free_next_offsets.get(idx).copied().flatten() else {
+            return Ok(());
+        };
+        for (k, c) in bits.chars().rev().enumerate() {
+            let v = bit(c).ok_or_else(|| format!("bad bit `{c}` in `{l}`"))?;
+            out.insert(format!("i{}", offset + k), v.unwrap_or(false));
+        }
+        Ok(())
+    };
     let mut init = BTreeMap::new();
     let mut frames: Vec<BTreeMap<String, bool>> = Vec::new();
+    let mut free_next_by_prev_frame: BTreeMap<usize, BTreeMap<String, bool>> = BTreeMap::new();
     // Which section the lines belong to: `#k` (states) or `@k` (inputs).
     let mut section: Option<(char, usize)> = None;
     for l in lines {
@@ -250,13 +327,23 @@ pub fn from_btor2(witness: &str, model: &str) -> Result<String, String> {
         }
         match section {
             Some(('#', 0)) => assign(l, &states, "state", &mut init)?,
-            Some(('#', _)) => {}
+            Some(('#', k)) => {
+                let entry = free_next_by_prev_frame.entry(k - 1).or_default();
+                assign_free_next(l, entry)?;
+            }
             Some(('@', k)) => assign(l, &inputs, "input", &mut frames[k])?,
             _ => return Err(format!("assignment `{l}` outside a frame")),
         }
     }
     if frames.is_empty() {
         return Err("Btor2 witness without input frames".into());
+    }
+    for (prev_k, map) in free_next_by_prev_frame {
+        if let Some(frame) = frames.get_mut(prev_k) {
+            for (k, v) in map {
+                frame.insert(k, v);
+            }
+        }
     }
     Ok(render(&init, &frames))
 }
@@ -301,7 +388,7 @@ mod tests {
 
     const MODEL: &str =
         "1 sort bitvec 1\n2 sort bitvec 4\n3 input 1 counter.en\n4 input 1 counter.rst_n\n\
-        5 state 2 counter.q\n6 state 1\n7 zero 2\n8 init 2 5 7\n";
+        5 state 2 counter.q\n6 state 1\n7 zero 2\n8 init 2 5 7\n9 next 2 5 5\n10 next 1 6 6\n";
 
     #[test]
     fn btor2_symbols_and_witness_to_named() {
@@ -338,5 +425,23 @@ mod tests {
         assert!(from_btor2("sat\nb0\n#0\n.\n", MODEL)
             .unwrap_err()
             .contains("without input frames"));
+    }
+
+    #[test]
+    fn btor2_witness_preserves_free_next_state_assignments() {
+        let model = "\
+1 sort bitvec 1
+2 input 1 en
+3 state 1 free_q
+4 zero 1
+5 init 1 3 4
+6 bad 3
+";
+        let w = "sat\nb0\n#0\n0 0\n@0\n0 1\n#1\n0 1\n@1\n0 0\n.\n";
+        let named = from_btor2(w, model).unwrap();
+        // `en` is input bit 0; free-next state `free_q` gets synthetic input `i1`
+        // driven in frame `@0` to produce `#1` value `1`.
+        assert!(named.contains("@0 en=1 i1=1\n"), "{named}");
+        assert!(named.contains("@1 en=0\n"), "{named}");
     }
 }

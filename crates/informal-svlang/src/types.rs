@@ -5,49 +5,77 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Byte- and line/column-addressed source range inside a single file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSpan {
+    /// Path of the source file containing this span.
     pub file: String,
+    /// 1-based starting line number.
     pub start_line: u32,
+    /// 1-based starting column number (in bytes).
     pub start_column: u32,
+    /// 1-based ending line number.
     pub end_line: u32,
+    /// 1-based ending column number (in bytes).
     pub end_column: u32,
+    /// 0-based UTF-8 byte offset of the span start.
     pub start_offset: u32,
+    /// 0-based UTF-8 byte offset of the span end.
     pub end_offset: u32,
 }
 
+/// Single actual argument passed to a preprocessor macro invocation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroArgInfo {
+    /// Normalized text of the macro argument.
     pub text: String,
+    /// 1-based line number where the argument starts.
     pub line: u32,
+    /// 1-based column number where the argument starts.
     pub column: u32,
 }
 
+/// Top-level preprocessor macro call site responsible for an expanded RTL item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroCallSite {
+    /// Invoked macro identifier (without leading backtick).
     pub macro_name: String,
+    /// Path of the source file containing the macro invocation.
     pub file: String,
+    /// 1-based line number of the invocation.
     pub line: u32,
+    /// 1-based column number of the invocation.
     pub column: u32,
+    /// Full source span covering the invocation and its argument list.
     pub span: SourceSpan,
+    /// Collapsed single-line invocation text when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_text: Option<String>,
+    /// Parsed positional macro arguments at the call site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<MacroArgInfo>,
 }
 
+/// Compiler error or warning emitted during SystemVerilog parsing or elaboration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Diagnostic {
+    /// Severity string: `"error"` or `"warning"`.
     pub severity: String,
+    /// Human-readable diagnostic message.
     pub message: String,
+    /// Source file path, if associated with a location.
     #[serde(default)]
     pub file: Option<String>,
+    /// 1-based line number, if associated with a location.
     #[serde(default)]
     pub line: Option<u32>,
+    /// 1-based column number, if associated with a location.
     #[serde(default)]
     pub column: Option<u32>,
+    /// Full source span when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
+    /// Originating macro call site when the diagnostic points into a macro expansion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macro_call: Option<MacroCallSite>,
 }
@@ -67,15 +95,21 @@ impl std::fmt::Display for Diagnostic {
     }
 }
 
+/// Elaborated module or interface instance in a [`Design`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Instance {
+    /// Dot-separated hierarchical instance path (e.g. `top.u_core`).
     pub path: String,
+    /// Name of the instantiated module or interface definition.
     pub module: String,
 }
 
+/// Elaborated signal, port, parameter, or enum constant in a [`Design`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Signal {
+    /// Dot-separated full hierarchical signal path.
     pub path: String,
+    /// Packed bit width (`0` for unsized/non-integral symbols).
     pub width: u64,
     /// Parameters and enum values.
     #[serde(default)]
@@ -90,10 +124,12 @@ pub struct Scope {
     pub path: String,
     /// Instance name (the last part of the path; the module name for a top).
     pub name: String,
+    /// Module or interface definition name instantiated by this scope.
     pub module: String,
     /// Ports first (declaration order), then variables, nets and
     /// parameters as declared.
     pub signals: Vec<ScopeSignal>,
+    /// Direct child module instances below this scope.
     pub children: Vec<Scope>,
 }
 
@@ -102,6 +138,7 @@ pub struct Scope {
 pub struct ScopeSignal {
     /// Name relative to the scope (`g[0].x` inside a generate block).
     pub name: String,
+    /// Packed bit width of the signal.
     pub width: u64,
     /// `port`, `variable`, `net` or `parameter`.
     pub kind: String,
@@ -124,12 +161,17 @@ impl Scope {
 /// What the front end found in a design.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Design {
+    /// `true` iff compilation and elaboration succeeded without error diagnostics.
     pub ok: bool,
+    /// All error and warning diagnostics produced during elaboration.
     pub diagnostics: Vec<Diagnostic>,
+    /// Top-level module instance names selected or inferred during elaboration.
     #[serde(default)]
     pub tops: Vec<String>,
+    /// Flat list of all elaborated module and non-root interface instances.
     #[serde(default)]
     pub instances: Vec<Instance>,
+    /// Flat list of all elaborated signals, ports, parameters, and enum constants.
     #[serde(default)]
     pub signals: Vec<Signal>,
     /// The instance tree with each scope's ports and signals (the app's
@@ -162,20 +204,25 @@ pub struct Design {
 /// counted on svlang's netlist, none estimated.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesignStats {
-    /// Instances, the top one included, and the distinct modules they are of.
+    /// Total elaborated instances (including the top module).
     pub instances: usize,
+    /// Count of distinct module definitions instantiated in the design.
     pub modules: usize,
-    /// Primary inputs and outputs of the top module (an aggregate port is
-    /// counted per member), with their bits.
+    /// Primary input count of the top module (aggregate ports counted per member).
     pub inputs: usize,
+    /// Total primary input bit width.
     pub input_bits: u64,
+    /// Primary output count of the top module (aggregate ports counted per member).
     pub outputs: usize,
+    /// Total primary output bit width.
     pub output_bits: u64,
-    /// Registers written on a clock edge, and their bits.
+    /// Edge-triggered register (flip-flop) count.
     pub flops: usize,
+    /// Total bit width across all flip-flops.
     pub flop_bits: u64,
-    /// Level-sensitive latches, and their bits.
+    /// Level-sensitive latch count.
     pub latches: usize,
+    /// Total bit width across all latches.
     pub latch_bits: u64,
     /// Unpacked arrays kept as memories, as declared.
     pub memories: Vec<MemoryInfo>,
@@ -188,15 +235,21 @@ pub struct DesignStats {
     pub undriven: usize,
 }
 
+/// Summary of an unpacked array lowered as a memory in [`DesignStats`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryInfo {
+    /// Hierarchical name of the memory array.
     pub name: String,
+    /// Number of addressable words (depth).
     pub words: u64,
+    /// Bit width of each word.
     pub width: u32,
 }
 
+/// Summary of a clock signal driving sequential state in [`DesignStats`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClockInfo {
+    /// Hierarchical name of the clock signal.
     pub signal: String,
     /// `posedge` and/or `negedge`.
     pub edges: Vec<String>,
@@ -204,14 +257,19 @@ pub struct ClockInfo {
     pub registers: usize,
 }
 
+/// Summary of an asynchronous reset signal in [`DesignStats`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResetInfo {
+    /// Hierarchical name of the asynchronous reset signal.
     pub signal: String,
+    /// `true` for active-high reset; `false` for active-low reset.
     pub active_high: bool,
+    /// Number of registers controlled by this asynchronous reset.
     pub registers: usize,
 }
 
 impl Design {
+    /// Iterates over all diagnostics with `"error"` severity.
     pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics.iter().filter(|d| d.severity == "error")
     }
@@ -373,13 +431,21 @@ impl Design {
 /// What to compile, and for a model how.
 #[derive(Debug, Clone, Default)]
 pub struct Request {
+    /// Ordered list of SystemVerilog source files to compile.
     pub files: Vec<PathBuf>,
+    /// Preprocessor macro definitions `(name, optional_value)`.
     pub defines: Vec<(String, Option<String>)>,
+    /// Preprocessor `` `include `` search directories.
     pub incdirs: Vec<PathBuf>,
+    /// Library search directories (`-y`).
     pub library_dirs: Vec<PathBuf>,
+    /// Library source files (`-v`).
     pub library_files: Vec<PathBuf>,
+    /// Library filename extensions for `-y` lookups (`+libext+`).
     pub library_exts: Vec<String>,
+    /// Explicit top-level module name, or `None` to infer a unique top.
     pub top: Option<String>,
+    /// Top-level parameter overrides `(name, value_expr)`.
     pub params: Vec<(String, String)>,
     /// Model only: append the named-output section for traces (see
     /// [`TRACE_MARKER`]).
@@ -388,10 +454,11 @@ pub struct Request {
     /// the top module (`top.u_core.sig`). Each named signal is cut from its
     /// drivers and is a free value on every step.
     pub cut_points: Vec<String>,
-    /// Model only: black boxes, by module name and by instance path from
-    /// the top module (`top.u_core.u_mem`). A boxed instance keeps its
-    /// ports; nothing inside it is lowered and its outputs are free.
+    /// Model only: black boxes by module definition name. A boxed instance
+    /// keeps its ports; nothing inside it is lowered and its outputs are free.
     pub black_box_modules: Vec<String>,
+    /// Model only: black boxes by full hierarchical instance path from the
+    /// top module (`top.u_core.u_mem`).
     pub black_box_instances: Vec<String>,
     /// Model only: write each cover as a `bad` line that is reached when
     /// the cover is hit. The session does, and tells covers from assertions
@@ -503,15 +570,19 @@ pub struct RtlProperty {
     /// it cannot be read from the source (code from a macro, say).
     #[serde(default)]
     pub text: Option<String>,
+    /// Source file where the RTL property is declared, if available.
     pub file: Option<String>,
+    /// 1-based line number where the RTL property is declared, if available.
     pub line: Option<u32>,
+    /// Statement source span in `file`, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
+    /// Originating macro call site if the property was expanded from a macro.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macro_call: Option<MacroCallSite>,
 }
 
-/// The comment line that starts [`lower`]'s trace section: `output` lines
+/// The comment line that starts [`crate::lower`]'s trace section: `output` lines
 /// naming the combinational nets. Text before it is exactly the model
 /// without [`Request::trace_outputs`], which is what engines get.
 pub const TRACE_MARKER: &str = "; informal-trace-outputs";
@@ -530,9 +601,12 @@ pub struct Lowered {
     /// When false, `errors` says why: a compile error, or a construct the
     /// front end does not model (never a guess, decision D13).
     pub ok: bool,
+    /// Fatal compilation or lowering errors explaining why `ok` is `false`.
     pub errors: Vec<String>,
+    /// Non-fatal informational notes emitted during lowering and property compilation.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Serialized Btor2 model text (optionally followed by [`TRACE_MARKER`] outputs).
     #[serde(default)]
     pub btor2: String,
     /// The concurrent properties written in the RTL, then those given in

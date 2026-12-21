@@ -1,3 +1,8 @@
+//! Counterexample trace slicing (`trace_get`, `why_cex`), single-call CEX and
+//! proof-convergence dossiers (`cex_diagnose`, `convergence_diagnose`),
+//! cone-of-influence schematics (`schematic_get`), and complexity reports
+//! (`fv_complexity`).
+
 use super::diagnose_apps;
 use super::{
     err, find, no_trace_err, opt_bool, opt_str, opt_u64, prop_view, req_str, strings, Api, Reply,

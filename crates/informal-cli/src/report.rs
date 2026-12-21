@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Format an `informal check --json` verdict summary (`informal.check/1`).
 pub fn format_check_json(model: &Path, o: &portfolio::PortfolioOutcome, v: &Verdict) -> Value {
     let (verdict_str, depth, reason) = match v {
         Verdict::Safe => ("safe", None, None),
@@ -47,34 +48,56 @@ pub fn format_check_json(model: &Path, o: &portfolio::PortfolioOutcome, v: &Verd
     obj
 }
 
+/// Aggregate property status counts for an `informal shell` session.
 pub struct ShellSummary {
+    /// Total enabled non-assumption properties reported.
     pub total: usize,
+    /// Unboundedly proven assertions.
     pub proven: usize,
+    /// Boundedly proven assertions.
     pub bounded_proven: usize,
+    /// Assertions falsified with a counterexample.
     pub cex: usize,
+    /// Reachable cover properties.
     pub covered: usize,
+    /// Unreachable cover properties.
     pub unreachable: usize,
+    /// Undetermined or errored properties.
     pub undetermined: usize,
+    /// Unprocessed properties not yet checked.
     pub unprocessed: usize,
 }
 
+/// Per-property entry in [`ShellJsonReport`].
 pub struct ShellPropertyEntry {
+    /// Property name.
     pub name: String,
+    /// Property kind label (`assert`, `cover`, etc.).
     pub kind: String,
+    /// Normalized status string (`proven`, `cex`, `covered`, etc.).
     pub status: String,
+    /// Winning engine name, if settled.
     pub engine: Option<String>,
+    /// Counterexample depth, cover depth, or proof bound, if applicable.
     pub depth: Option<u32>,
+    /// Lowercased vacuity classification, if checked.
     pub vacuity: Option<String>,
+    /// Elapsed wall-clock time in milliseconds.
     pub ms: u128,
 }
 
+/// Structured summary of an `informal shell` verification run (`informal.shell/1`).
 pub struct ShellJsonReport {
+    /// Elaborated top module name, if set.
     pub top: Option<String>,
+    /// Aggregate property counts.
     pub summary: ShellSummary,
+    /// Per-property verification outcomes.
     pub properties: Vec<ShellPropertyEntry>,
 }
 
 impl ShellJsonReport {
+    /// Serialize this report to the `informal.shell/1` JSON schema.
     pub fn to_json(&self) -> Value {
         let props: Vec<Value> = self
             .properties
@@ -116,6 +139,7 @@ impl ShellJsonReport {
     }
 }
 
+/// Build a [`ShellJsonReport`] from all enabled non-assumption properties in `session`.
 pub fn build_shell_report(session: &Session) -> ShellJsonReport {
     let mut sum = ShellSummary {
         total: 0,
@@ -199,6 +223,8 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
+/// Build and optionally write JSON (`report_json`, `-` for stdout) and JUnit XML (`junit`)
+/// reports for an `informal shell` session.
 pub fn write_shell_reports(
     session: &Session,
     report_json: Option<&Path>,
@@ -279,6 +305,8 @@ pub fn write_shell_reports(
     Ok(rep)
 }
 
+/// Classify SystemVerilog mutants against `golden` via sequential or combinational
+/// equivalence checking (`informal eq-filter`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_eq_filter(
     golden: &Path,

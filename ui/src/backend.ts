@@ -8,13 +8,18 @@ import { isMcpAppSurface, mcpBridge } from "./mcpApp";
 import { mcpTraceToVcdText, type McpTracePayload } from "./mcpTrace";
 import type { TraceAnnotation } from "./traceBin";
 import type { FocusChip, GuiCaptureSnapshot, LayoutPreset, WalkthroughStep } from "./store/workbenchStore";
+import { tclWord } from "./utils";
 
+/** Backend verification verdict keyword for a formal property. */
 export type StatusWord =
   | "unprocessed" | "proven" | "bounded_proven" | "cex" | "covered" | "unreachable" | "undetermined" | "error";
 
+/** Portfolio proof effort preset (`low` through `max`). */
 export type EffortLevel = "low" | "standard" | "high" | "max";
+/** Engine orchestration scheduling mode. */
 export type OrchestrationMode = "auto" | "on" | "off";
 
+/** Verification status payload for a property in a session snapshot. */
 export interface PropStatus {
   status: StatusWord;
   engine?: string;
@@ -25,6 +30,7 @@ export interface PropStatus {
   message?: string;
 }
 
+/** Formal property entry returned inside [`SessionView`]. */
 export interface Property {
   name: string;
   kind: "assert" | "assume" | "cover";
@@ -599,7 +605,8 @@ function subscribe<T>(event: "prove-progress" | "console-line" | "engine-log" | 
   let dead = false;
   import("@tauri-apps/api/event")
     .then(({ listen }) => listen<T>(event, (e) => cb(e.payload)))
-    .then((un) => (dead ? un() : (off = un)));
+    .then((un) => (dead ? un() : (off = un)))
+    .catch(() => {});
   return () => {
     dead = true;
     off?.();
@@ -619,6 +626,7 @@ async function invokeOr<T>(cmd: string, args: Record<string, unknown>, mocked: (
   return mocked();
 }
 
+/** Unified RPC and event adapter over Tauri IPC, the HTTP bridge, MCP App host, or browser mock. */
 export const backend = {
   inTauri,
   inRealBridge: Boolean(httpBridge),
@@ -734,12 +742,30 @@ export const backend = {
   readText: async (path: string): Promise<string> => {
     if (isMcpAppSurface) {
       try {
-        const res = await mcpBridge.callTool<{ lines?: string[] }>("design_source", {
-          file: path,
-          first_line: 1,
-          last_line: 400,
-        });
-        if (Array.isArray(res.lines)) return res.lines.join("\n");
+        const allLines: string[] = [];
+        let nextLine = 1;
+        const pageSize = 400;
+        const maxPages = 50;
+        for (let page = 0; page < maxPages; page++) {
+          const res = await mcpBridge.callTool<{
+            lines?: string[];
+            last_line?: number;
+            total_lines?: number;
+          }>("design_source", {
+            file: path,
+            first_line: nextLine,
+            last_line: nextLine + pageSize - 1,
+          });
+          if (!Array.isArray(res.lines)) break;
+          allLines.push(...res.lines);
+          const lastLine = res.last_line ?? nextLine + res.lines.length - 1;
+          const totalLines = res.total_lines ?? lastLine;
+          if (res.lines.length === 0 || lastLine >= totalLines || lastLine < nextLine) {
+            return allLines.join("\n");
+          }
+          nextLine = lastLine + 1;
+        }
+        if (allLines.length > 0) return allLines.join("\n");
       } catch {
         // fallback in preview without connected host
       }
@@ -783,7 +809,7 @@ export const backend = {
       }
     }
     if (!inTauri && !httpBridge) return mockWhyCex(name);
-    const r = await call("shell_eval", { script: `why_cex -json {${name}}` });
+    const r = await call("shell_eval", { script: `why_cex -json ${tclWord(name)}` });
     if (!r.ok) throw new Error(r.result);
     return JSON.parse(r.result) as WhyCexReport;
   },
@@ -800,13 +826,50 @@ export const backend = {
           .replace(/__/g, "::") ||
         path;
       try {
-        const payload = await mcpBridge.callTool<McpTracePayload>("trace_get", {
+        const chunkSize = 256;
+        const maxPages = 32;
+        const firstPayload = await mcpBridge.callTool<McpTracePayload>("trace_get", {
           name: targetName,
           first: 0,
-          last: 255,
+          last: chunkSize - 1,
         });
-        if (payload && Array.isArray(payload.signals)) {
-          return mcpTraceToVcdText(payload);
+        if (firstPayload && Array.isArray(firstPayload.signals)) {
+          const firstStart = firstPayload.first ?? 0;
+          const inferredLen = firstPayload.signals[0]?.values.length ?? 0;
+          let curLast = firstPayload.last ?? Math.max(firstStart, firstStart + inferredLen - 1);
+          const totalFrames = firstPayload.frames ?? curLast + 1;
+          const mergedSignals = firstPayload.signals.map((s) => ({
+            ...s,
+            values: [...s.values],
+          }));
+          const byName = new Map(mergedSignals.map((s) => [s.name, s]));
+          const sigNames = mergedSignals.map((s) => s.name);
+          for (let page = 1; page < maxPages && curLast + 1 < totalFrames; page++) {
+            const nextFirst = curLast + 1;
+            const nextLast = Math.min(totalFrames - 1, nextFirst + chunkSize - 1);
+            const nextPayload = await mcpBridge.callTool<McpTracePayload>("trace_get", {
+              name: targetName,
+              signals: sigNames,
+              first: nextFirst,
+              last: nextLast,
+            });
+            const pageLen = nextPayload?.signals?.[0]?.values.length ?? 0;
+            const pageLast = nextPayload?.last ?? nextFirst + pageLen - 1;
+            if (!nextPayload || !Array.isArray(nextPayload.signals) || pageLen === 0 || pageLast < nextFirst) {
+              break;
+            }
+            for (const s of nextPayload.signals) {
+              const target = byName.get(s.name);
+              if (target) target.values.push(...s.values);
+            }
+            curLast = pageLast;
+          }
+          return mcpTraceToVcdText({
+            ...firstPayload,
+            first: firstStart,
+            last: curLast,
+            signals: mergedSignals,
+          });
         }
       } catch (e) {
         const fallback = mockTrace(path);

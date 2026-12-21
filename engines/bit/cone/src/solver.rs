@@ -4,12 +4,30 @@ use crate::cluster::{cluster_targets, ConeCluster};
 use crate::sim::sim_sweep_cluster;
 use informal_aig::{Aig, Lit};
 use informal_bmc::certify;
-use informal_bmc::ic3::{Cube, Ic3};
+use informal_bmc::ic3::{Config, Cube, Ic3};
 use informal_engine::{RunContext, Verdict};
 use informal_sat::Sat;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+fn wrap_sat_ctx(
+    make_sat: impl Fn() -> Box<dyn Sat> + Clone + 'static,
+    ctx: &RunContext,
+) -> impl Fn() -> Box<dyn Sat> + Clone + 'static {
+    let cancel = ctx.cancel.clone();
+    let deadline = ctx.deadline;
+    move || {
+        let mut s = make_sat();
+        let cancel = cancel.clone();
+        s.set_terminate(Box::new(move || {
+            cancel.is_cancelled()
+                || Instant::now() >= deadline
+                || informal_engine::memory::exceeded()
+        }));
+        s
+    }
+}
 
 /// Configuration for [`solve_multi_target`].
 #[derive(Debug, Clone)]
@@ -43,27 +61,45 @@ impl Default for ConeConfig {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum TargetStatus {
     /// Target `bad` is reachable (witnessed at `depth`, verified on the un-preprocessed AIG).
-    Reachable { depth: usize, via_sim: bool },
+    Reachable {
+        /// Verified counterexample depth.
+        depth: usize,
+        /// `true` when Phase-0 simulation discovered the hit before IC3.
+        via_sim: bool,
+    },
     /// Target `bad` is unreachable (inductive invariant verified by `informal_bmc::certify::check`).
-    Unreachable { invariant_clauses: usize },
+    Unreachable {
+        /// Number of certified invariant clauses.
+        invariant_clauses: usize,
+    },
     /// Solver did not close within budget.
-    Unknown { reason: String },
+    Unknown {
+        /// Human-readable abort/stop reason.
+        reason: String,
+    },
 }
 
 /// Result record for a single target index in `Aig::bads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetResult {
+    /// Index into `Aig::bads`.
     pub target_idx: usize,
+    /// Index into [`ConeOutcome::clusters`].
     pub cluster_idx: usize,
+    /// Certified status of this target.
     pub outcome: TargetStatus,
 }
 
 /// Aggregate result of running `Cone-IC3` on a multi-target AIG.
 #[derive(Debug, Clone)]
 pub struct ConeOutcome {
+    /// COI clusters built for `Aig::bads`.
     pub clusters: Vec<ConeCluster>,
+    /// Number of targets retired by Phase-0 simulation + bounded SAT confirmation.
     pub sim_retired: usize,
+    /// Cumulative shared inductive cubes seeded into sibling targets' IC3 runs.
     pub shared_lemmas_reused: usize,
+    /// Per-target results sorted by `target_idx`.
     pub results: Vec<TargetResult>,
 }
 
@@ -85,13 +121,14 @@ fn cubes_to_clauses(cubes: &[Cube]) -> Vec<certify::Clause> {
 pub fn solve_multi_target(
     g: &Aig,
     cfg: &ConeConfig,
-    make_sat: impl Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
+    make_sat: impl Fn() -> Box<dyn Sat> + Clone + 'static,
     ctx: &RunContext,
 ) -> ConeOutcome {
     let clusters = cluster_targets(g, cfg.min_jaccard, cfg.max_cluster_size);
     let mut results = Vec::with_capacity(g.bads.len());
     let mut sim_retired = 0usize;
     let mut shared_lemmas_reused = 0usize;
+    let parent_sat = wrap_sat_ctx(make_sat.clone(), ctx);
 
     for (cluster_idx, cluster) in clusters.iter().enumerate() {
         if ctx.should_stop() {
@@ -119,7 +156,7 @@ pub fn solve_multi_target(
             if let Some(&hit_depth) = sim_hits.get(&tid) {
                 // Confirm sim hit with exact bounded SAT witness on the un-preprocessed model.
                 if let Ok(trace) =
-                    certify::find_unsafe(&sub, hit_depth, &make_sat, &|| ctx.should_stop())
+                    certify::find_unsafe(&sub, hit_depth, &parent_sat, &|| ctx.should_stop())
                 {
                     if certify::replay_unsafe(&sub, hit_depth, &trace).is_ok() {
                         sim_retired += 1;
@@ -148,13 +185,26 @@ pub fn solve_multi_target(
             }
 
             // Phase 1: IC3 seeded with every inductive cube proved by earlier sibling targets.
-            let target_ctx = RunContext::new(cfg.per_target_timeout);
-            let Some(mut ic3) = Ic3::new(&sub, Box::new(make_sat)) else {
+            // Preserve parent `cancel` token and clamp deadline to parent `ctx.deadline`.
+            let mut target_ctx = ctx.clone();
+            target_ctx.deadline = ctx.deadline.min(Instant::now() + cfg.per_target_timeout);
+            let target_sat = wrap_sat_ctx(make_sat.clone(), &target_ctx);
+            let Some(mut ic3) = Ic3::with_config_until(
+                &sub,
+                Box::new(target_sat.clone()),
+                Config::default(),
+                &|| target_ctx.should_stop(),
+            ) else {
+                let reason = if target_ctx.should_stop() {
+                    target_ctx.stop_reason()
+                } else {
+                    "ic3 init failed"
+                };
                 results.push(TargetResult {
                     target_idx: tid,
                     cluster_idx,
                     outcome: TargetStatus::Unknown {
-                        reason: "ic3 init failed".into(),
+                        reason: reason.into(),
                     },
                 });
                 continue;
@@ -168,7 +218,7 @@ pub fn solve_multi_target(
                 Verdict::Safe => {
                     if let Some(inv_cubes) = ic3.invariant() {
                         let clauses = cubes_to_clauses(&inv_cubes);
-                        if certify::check(&sub, &clauses, &make_sat).is_ok() {
+                        if certify::check(&sub, &clauses, &target_sat).is_ok() {
                             // Harvest newly proved inductive cubes into the shared cluster frontier.
                             for mut cube in inv_cubes {
                                 cube.sort_unstable();
@@ -192,7 +242,9 @@ pub fn solve_multi_target(
                 }
                 Verdict::Unsafe { depth } => {
                     let d = depth.unwrap_or(0) as usize;
-                    if let Ok(trace) = certify::find_unsafe(&sub, d, &make_sat, &|| false) {
+                    if let Ok(trace) =
+                        certify::find_unsafe(&sub, d, &target_sat, &|| target_ctx.should_stop())
+                    {
                         if certify::replay_unsafe(&sub, d, &trace).is_ok() {
                             TargetStatus::Reachable {
                                 depth: d,
@@ -205,7 +257,11 @@ pub fn solve_multi_target(
                         }
                     } else {
                         TargetStatus::Unknown {
-                            reason: "CEX reconstruction failed".into(),
+                            reason: if target_ctx.should_stop() {
+                                target_ctx.stop_reason().into()
+                            } else {
+                                "CEX reconstruction failed".into()
+                            },
                         }
                     }
                 }
@@ -226,5 +282,28 @@ pub fn solve_multi_target(
         sim_retired,
         shared_lemmas_reused,
         results,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use informal_aig::Init;
+
+    #[test]
+    fn solve_multi_target_honors_parent_cancellation() {
+        let mut g = Aig::new();
+        let l = g.latch(Init::Zero);
+        g.set_next(l, l);
+        g.bads.push(l);
+
+        let ctx = RunContext::new(Duration::from_secs(30));
+        ctx.cancel.cancel();
+        let out = solve_multi_target(&g, &ConeConfig::default(), informal_sat::best, &ctx);
+        assert_eq!(out.results.len(), 1);
+        assert!(matches!(
+            out.results[0].outcome,
+            TargetStatus::Unknown { .. }
+        ));
     }
 }

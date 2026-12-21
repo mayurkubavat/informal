@@ -1,4 +1,7 @@
 use super::*;
+use informal_engine::EngineKind;
+use std::path::Path;
+use std::sync::Arc;
 
 fn sh_engine(name: &str, script: &str, extra: &str) -> Arc<dyn Engine> {
     let toml = format!(
@@ -305,9 +308,9 @@ safe = '(?m)^SAFE$'
 
 #[test]
 fn abc_checks_btor2_models_including_expr_init() {
-    let prog = if program_exists("abc") {
+    let prog = if validate::find_executable("abc").is_some() {
         "abc"
-    } else if program_exists("yosys-abc") {
+    } else if validate::find_executable("yosys-abc").is_some() {
         "yosys-abc"
     } else {
         informal_engine::tool_missing("needs abc or yosys-abc on PATH");
@@ -411,4 +414,39 @@ fn stop_reason_distinguishes_cancel_from_timeout() {
     let ctx_cancel = RunContext::new(Duration::from_secs(60));
     ctx_cancel.cancel.cancel();
     assert_eq!(stop_reason(&ctx_cancel), "cancelled");
+}
+
+#[test]
+fn preprocess_failure_does_not_fall_back_to_raw_model() {
+    // A safety-only engine with `preprocess = true` advertises `liveness = true` because
+    // preprocessing reduces liveness to safety. If `stage_aiger` fails on a model, it MUST
+    // return `Unknown` instead of passing the un-reduced model to the external tool!
+    let toml = r#"
+[[engine]]
+name = "pp-fail-closed"
+program = "sh"
+args = ["-c", "echo SAFE", "sh", "{model}"]
+formats = ["aiger"]
+proves = true
+preprocess = true
+[engine.patterns]
+safe = '(?m)^SAFE$'
+"#;
+    let e = parse_config(toml).unwrap().remove(0);
+    assert!(e.capabilities().liveness);
+    let bad_path = std::env::temp_dir().join(format!(
+        "informal-pp-fail-closed-{}.aag",
+        std::process::id()
+    ));
+    std::fs::write(&bad_path, "not valid aiger\n").unwrap();
+    let req = CheckRequest::new(bad_path.clone(), ModelFormat::Aiger, Duration::from_secs(5));
+    let r = e
+        .check(&req, &RunContext::new(Duration::from_secs(5)))
+        .unwrap();
+    let _ = std::fs::remove_file(&bad_path);
+    assert!(
+        matches!(r.verdict, Verdict::Unknown { .. }),
+        "preprocess failure must fail closed rather than running on raw model, got {:?}",
+        r.verdict
+    );
 }

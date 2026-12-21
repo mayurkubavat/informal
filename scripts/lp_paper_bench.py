@@ -3,18 +3,22 @@
 
 import argparse
 import csv
-import hashlib
 import json
 import os
-import platform
 import shutil
 import statistics
-import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lp_paper_common import (  # noqa: E402
+    ROOT,
+    collect_env as _collect_base_env,
+    run_cmd,
+    run_cmd_timed,
+    sha256_file,
+)
+
 GEN_SCRIPT = ROOT / "tests/lp/paper_cases/exp1_pst_scaling/gen_exp1_upf.py"
 WS1A_SV = ROOT / "tests/lp/paper_cases/exp1_pst_scaling/ws1a_soc.sv"
 WS3_CASES = [
@@ -24,64 +28,19 @@ WS3_CASES = [
 NS_DEFAULT = [4, 8, 12, 16, 20, 32, 64, 128]
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def run_cmd(cmd: list[str], env: dict[str, str] | None = None, cwd: Path = ROOT) -> str:
-    res = subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=env,
-        check=True,
-        text=True,
-        capture_output=True,
-    )
-    return res.stdout.strip()
-
-
-def host_cpu_ram() -> dict[str, str | int]:
-    info: dict[str, str | int] = {
-        "os": platform.platform(),
-        "machine": platform.machine(),
-        "cpu_count": os.cpu_count() or 0,
-    }
-    if sys.platform == "darwin":
-        for key, sc in [("cpu_brand", "machdep.cpu.brand_string"), ("ram_bytes", "hw.memsize")]:
-            try:
-                val = run_cmd(["sysctl", "-n", sc])
-                info[key] = int(val) if key == "ram_bytes" else val
-            except Exception:
-                pass
-    return info
-
-
 def collect_env(upf_paths: dict[int, Path]) -> dict:
-    git_commit = run_cmd(["git", "rev-parse", "HEAD"])
-    git_branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"])
-    rustc_ver = run_cmd(["rustc", "--version"])
-    tools_lock = ""
-    lock_path = ROOT / "tools.lock"
-    if lock_path.is_file():
-        tools_lock = lock_path.read_text(encoding="utf-8")
-    return {
-        "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "git_commit": git_commit,
-        "git_branch": git_branch,
-        "rustc": rustc_ver,
-        "python": sys.version.split()[0],
-        "host": host_cpu_ram(),
-        "tools_lock": tools_lock,
-        "ws1a_sv_sha256": sha256_file(WS1A_SV),
-        "exp1_upf_sha256": {str(n): sha256_file(p) for n, p in sorted(upf_paths.items())},
-    }
+    """Collect git, toolchain, host, and input file SHA-256 provenance."""
+    return _collect_base_env(
+        extra={
+            "ws1a_sv_sha256": sha256_file(WS1A_SV),
+            "exp1_upf_sha256": {str(n): sha256_file(p) for n, p in sorted(upf_paths.items())},
+        },
+        include_tools_lock=True,
+    )
 
 
 def verify_cadical_env() -> None:
+    """Ensure external SAT/SMT tools are discoverable when `cadical` backend is selected."""
     tools_dir = os.environ.get("INFORMAL_TOOLS_DIR")
     if tools_dir:
         if not Path(tools_dir).is_dir():
@@ -91,7 +50,8 @@ def verify_cadical_env() -> None:
         return
     if any(os.environ.get(k) for k in ("INFORMAL_CADICAL_DIR", "INFORMAL_BITWUZLA_DIR")):
         return
-    if (ROOT / "tools").is_dir() or (Path.home() / "Silicon/DV/tools").is_dir():
+    default_tools = Path.home() / ".local/share/informal/tools"
+    if (ROOT / "tools").is_dir() or default_tools.is_dir():
         return
     raise SystemExit(
         "error: cadical backend requested, but INFORMAL_TOOLS_DIR "
@@ -101,6 +61,7 @@ def verify_cadical_env() -> None:
 
 
 def build_example(backend: str) -> Path:
+    """Build the `lp_paper_exp1` Rust benchmark binary for `backend` (`cadical` or `mini`)."""
     env = os.environ.copy()
     if backend == "cadical":
         verify_cadical_env()
@@ -139,6 +100,7 @@ def build_example(backend: str) -> Path:
 
 
 def aggregate_exp1(rows: list[dict], out_csv: Path) -> list[dict]:
+    """Aggregate median Experiment 1 PST scaling metrics across repeats and write CSV."""
     grouped: dict[tuple[str, int], list[dict]] = {}
     for r in rows:
         if r.get("mode") != "exp1":
@@ -162,7 +124,9 @@ def aggregate_exp1(rows: list[dict], out_csv: Path) -> list[dict]:
             "off_while_on_unsat": first["off_while_on_unsat"],
             "parse_resolve_ms_med": round(statistics.median(x["parse_resolve_ms"] for x in grp), 3),
             "sat_build_ms_med": round(statistics.median(x["sat_build_ms"] for x in grp), 3),
-            "pairwise_query_ms_med": round(statistics.median(x["pairwise_query_ms"] for x in grp), 3),
+            "pairwise_query_ms_med": round(
+                statistics.median(x["pairwise_query_ms"] for x in grp), 3
+            ),
             "total_ms_med": round(statistics.median(x["total_ms"] for x in grp), 3),
             "total_ms_min": round(min(x["total_ms"] for x in grp), 3),
             "total_ms_max": round(max(x["total_ms"] for x in grp), 3),
@@ -180,6 +144,7 @@ def aggregate_exp1(rows: list[dict], out_csv: Path) -> list[dict]:
 
 
 def parse_last_json(stdout: str) -> dict:
+    """Parse the trailing JSON object from stdout (single-line or multi-line)."""
     # Handle both single-line JSON (exp1/ws1a) and multi-line pretty JSON (report_lp -json).
     lines = stdout.splitlines()
     for line in reversed(lines):
@@ -196,39 +161,22 @@ def parse_last_json(stdout: str) -> dict:
 
 
 def build_informal_cli() -> Path:
-    run_cmd(["cargo", "build", "--release", "--locked", "-p", "informal-cli"], env=os.environ.copy())
+    """Build the release `informal` CLI binary and return its path."""
+    run_cmd(
+        ["cargo", "build", "--release", "--locked", "-p", "informal-cli"],
+        env=os.environ.copy(),
+    )
     return ROOT / "target/release/informal"
 
 
 def run_ws3_case(bin_path: Path, name: str, tcl_path: Path) -> dict:
-    import re
-    import time
-
-    env = os.environ.copy()
-    t0 = time.perf_counter()
-    if sys.platform == "darwin":
-        res = subprocess.run(
-            ["/usr/bin/time", "-l", str(bin_path), "shell", str(tcl_path)],
-            cwd=ROOT,
-            env=env,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        m = re.search(r"(\d+)\s+maximum resident set size", res.stderr)
-        peak_rss_kb = int(m.group(1)) // 1024 if m else 0
-    else:
-        res = subprocess.run(
-            [str(bin_path), "shell", str(tcl_path)],
-            cwd=ROOT,
-            env=env,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        peak_rss_kb = 0
-    wall_ms = (time.perf_counter() - t0) * 1000.0
-    rep = parse_last_json(res.stdout)
+    """Execute one WS3 static LP verification Tcl case and return timing/count metrics."""
+    stdout, _stderr, wall_ms, peak_rss_kb = run_cmd_timed(
+        [str(bin_path), "shell", str(tcl_path)],
+        env=os.environ.copy(),
+        cwd=ROOT,
+    )
+    rep = parse_last_json(stdout)
     st = rep.get("stats") or {}
     summ = rep.get("summary") or {}
     return {
@@ -252,6 +200,7 @@ def run_ws3_case(bin_path: Path, name: str, tcl_path: Path) -> dict:
 
 
 def aggregate_ws3(rows: list[dict], out_csv: Path) -> list[dict]:
+    """Aggregate median WS3 static verification metrics across repeats and write CSV."""
     grouped: dict[str, list[dict]] = {}
     for r in rows:
         if r.get("mode") != "ws3":
@@ -263,7 +212,9 @@ def aggregate_ws3(rows: list[dict], out_csv: Path) -> list[dict]:
         first = grp[0]
         rec = {
             "case": case,
-            "struct_graph_build_ms_med": round(statistics.median(x["struct_graph_build_ms"] for x in grp), 3),
+            "struct_graph_build_ms_med": round(
+                statistics.median(x["struct_graph_build_ms"] for x in grp), 3
+            ),
             "pst_sat_build_ms_med": round(statistics.median(x["pst_sat_build_ms"] for x in grp), 3),
             "stage1_ms_med": round(statistics.median(x["stage1_ms"] for x in grp), 3),
             "stage2_ms_med": round(statistics.median(x["stage2_ms"] for x in grp), 3),
@@ -290,6 +241,7 @@ def aggregate_ws3(rows: list[dict], out_csv: Path) -> list[dict]:
 
 
 def aggregate_ws1a(rows: list[dict], out_csv: Path) -> list[dict]:
+    """Aggregate median WS1A design-cache metrics across repeats and write CSV."""
     grouped: dict[str, list[dict]] = {}
     for r in rows:
         if r.get("mode") != "ws1a":
@@ -305,10 +257,16 @@ def aggregate_ws1a(rows: list[dict], out_csv: Path) -> list[dict]:
         rec = {
             "backend": backend,
             "has_engines": first["has_engines"],
-            "cold_compile_elab_ms_med": round(statistics.median(x["cold_compile_elab_ms"] for x in grp), 3),
+            "cold_compile_elab_ms_med": round(
+                statistics.median(x["cold_compile_elab_ms"] for x in grp), 3
+            ),
             "cold_lower_ms_med": round(statistics.median(x["cold_lower_ms"] for x in grp), 3),
-            "warm_tier1_hit_ms_med": round(statistics.median(x["warm_tier1_hit_ms"] for x in grp), 3),
-            "warm_tier2_hit_ms_med": round(statistics.median(x["warm_tier2_hit_ms"] for x in grp), 3),
+            "warm_tier1_hit_ms_med": round(
+                statistics.median(x["warm_tier1_hit_ms"] for x in grp), 3
+            ),
+            "warm_tier2_hit_ms_med": round(
+                statistics.median(x["warm_tier2_hit_ms"] for x in grp), 3
+            ),
             "frontend_5op_uncached_ms_med": round(fe_uncached, 3),
             "frontend_5op_cached_ms_med": round(fe_cached, 3),
             "frontend_5op_speedup": round(fe_uncached / fe_cached, 2) if fe_cached > 0 else 0.0,
@@ -333,53 +291,70 @@ def aggregate_ws1a(rows: list[dict], out_csv: Path) -> list[dict]:
 def write_summary_md(
     exp1_agg: list[dict], ws1a_agg: list[dict], ws3_agg: list[dict], out_md: Path
 ) -> None:
+    """Write aggregated Markdown summary tables for Experiment 1, WS1A, and WS3."""
     lines: list[str] = ["# Paper Benchmark Summary Tables (Measured)", ""]
     if exp1_agg:
+        exp1_hdr = (
+            "| Backend | N | Explicit Rows | CNF Vars | CNF Clauses | Parse+Resolve (ms) | "
+            "SAT Build (ms) | Queries N(N-1) (ms) | Total (ms) | Peak RSS (KiB) | SAT / UNSAT |"
+        )
         lines.extend([
             "## Experiment 1: Symbolic PST SAT Scaling",
             "",
-            "| Backend | N | Explicit Rows | CNF Vars | CNF Clauses | Parse+Resolve (ms) | SAT Build (ms) | Queries N(N-1) (ms) | Total (ms) | Peak RSS (KiB) | SAT / UNSAT |",
+            exp1_hdr,
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for r in exp1_agg:
             lines.append(
-                f"| {r['backend']} ({r['solver_name']}) | {r['n']} | {r['explicit_pst_rows_expr']} | "
-                f"{r['cnf_vars']} | {r['cnf_clauses']} | {r['parse_resolve_ms_med']:.3f} | "
-                f"{r['sat_build_ms_med']:.3f} | {r['pairwise_query_ms_med']:.3f} | "
-                f"{r['total_ms_med']:.3f} | {r['peak_rss_kb_med']} | "
+                f"| {r['backend']} ({r['solver_name']}) | {r['n']} | "
+                f"{r['explicit_pst_rows_expr']} | {r['cnf_vars']} | {r['cnf_clauses']} | "
+                f"{r['parse_resolve_ms_med']:.3f} | {r['sat_build_ms_med']:.3f} | "
+                f"{r['pairwise_query_ms_med']:.3f} | {r['total_ms_med']:.3f} | "
+                f"{r['peak_rss_kb_med']} | "
                 f"{r['off_while_on_sat']}/{r['off_while_on_unsat']} |"
             )
         lines.append("")
     if ws1a_agg:
+        ws1a_hdr = (
+            "| Backend | Engines | Cold Compile+Elab (ms) | Cold Lower (ms) | "
+            "Warm Tier-1 Hit (ms) | Warm Tier-2 Hit (ms) | 5-Op FE Uncached (ms) | "
+            "5-Op FE Cached (ms) | FE Speedup | Full 5-App Session (ms) | "
+            "Tier-1 Compiles / Hits | Peak RSS (KiB) |"
+        )
         lines.extend([
             "## WS1A: `CompiledDesign` Cold vs. Warm Cache",
             "",
-            "| Backend | Engines | Cold Compile+Elab (ms) | Cold Lower (ms) | Warm Tier-1 Hit (ms) | Warm Tier-2 Hit (ms) | 5-Op FE Uncached (ms) | 5-Op FE Cached (ms) | FE Speedup | Full 5-App Session (ms) | Tier-1 Compiles / Hits | Peak RSS (KiB) |",
+            ws1a_hdr,
             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for r in ws1a_agg:
+            t1_ratio = f"{r['session_tier1_compiles']} / {r['session_tier1_hits']}"
             lines.append(
                 f"| {r['backend']} | {r['has_engines']} | {r['cold_compile_elab_ms_med']:.3f} | "
                 f"{r['cold_lower_ms_med']:.3f} | {r['warm_tier1_hit_ms_med']:.3f} | "
                 f"{r['warm_tier2_hit_ms_med']:.3f} | {r['frontend_5op_uncached_ms_med']:.3f} | "
                 f"{r['frontend_5op_cached_ms_med']:.3f} | {r['frontend_5op_speedup']:.2f}x | "
-                f"{r['session_5app_cached_ms_med']:.3f} | {r['session_tier1_compiles']} / {r['session_tier1_hits']} | "
-                f"{r['peak_rss_kb_med']} |"
+                f"{r['session_5app_cached_ms_med']:.3f} | {t1_ratio} | {r['peak_rss_kb_med']} |"
             )
         lines.append("")
     if ws3_agg:
+        ws3_hdr = (
+            "| Case | StructGraph (ms) | PstSat (ms) | Stage 1 (ms) | Stage 2 (ms) | "
+            "Wall (ms) | Raw -> Grouped | Compression | Errors / Warnings | Peak RSS (KiB) |"
+        )
         lines.extend([
             "## WS3: `StructuralGraph` & Static Power-Intent/RTL Verification (Stages 1–2)",
             "",
-            "| Case | StructGraph (ms) | PstSat (ms) | Stage 1 (ms) | Stage 2 (ms) | Wall (ms) | Raw -> Grouped | Compression | Errors / Warnings | Peak RSS (KiB) |",
+            ws3_hdr,
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for r in ws3_agg:
+            crossings = f"{r['raw_crossings']} -> {r['grouped_crossings']}"
             lines.append(
                 f"| {r['case']} | {r['struct_graph_build_ms_med']:.3f} | "
                 f"{r['pst_sat_build_ms_med']:.3f} | {r['stage1_ms_med']:.3f} | "
                 f"{r['stage2_ms_med']:.3f} | {r['wall_ms_med']:.3f} | "
-                f"{r['raw_crossings']} -> {r['grouped_crossings']} | {r['compression_ratio']:.2f}x | "
+                f"{crossings} | {r['compression_ratio']:.2f}x | "
                 f"{r['errors']} / {r['warnings']} | {r['peak_rss_kb_med']} |"
             )
         lines.append("")
@@ -387,6 +362,7 @@ def write_summary_md(
 
 
 def main() -> None:
+    """CLI entrypoint for Experiment 1, WS1A, and WS3 benchmarks."""
     ap = argparse.ArgumentParser(description="Run Experiment 1, WS1A, and WS3 benchmarks")
     ap.add_argument("--exp", choices=["1", "ws1a", "ws3", "all"], default="all")
     ap.add_argument("--repeats", type=int, default=3)
@@ -420,8 +396,10 @@ def main() -> None:
     if args.exp != "all" and env_path.is_file():
         prev_env = json.loads(env_path.read_text(encoding="utf-8"))
         if prev_env.get("git_commit") and prev_env.get("git_commit") != env_data["git_commit"]:
+            prev_sha = prev_env.get("git_commit")
             print(
-                f"warning: partial --exp {args.exp} commit {env_data['git_commit']} differs from prior env.json {prev_env.get('git_commit')}; recommend --exp all",
+                f"warning: partial --exp {args.exp} commit {env_data['git_commit']} "
+                f"differs from prior env.json {prev_sha}; recommend --exp all",
                 file=sys.stderr,
             )
         if not upf_paths and prev_env.get("exp1_upf_sha256"):
@@ -440,13 +418,16 @@ def main() -> None:
             for n in ns:
                 upf_path = upf_paths[n]
                 for rep in range(1, args.repeats + 1):
-                    raw = run_cmd([str(bin_path), "--mode", "exp1", "--upf", str(upf_path), "--n", str(n)])
+                    raw = run_cmd(
+                        [str(bin_path), "--mode", "exp1", "--upf", str(upf_path), "--n", str(n)]
+                    )
                     row = parse_last_json(raw)
                     actual_backend = row.get("backend")
                     if actual_backend != b:
                         raise RuntimeError(
-                            f"requested backend {b!r}, but lp_paper_exp1 reported solver_name={actual_backend!r}. "
-                            "Verify INFORMAL_TOOLS_DIR points to built CaDiCaL/Bitwuzla libraries and rebuild."
+                            f"requested backend {b!r}, but lp_paper_exp1 reported "
+                            f"solver_name={actual_backend!r}. Verify INFORMAL_TOOLS_DIR points "
+                            "to built CaDiCaL/Bitwuzla libraries and rebuild."
                         )
                     row["backend_label"] = b
                     row["repeat"] = rep
@@ -469,8 +450,9 @@ def main() -> None:
                 actual_backend = row.get("backend")
                 if actual_backend != b:
                     raise RuntimeError(
-                        f"requested backend {b!r}, but lp_paper_exp1 reported solver_name={actual_backend!r}. "
-                        "Verify INFORMAL_TOOLS_DIR points to built CaDiCaL/Bitwuzla libraries and rebuild."
+                        f"requested backend {b!r}, but lp_paper_exp1 reported "
+                        f"solver_name={actual_backend!r}. Verify INFORMAL_TOOLS_DIR points "
+                        "to built CaDiCaL/Bitwuzla libraries and rebuild."
                     )
                 row["backend_label"] = b
                 row["repeat"] = rep

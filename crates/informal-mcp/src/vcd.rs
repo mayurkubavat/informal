@@ -1,27 +1,37 @@
-//! A counterexample or cover trace as data: the VCD the session wrote
-//! (`informal_fpv::trace`, docs/ui/trace-format.md), read back into one
-//! value per signal and frame.
+//! A counterexample or cover trace as data: the VCD or FST the session wrote
+//! (`informal_fpv::trace`, `docs/ui/trace-format.md`), read back into one
+//! value per signal and frame or encoded into compact `IFTR` v1 binary buffers.
 
+use informal_fpv::trace::vcd::parse_vcd;
 use serde::Serialize;
-use std::collections::HashMap;
 use std::path::Path;
 
-/// Lightweight trace metadata returned by `read_trace_meta` before streaming
+/// Lightweight trace metadata returned by [`read_meta`] before streaming
 /// any waveform value-change windows.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TraceMeta {
+    /// Total number of frames (cycles, or model steps when [`Self::steps`] is set).
     pub frames: usize,
+    /// `true` when each frame is one half-cycle model step rather than one clock cycle.
     pub steps: bool,
+    /// Underlying trace container format (`"fst"` or `"vcd"`).
     pub format: &'static str,
+    /// Number of compressed value-change blocks in the backing trace (`1` for VCD).
     pub block_count: usize,
+    /// Declared signals in trace order.
     pub signals: Vec<TraceSignalMeta>,
 }
 
+/// Metadata for one signal listed inside [`TraceMeta`].
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TraceSignalMeta {
+    /// Leaf signal name (last `.`-separated component of [`Self::path`]).
     pub name: String,
+    /// Full hierarchical path joined with `.` (e.g. `fifo.u_wp.p`).
     pub path: String,
+    /// Declared bit width of the signal.
     pub width: usize,
+    /// `true` for the trace's first declared variable (the clock lane).
     pub clock: bool,
 }
 
@@ -32,7 +42,7 @@ pub fn fst_for(path: &Path) -> Option<std::path::PathBuf> {
 }
 
 /// Read trace metadata without loading value changes (uses FST header/hierarchy
-/// when `.fst` is present, else scans the VCD header).
+/// when `.fst` is present, else scans the VCD).
 pub fn read_meta(path: &Path) -> Result<TraceMeta, String> {
     if let Some(fst) = fst_for(path) {
         let reader =
@@ -94,7 +104,7 @@ pub fn encode_iftr_from_path(path: &Path) -> Result<Vec<u8>, String> {
 
 /// Stream ONLY `[first_frame..=last_frame]` (and optional signal subset) as
 /// binary `IFTR` v1 bytes. Uses O(window) random-access FST block reads when
-/// `.fst` is present, falling back to VCD slicing otherwise.
+/// `.fst` is present, falling back to direct run-length VCD slicing otherwise.
 pub fn encode_window_iftr_from_path(
     path: &Path,
     first_frame: usize,
@@ -128,40 +138,31 @@ fn encode_window_iftr_from_vcd(
     last_frame: usize,
     signals: Option<&[String]>,
 ) -> Result<Vec<u8>, String> {
-    let full = decode_iftr(&encode_iftr(text)?, false)?;
-    let max_f = full.frames.saturating_sub(1);
+    let parsed = parse_vcd(text)?;
+    let max_f = parsed.frames.saturating_sub(1);
     let first = first_frame.min(max_f);
     let last = last_frame.min(max_f).max(first);
     let mut win_sigs = Vec::new();
-    for s in &full.signals {
+    for s in &parsed.signals {
         if let Some(wanted) = signals {
             if !s.clock && !wanted.iter().any(|w| w == &s.name) {
                 continue;
-            }
-        }
-        let mut runs = Vec::new();
-        let mut prev: Option<&str> = None;
-        for (f, val) in s.values.iter().enumerate().take(last + 1).skip(first) {
-            let v = val.as_str();
-            if prev != Some(v) {
-                runs.push((f, v.to_string()));
-                prev = Some(v);
             }
         }
         win_sigs.push(informal_fpv::trace::fst_read::WindowSignal {
             name: s.name.clone(),
             width: s.width,
             clock: s.clock,
-            runs,
+            runs: s.slice_runs(first, last),
         });
     }
     let win = informal_fpv::trace::fst_read::TraceWindow {
-        total_frames: full.frames,
-        steps: full.steps,
+        total_frames: parsed.frames,
+        steps: parsed.steps,
         first_frame: first,
         last_frame: last,
         signals: win_sigs,
-        notes: full.notes,
+        notes: parsed.notes,
         blocks_read: 1,
     };
     Ok(informal_fpv::trace::fst_read::encode_trace_window_iftr(
@@ -169,11 +170,12 @@ fn encode_window_iftr_from_vcd(
     ))
 }
 
-/// One signal of a trace.
+/// One signal of a decoded [`Trace`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signal {
     /// Full name, scopes joined with dots (`fifo.u_wp.p`).
     pub name: String,
+    /// Declared bit width of the signal.
     pub width: usize,
     /// The clock lane (the trace's first variable).
     pub clock: bool,
@@ -182,115 +184,47 @@ pub struct Signal {
     pub values: Vec<String>,
 }
 
+/// A decoded waveform trace with one value per signal and frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trace {
-    /// Clock cycles, or model steps when `steps` is set.
+    /// Clock cycles, or model steps when [`Self::steps`] is set.
     pub frames: usize,
     /// One frame is one model step (half a period of the fastest clock):
     /// a design on both clock edges or with several clocks.
     pub steps: bool,
+    /// Signals present in the trace (clock omitted when `!steps`).
     pub signals: Vec<Signal>,
     /// What the trace says about itself beyond the values (the loop of a
     /// liveness counterexample).
     pub notes: Vec<String>,
 }
 
-/// Read a VCD written by informal: values change at multiples of 10 time
-/// units, one frame each; the clock's fall at 10f + 5 is not a frame.
+/// Read a VCD written by InFormal: values change at multiples of 10 time
+/// units, one frame each; the clock's fall at `10f + 5` is not a frame.
 pub fn parse(text: &str) -> Result<Trace, String> {
-    let mut scope: Vec<&str> = Vec::new();
-    let mut signals: Vec<Signal> = Vec::new();
-    let mut by_id: HashMap<&str, usize> = HashMap::new();
-    let mut notes = Vec::new();
-    let mut frames = None;
-    let mut steps = false;
-    let mut lines = text.lines();
-    for l in lines.by_ref() {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        match w.first().copied() {
-            Some("$comment") => {
-                let body = w[1..w.len().saturating_sub(1)].join(" ");
-                match body.strip_prefix("informal trace of ") {
-                    // "<prop>: <n> cycles" or "<prop>: <n> model steps"
-                    Some(rest) => {
-                        let count = rest.rsplit(": ").next().unwrap_or("");
-                        frames = count.split(' ').next().and_then(|n| n.parse().ok());
-                        steps = count.ends_with("model steps");
-                    }
-                    None => notes.push(body),
-                }
+    let parsed = parse_vcd(text)?;
+    let frames = parsed.frames;
+    let steps = parsed.steps;
+    let signals = parsed
+        .signals
+        .into_iter()
+        // A clock that rises with every cycle has nothing to say per frame.
+        .filter(|s| steps || !s.clock)
+        .map(|s| {
+            let values = s.expand_frames(frames);
+            Signal {
+                name: s.name,
+                width: s.width,
+                clock: s.clock,
+                values,
             }
-            Some("$scope") => scope.push(w.get(2).copied().unwrap_or("")),
-            Some("$upscope") => {
-                scope.pop();
-            }
-            Some("$var") if w.len() >= 6 => {
-                let width: usize = w[2].parse().map_err(|_| format!("bad $var: {l}"))?;
-                by_id.insert(w[3], signals.len());
-                signals.push(Signal {
-                    name: scope
-                        .iter()
-                        .chain([&w[4]])
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join("."),
-                    width,
-                    clock: signals.is_empty(),
-                    values: Vec::new(),
-                });
-            }
-            Some("$enddefinitions") => break,
-            _ => {}
-        }
-    }
-    // (frame, signal, bits) in file order.
-    let mut changes: Vec<(usize, usize, String)> = Vec::new();
-    let mut frame = None;
-    let mut last = 0;
-    for l in lines {
-        if let Some(t) = l.strip_prefix('#') {
-            let t: usize = t.trim().parse().map_err(|_| format!("bad time: {l}"))?;
-            frame = t.is_multiple_of(10).then_some(t / 10);
-            continue;
-        }
-        let Some(f) = frame else { continue };
-        let (bits, id) = match l.strip_prefix('b') {
-            Some(rest) => match rest.split_once(' ') {
-                Some((bits, id)) => (bits, id.trim()),
-                None => continue,
-            },
-            None if l.starts_with(['0', '1', 'x', 'z']) => l.split_at(1),
-            None => continue,
-        };
-        if let Some(&i) = by_id.get(id) {
-            changes.push((f, i, bits.to_string()));
-            last = last.max(f);
-        }
-    }
-    if signals.is_empty() {
-        return Err("no signals in the trace".into());
-    }
-    let frames = frames.unwrap_or(last + 1);
-    for s in &mut signals {
-        s.values = vec!["x".repeat(s.width); frames];
-    }
-    // Carry each value forward to the frames after its change.
-    for (f, i, bits) in changes {
-        let s = &mut signals[i];
-        let bits = format!("{bits:0>width$}", width = s.width);
-        for v in s.values.iter_mut().skip(f) {
-            v.clone_from(&bits);
-        }
-    }
-    // A clock that rises with every cycle has nothing to say per frame.
-    if !steps {
-        signals.retain(|s| !s.clock);
-    }
+        })
+        .collect();
     Ok(Trace {
         frames,
         steps,
         signals,
-        notes,
+        notes: parsed.notes,
     })
 }
 
@@ -332,105 +266,26 @@ pub fn value(bits: &str) -> String {
 ///   - `u32` `run_count`
 ///   - Per run: `u32` `start_frame`, `u16` `bits_len`, `[u8; bits_len]` MSB-first bit string
 pub fn encode_iftr(text: &str) -> Result<Vec<u8>, String> {
-    let mut scope: Vec<&str> = Vec::new();
-    struct RawSig {
-        name: String,
-        width: usize,
-        clock: bool,
-        runs: Vec<(u32, String)>,
-    }
-    let mut signals: Vec<RawSig> = Vec::new();
-    let mut by_id: HashMap<&str, usize> = HashMap::new();
-    let mut frames_comment: Option<u32> = None;
-    let mut steps = false;
-    let mut lines = text.lines();
-    for l in lines.by_ref() {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        match w.first().copied() {
-            Some("$comment") => {
-                let body = w[1..w.len().saturating_sub(1)].join(" ");
-                if let Some(rest) = body.strip_prefix("informal trace of ") {
-                    let count = rest.rsplit(": ").next().unwrap_or("");
-                    frames_comment = count.split(' ').next().and_then(|n| n.parse().ok());
-                    steps = count.ends_with("model steps");
-                }
-            }
-            Some("$scope") => scope.push(w.get(2).copied().unwrap_or("")),
-            Some("$upscope") => {
-                scope.pop();
-            }
-            Some("$var") if w.len() >= 6 => {
-                let width: usize = w[2].parse().map_err(|_| format!("bad $var: {l}"))?;
-                by_id.insert(w[3], signals.len());
-                signals.push(RawSig {
-                    name: scope
-                        .iter()
-                        .chain([&w[4]])
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join("."),
-                    width,
-                    clock: signals.is_empty(),
-                    runs: Vec::new(),
-                });
-            }
-            Some("$enddefinitions") => break,
-            _ => {}
-        }
-    }
-    if signals.is_empty() {
-        return Err("no signals in the trace".into());
-    }
-    let mut frame: Option<u32> = None;
-    let mut last_frame = 0u32;
-    for l in lines {
-        if let Some(t) = l.strip_prefix('#') {
-            let t: usize = t.trim().parse().map_err(|_| format!("bad time: {l}"))?;
-            frame = t.is_multiple_of(10).then_some((t / 10) as u32);
-            continue;
-        }
-        let Some(f) = frame else { continue };
-        let (bits, id) = match l.strip_prefix('b') {
-            Some(rest) => match rest.split_once(' ') {
-                Some((bits, id)) => (bits, id.trim()),
-                None => continue,
-            },
-            None if l.starts_with(['0', '1', 'x', 'z']) => l.split_at(1),
-            None => continue,
-        };
-        if let Some(&i) = by_id.get(id) {
-            let s = &mut signals[i];
-            let padded = format!("{bits:0>width$}", width = s.width);
-            match s.runs.last_mut() {
-                Some((prev_f, prev_v)) if *prev_f == f => *prev_v = padded,
-                Some((_, prev_v)) if *prev_v == padded => {}
-                _ => s.runs.push((f, padded)),
-            }
-            last_frame = last_frame.max(f);
-        }
-    }
-    let total_frames = frames_comment.unwrap_or(last_frame + 1).max(1);
-    for s in &mut signals {
-        if s.runs.first().is_none_or(|(f, _)| *f > 0) {
-            s.runs.insert(0, (0, "x".repeat(s.width)));
-        }
-    }
+    let parsed = parse_vcd(text)?;
+    let total_frames = parsed.frames.max(1);
+    let last_frame = total_frames - 1;
 
-    let mut buf = Vec::with_capacity(64 + signals.len() * 32);
+    let mut buf = Vec::with_capacity(64 + parsed.signals.len() * 32);
     buf.extend_from_slice(b"IFTR");
     buf.push(1u8);
-    buf.push(u8::from(steps));
-    buf.extend_from_slice(&total_frames.to_le_bytes());
-    buf.extend_from_slice(&(signals.len() as u32).to_le_bytes());
-    for s in &signals {
+    buf.push(u8::from(parsed.steps));
+    buf.extend_from_slice(&(total_frames as u32).to_le_bytes());
+    buf.extend_from_slice(&(parsed.signals.len() as u32).to_le_bytes());
+    for s in &parsed.signals {
         let nb = s.name.as_bytes();
         buf.extend_from_slice(&(nb.len() as u16).to_le_bytes());
         buf.extend_from_slice(nb);
         buf.extend_from_slice(&(s.width as u16).to_le_bytes());
         buf.push(u8::from(s.clock));
-        buf.extend_from_slice(&(s.runs.len() as u32).to_le_bytes());
-        for (start, val) in &s.runs {
-            buf.extend_from_slice(&start.to_le_bytes());
+        let runs = s.slice_runs(0, last_frame);
+        buf.extend_from_slice(&(runs.len() as u32).to_le_bytes());
+        for (start, val) in &runs {
+            buf.extend_from_slice(&(*start as u32).to_le_bytes());
             let vb = val.as_bytes();
             buf.extend_from_slice(&(vb.len() as u16).to_le_bytes());
             buf.extend_from_slice(vb);
@@ -590,6 +445,87 @@ b1010 #
         assert_eq!(got.frames, expected.frames);
         assert_eq!(got.steps, expected.steps);
         assert_eq!(got.signals, expected.signals);
+    }
+
+    #[test]
+    fn ieee_1364_left_extension_uppercase_and_scalar_whitespace() {
+        let vcd = "\
+$comment informal trace of p_ieee: 4 cycles $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var reg 4 \" bus [3:0] $end
+$var reg 1 # flag $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+1!   
+bx \"  
+X#   
+$end
+#10
+1!
+bz \"
+Z#  
+#20
+1!
+B10 \"
+1#   
+#30
+1!
+BX1 \"
+0#
+";
+        let t = parse(vcd).unwrap();
+        assert_eq!(t.frames, 4);
+        assert_eq!(t.signals.len(), 2);
+        assert_eq!(t.signals[0].name, "top.bus");
+        assert_eq!(t.signals[0].values, ["xxxx", "zzzz", "0010", "xxx1"]);
+        assert_eq!(t.signals[1].name, "top.flag");
+        assert_eq!(t.signals[1].values, ["x", "z", "1", "0"]);
+
+        let bin = encode_iftr(vcd).unwrap();
+        let decoded = decode_iftr(&bin, true).unwrap();
+        assert_eq!(decoded.signals, t.signals);
+    }
+
+    #[test]
+    fn direct_vcd_window_iftr_slices_runs_and_filters_signals() {
+        let vcd = "\
+$comment informal trace of p_win: 5 cycles $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var reg 4 \" bus [3:0] $end
+$var reg 1 # flag $end
+$upscope $end
+$enddefinitions $end
+#0
+1!
+bx \"
+0#
+#10
+1!
+bz1 \"
+#20
+1!
+1#
+#30
+1!
+B101 \"
+#40
+1!
+0#
+";
+        let bin = encode_window_iftr_from_vcd(vcd, 2, 4, Some(&["top.bus".into()])).unwrap();
+        let win = decode_iftr(&bin, true).unwrap();
+        assert_eq!(win.frames, 5);
+        assert_eq!(win.signals.len(), 1);
+        assert_eq!(win.signals[0].name, "top.bus");
+        // Frames before window stay default 'x'; frame 2 carries forward zzz1 from frame 1;
+        // frame 3 updates to 0101 and carries into frame 4.
+        assert_eq!(win.signals[0].values[2], "zzz1");
+        assert_eq!(win.signals[0].values[3], "0101");
+        assert_eq!(win.signals[0].values[4], "0101");
     }
 
     #[test]

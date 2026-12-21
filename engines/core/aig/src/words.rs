@@ -4,27 +4,33 @@
 
 use crate::{neg, Aig, Lit, FALSE, TRUE};
 
+/// Bit-vector word represented as a little-endian (`LSB` first) slice of AIG literals.
 pub type Word = Vec<Lit>;
 
 impl Aig {
+    /// Construct a constant bit-vector word from boolean bits (`LSB` first).
     pub fn konst(&self, bits: impl IntoIterator<Item = bool>) -> Word {
         bits.into_iter()
             .map(|b| if b { TRUE } else { FALSE })
             .collect()
     }
 
+    /// Bitwise negation (`~a`) of a bit-vector word.
     pub fn not_w(&self, a: &Word) -> Word {
         a.iter().map(|&l| neg(l)).collect()
     }
 
+    /// Apply a binary gate builder `f` bitwise across equal-width words `a` and `b`.
     pub fn zip(&mut self, a: &Word, b: &Word, f: fn(&mut Aig, Lit, Lit) -> Lit) -> Word {
         a.iter().zip(b).map(|(&x, &y)| f(self, x, y)).collect()
     }
 
+    /// Bitwise multiplexer (`if c { a } else { b }`) over two words.
     pub fn ite_w(&mut self, c: Lit, a: &Word, b: &Word) -> Word {
         a.iter().zip(b).map(|(&x, &y)| self.ite(c, x, y)).collect()
     }
 
+    /// Bitwise equality predicate (`a == b`), returning a 1-bit literal.
     pub fn eq_w(&mut self, a: &Word, b: &Word) -> Lit {
         let bits: Vec<Lit> = a
             .iter()
@@ -47,6 +53,7 @@ impl Aig {
         (out, carry)
     }
 
+    /// Modular two's-complement addition (`a + b`).
     pub fn add(&mut self, a: &Word, b: &Word) -> Word {
         self.add_c(a, b, FALSE).0
     }
@@ -57,15 +64,18 @@ impl Aig {
         self.add_c(a, &nb, TRUE)
     }
 
+    /// Two's-complement unary negation (`-a`).
     pub fn neg(&mut self, a: &Word) -> Word {
         let z = self.konst(a.iter().map(|_| false));
         self.sub_c(&z, a).0
     }
 
+    /// Unsigned strict less-than predicate (`a < b`).
     pub fn ult(&mut self, a: &Word, b: &Word) -> Lit {
         neg(self.sub_c(a, b).1)
     }
 
+    /// Signed two's-complement strict less-than predicate (`a <s b`).
     pub fn slt(&mut self, a: &Word, b: &Word) -> Lit {
         // Flip the sign bits and compare unsigned.
         let (mut a, mut b) = (a.clone(), b.clone());
@@ -75,6 +85,7 @@ impl Aig {
         self.ult(&a, &b)
     }
 
+    /// Modular bit-vector multiplication (`a * b`).
     pub fn mul(&mut self, a: &Word, b: &Word) -> Word {
         let w = a.len();
         let mut acc = self.konst((0..w).map(|_| false));
@@ -113,6 +124,7 @@ impl Aig {
         self.ite_w(s, &n, a)
     }
 
+    /// Signed division truncated toward zero (SMT-LIB `bvsdiv`).
     pub fn sdiv(&mut self, a: &Word, b: &Word) -> Word {
         let (sa, sb) = (*a.last().unwrap(), *b.last().unwrap());
         let (ua, ub) = (self.abs(a), self.abs(b));
@@ -122,6 +134,7 @@ impl Aig {
         self.ite_w(s, &nq, &q)
     }
 
+    /// Signed remainder matching the sign of the dividend (SMT-LIB `bvsrem`).
     pub fn srem(&mut self, a: &Word, b: &Word) -> Word {
         let sa = *a.last().unwrap();
         let (ua, ub) = (self.abs(a), self.abs(b));
@@ -130,6 +143,7 @@ impl Aig {
         self.ite_w(sa, &nr, &r)
     }
 
+    /// Signed modulo matching the sign of the divisor (SMT-LIB `bvsmod`).
     pub fn smod(&mut self, a: &Word, b: &Word) -> Word {
         let (sa, sb) = (*a.last().unwrap(), *b.last().unwrap());
         let (ua, ub) = (self.abs(a), self.abs(b));
@@ -179,6 +193,7 @@ impl Aig {
         self.ite_w(o, &all, &cur)
     }
 
+    /// Bitwise rotation left or right by the word amount `b` (modulo `a.len()`).
     pub fn rotate(&mut self, a: &Word, b: &Word, left: bool) -> Word {
         let w = a.len();
         let wk = self.konst((0..b.len()).map(|i| i < 64 && (w as u64 >> i) & 1 == 1));

@@ -1,3 +1,6 @@
+//! Core session data types: [`Session`], [`Property`], [`Task`], [`Status`],
+//! [`Kind`], [`Clock`], [`Vacuity`], [`Environment`], and proof options.
+
 use crate::progress::ProveSink;
 use informal_engine::portfolio::EngineRun;
 pub use informal_engine::Effort;
@@ -8,15 +11,20 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Formal property directive kind (`assert`, `assume`, or `cover`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    /// Safety or liveness obligation that must hold on all reachable traces.
     Assert,
+    /// Environment constraint restricting legal input/state traces.
     Assume,
+    /// Reachability goal seeking at least one witnessing trace.
     Cover,
 }
 
 impl Kind {
+    /// Returns the lowercase keyword string (`"assert"`, `"assume"`, or `"cover"`).
     pub fn label(self) -> &'static str {
         match self {
             Kind::Assert => "assert",
@@ -30,13 +38,17 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Orchestration {
+    /// Automatically enable two-pass sweep/converge when proving multiple targets.
     #[default]
     Auto,
+    /// Always use two-pass sweep/converge orchestration (unless bounded).
     On,
+    /// Always prove properties sequentially in a single pass.
     Off,
 }
 
 impl Orchestration {
+    /// Parses a CLI orchestration mode string (`auto`, `on`, `off`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" | "default" => Ok(Self::Auto),
@@ -48,6 +60,7 @@ impl Orchestration {
         }
     }
 
+    /// Returns the canonical lowercase mode string (`"auto"`, `"on"`, or `"off"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -61,34 +74,57 @@ impl Orchestration {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Status {
+    /// Property has not been proved yet (or its previous result was invalidated).
     Unprocessed,
+    /// Assertion proved inductively for all reachable cycles.
     Proven {
+        /// Winning engine name.
         engine: String,
+        /// Elapsed wall-clock time in milliseconds.
         ms: u128,
     },
+    /// Assertion verified safe up to `bound` cycles by bounded model checking.
     BoundedProven {
+        /// Winning engine name.
         engine: String,
+        /// Verified cycle bound.
         bound: u32,
+        /// Elapsed wall-clock time in milliseconds.
         ms: u128,
     },
+    /// Assertion falsified with a counterexample trace.
     Cex {
+        /// Winning engine name.
         engine: String,
+        /// Counterexample depth in clock cycles, if known.
         depth: Option<u32>,
+        /// Elapsed wall-clock time in milliseconds.
         ms: u128,
     },
+    /// Cover target reached by a witnessing trace.
     Covered {
+        /// Winning engine name.
         engine: String,
+        /// Witness depth in clock cycles, if known.
         depth: Option<u32>,
+        /// Elapsed wall-clock time in milliseconds.
         ms: u128,
     },
+    /// Cover target proved unreachable across all cycles.
     Unreachable {
+        /// Winning engine name.
         engine: String,
+        /// Elapsed wall-clock time in milliseconds.
         ms: u128,
     },
+    /// Proof stopped, timed out, or could not be settled definitively.
     Undetermined {
+        /// Human-readable reason (e.g. `"timeout"`, `"stopped"`, `"total time limit"`).
         reason: String,
     },
+    /// Property compilation, lowering, or setup error.
     Error {
+        /// Human-readable diagnostic error message.
         message: String,
     },
 }
@@ -109,12 +145,18 @@ impl Status {
     }
 }
 
+/// One formal verification property (`assert`, `assume`, or `cover`) in a [`Session`].
 #[derive(Debug, Clone, Serialize)]
 pub struct Property {
+    /// Fully qualified property name (`<name>` in `<embedded>`, `<task>::<name>` otherwise).
     pub name: String,
+    /// Directive kind (`Assert`, `Assume`, or `Cover`).
     pub kind: Kind,
+    /// SystemVerilog assertion/property expression text.
     pub expr: String,
+    /// Whether this property is included in proving and assumption lowering.
     pub enabled: bool,
+    /// Latest proof verdict.
     pub status: Status,
     /// The VCD written for a CEX or cover (`<workdir>/<name>.vcd`, relative
     /// to the working directory when inside it); `None` otherwise or when
@@ -228,6 +270,7 @@ pub const EMBEDDED: &str = "<embedded>";
 /// model with that task's assumptions and cut points only (decision D20).
 #[derive(Debug, Clone, Serialize)]
 pub struct Task {
+    /// Unique task name ([`EMBEDDED`] for the default root task).
     pub name: String,
     /// Cut points (`stopat`), as paths from the top module (`u_core.sig`):
     /// each is cut from its drivers and free on every step.
@@ -239,6 +282,7 @@ pub struct Task {
 }
 
 impl Task {
+    /// Creates an empty task with the given `name`.
     pub fn new(name: &str) -> Self {
         Task {
             name: name.to_string(),
@@ -270,6 +314,7 @@ pub enum Vacuity {
 }
 
 impl Vacuity {
+    /// Returns the human-readable vacuity status label.
     pub fn word(self) -> &'static str {
         match self {
             Vacuity::VacuousEnvironment => "vacuous (environment)",
@@ -289,7 +334,9 @@ impl Vacuity {
 /// A file and 1-based line (absolute path).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceLoc {
+    /// Absolute file path.
     pub file: String,
+    /// 1-based line number within [`Self::file`].
     pub line: u32,
 }
 
@@ -319,9 +366,12 @@ impl SourceLoc {
     }
 }
 
+/// Clock specification declared in the session (`clock`).
 #[derive(Debug, Clone, Serialize)]
 pub struct Clock {
+    /// Clock signal name relative to the top module.
     pub signal: String,
+    /// Active sampling edge (`"posedge"` or `"negedge"`).
     pub edge: &'static str,
     /// The clock's period, in periods of the fastest clock (`clock
     /// -factor`, 1 by default). Used when the design has several clocks.
@@ -332,20 +382,30 @@ pub struct Clock {
     pub phase: u32,
 }
 
+/// Analyzed SystemVerilog design sources, compiler flags, black boxes, and hierarchy.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Design {
+    /// Source files added via `analyze` / `read_file`.
     pub files: Vec<PathBuf>,
+    /// Preprocessor macro definitions (`-D`).
     pub defines: Vec<(String, Option<String>)>,
+    /// Include search directories (`-I`).
     pub incdirs: Vec<PathBuf>,
+    /// Library search directories (`-y`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub library_dirs: Vec<PathBuf>,
+    /// Library files (`-v`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub library_files: Vec<PathBuf>,
+    /// Library file extensions (`+libext+`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub library_exts: Vec<String>,
+    /// Optional default timescale override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timescale: Option<String>,
+    /// Selected top module name, if set.
     pub top: Option<String>,
+    /// Top-level parameter overrides (`-G`).
     pub params: Vec<(String, String)>,
     /// Black boxes by module name (`elaborate -bbox_m`): instances of these
     /// keep their ports, nothing inside them is modelled, and their outputs
@@ -380,18 +440,25 @@ pub struct Design {
     pub hierarchy: Vec<informal_svlang::Scope>,
 }
 
+/// Live formal verification session holding design state, properties, tasks,
+/// engine configuration, and integrated formal app state.
 #[derive(Serialize)]
 pub struct Session {
+    /// Analyzed design sources, flags, black boxes, and hierarchy.
     pub design: Design,
+    /// True once [`Session::elaborate`] has succeeded on the current design.
     pub elaborated: bool,
+    /// Declared clocks governing synchronous lowering.
     pub clocks: Vec<Clock>,
     /// Active-high "in reset" condition, held for the first cycle only.
     pub reset: Option<String>,
+    /// All assertions, assumptions, and covers across all tasks.
     pub props: Vec<Property>,
     /// The tasks, [`EMBEDDED`] first; never empty.
     pub tasks: Vec<Task>,
     /// The task commands without `-task` apply to (`task -set`).
     pub current_task: String,
+    /// Default per-property solver timeout (`set_prove_time_limit`).
     pub time_limit: Duration,
     /// Optional wall-clock limit across an entire `prove` batch (`set_prove_total_time_limit`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -405,7 +472,9 @@ pub struct Session {
     pub max_trace_length: Option<u32>,
     /// Engine names to use; empty means every loaded engine.
     pub engine_filter: Vec<String>,
+    /// Working directory where lowered BTOR2 models, traces, and caches are stored.
     pub workdir: PathBuf,
+    /// Available formal verification engine instances.
     #[serde(skip)]
     pub engines: Vec<Arc<dyn Engine>>,
     /// slang's view of the design, after elaboration (when linked).
@@ -458,8 +527,10 @@ pub struct Session {
     pub witnesses: bool,
     /// Content-addressed proof cache (`set_prove_cache`).
     pub prove_cache: bool,
+    /// Optional custom proof cache directory (`set_prove_cache_path`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prove_cache_dir: Option<PathBuf>,
+    /// Read/write policy for the proof cache (`set_prove_cache_mode`).
     pub prove_cache_mode: crate::cache::CacheMode,
     /// Formal coverage & UNR state (`check_cov`).
     #[serde(default)]
@@ -545,6 +616,7 @@ pub struct FairEnvironment {
     /// The fairness assumptions (the model's `fair` lines, by the name of
     /// the assumption each comes from).
     pub fairness: Vec<String>,
+    /// Verdict of the fairness satisfiability check.
     pub verdict: Fairness,
     /// When vacuous and narrowing was asked for (`-conflict`): a smallest
     /// set of assumptions (and `reset`) that allows no fair trace on its

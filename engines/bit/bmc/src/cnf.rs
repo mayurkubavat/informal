@@ -19,10 +19,13 @@ use std::sync::{Arc, Mutex, Weak};
 /// AIG's constant-false variable 0, shifted by one).
 pub type TLit = i32;
 
+/// Tseitin + bounded-variable-elimination CNF template of one AIG time frame.
 pub struct Template {
+    /// Clauses over 1-based [`TLit`] template variables.
     pub clauses: Vec<Vec<TLit>>,
     /// Template variables still present (frozen or not eliminated).
     pub live: Vec<bool>,
+    /// Number of internal AND variables eliminated or absorbed.
     pub eliminated: usize,
 }
 
@@ -40,6 +43,7 @@ const MAX_CLAUSE: usize = 24;
 const MAX_OCC: usize = 16;
 const PASSES: usize = 1;
 
+/// Build a CNF [`Template`] for `g` (running full bounded variable elimination).
 pub fn build(g: &Aig) -> Template {
     build_until(g, &|| false)
 }
@@ -63,24 +67,77 @@ pub fn build_with_frozen(g: &Aig, extra_frozen: &[u32], stop: &dyn Fn() -> bool)
     }
 }
 
-/// Templates in use, by the address of the AIG they were built for (see
-/// [`share`]). Weak: a template goes when its last user drops it.
-type SharedEntry = (usize, usize, usize, Weak<Template>);
+/// Templates in use, keyed by `(address, nodes.len(), latches.len(), digest)`
+/// to prevent ABA aliasing when an [`Aig`] is dropped and reallocated (or
+/// overwritten in place) at the same address. Weak: a template is evicted once
+/// its last user drops it.
+type SharedEntry = (usize, usize, usize, u64, Weak<Template>);
 static SHARED: Mutex<Vec<SharedEntry>> = Mutex::new(Vec::new());
 
-fn aig_key(g: &Aig) -> (usize, usize, usize) {
-    (g as *const Aig as usize, g.nodes.len(), g.latches.len())
+/// Structural 64-bit digest of `g` used to guard [`SHARED`] against ABA
+/// pointer reuse.
+fn aig_digest(g: &Aig) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |x: u64| {
+        h ^= x;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        h ^= h >> 29;
+    };
+    mix(g.nodes.len() as u64);
+    mix(g.inputs.len() as u64);
+    mix(g.latches.len() as u64);
+    mix(g.bads.len() as u64);
+    mix(g.constraints.len() as u64);
+    for n in &g.nodes {
+        match *n {
+            Node::Const => mix(1),
+            Node::Input => mix(2),
+            Node::Latch => mix(3),
+            Node::And(a, b) => {
+                mix(4);
+                mix((u64::from(a) << 32) | u64::from(b));
+            }
+        }
+    }
+    for l in &g.latches {
+        mix((u64::from(l.lit) << 32) | u64::from(l.next));
+        match l.init {
+            Init::Zero => mix(10),
+            Init::One => mix(11),
+            Init::Free => mix(12),
+            Init::Expr(e) => {
+                mix(13);
+                mix(u64::from(e));
+            }
+        }
+    }
+    for &b in &g.bads {
+        mix(u64::from(b));
+    }
+    for &c in &g.constraints {
+        mix(u64::from(c));
+    }
+    h
+}
+
+fn aig_key(g: &Aig) -> (usize, usize, usize, u64) {
+    (
+        g as *const Aig as usize,
+        g.nodes.len(),
+        g.latches.len(),
+        aig_digest(g),
+    )
 }
 
 /// Offer `t`, built for `g`, to every later [`template`] call on the same
-/// AIG (same address) while `t` is alive: the portfolio's engines share one
-/// prepared model, so its template is built once instead of once per
-/// engine, IC3 worker and k-induction unrolling.
+/// AIG (same address and structural digest) while `t` is alive: the
+/// portfolio's engines share one prepared model, so its template is built once
+/// instead of once per engine, IC3 worker and k-induction unrolling.
 pub fn share(g: &Aig, t: &Arc<Template>) {
-    let (a, n, l) = aig_key(g);
+    let (a, n, l, d) = aig_key(g);
     let mut s = SHARED.lock().unwrap_or_else(|p| p.into_inner());
-    s.retain(|e| e.3.strong_count() > 0 && e.0 != a);
-    s.push((a, n, l, Arc::downgrade(t)));
+    s.retain(|e| e.4.strong_count() > 0 && e.0 != a);
+    s.push((a, n, l, d, Arc::downgrade(t)));
 }
 
 /// The template of `g`: the shared one when [`share`] offered one for this
@@ -91,8 +148,8 @@ pub fn template(g: &Aig) -> Arc<Template> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .iter()
-        .find(|e| (e.0, e.1, e.2) == key)
-        .and_then(|e| e.3.upgrade());
+        .find(|e| (e.0, e.1, e.2, e.3) == key)
+        .and_then(|e| e.4.upgrade());
     found.unwrap_or_else(|| Arc::new(build(g)))
 }
 
@@ -661,5 +718,30 @@ mod tests {
         let s = build_until(&g, &|| true);
         assert!(s.eliminated <= fresh.eliminated);
         assert!(s.clauses.len() >= fresh.clauses.len());
+    }
+
+    #[test]
+    fn in_place_overwritten_aig_does_not_hit_stale_shared_template() {
+        let mut g = Aig::new();
+        let (a, b) = (g.input(), g.input());
+        let bad1 = g.and(a, b);
+        g.bads.push(bad1);
+        let t1 = Arc::new(build(&g));
+        share(&g, &t1);
+        assert!(Arc::ptr_eq(&template(&g), &t1));
+
+        // Overwrite `g` in place at the exact same address with the same node
+        // and latch count, but negated bad output.
+        let mut g2 = Aig::new();
+        let (a2, b2) = (g2.input(), g2.input());
+        let bad2 = g2.and(informal_aig::neg(a2), b2);
+        g2.bads.push(bad2);
+        assert_eq!(g.nodes.len(), g2.nodes.len());
+        assert_eq!(g.latches.len(), g2.latches.len());
+        g = g2;
+
+        let t2 = template(&g);
+        assert!(!Arc::ptr_eq(&t2, &t1));
+        drop(t1);
     }
 }

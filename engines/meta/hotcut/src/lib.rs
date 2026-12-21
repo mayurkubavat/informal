@@ -1,6 +1,8 @@
 //! `informal-hotcut` (`HotCut`): CTI hot-cut register ranking, CEGIS
 //! helper-lemma synthesis, and diverse CEX clustering for environment debug
-//! ([RFC-008]).
+//! (RFC-008).
+
+#![warn(missing_docs)]
 
 pub mod cegis;
 pub mod cex_cluster;

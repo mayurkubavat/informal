@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Run all standalone next-generation InFormal engine showcase demos and emit
-a unified JSON + Markdown timing & verification table."""
+"""Run all standalone next-generation InFormal engine showcase demos.
+
+Emits a unified JSON and Markdown timing and verification table.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +10,6 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -28,6 +29,7 @@ DEMOS: list[tuple[str, str, str]] = [
 
 
 def main() -> int:
+    """Run each next-generation engine showcase example and report status."""
     ap = argparse.ArgumentParser(description="Run all InFormal next-gen engine examples")
     ap.add_argument("--jobs", type=int, default=2, help="CARGO_BUILD_JOBS")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON output path")
@@ -69,7 +71,8 @@ def main() -> int:
 
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps({"demos": rows, "failed": failed}, indent=2) + "\n", encoding="utf-8")
+        payload = json.dumps({"demos": rows, "failed": failed}, indent=2) + "\n"
+        args.out.write_text(payload, encoding="utf-8")
 
     return 1 if failed else 0
 

@@ -332,7 +332,9 @@ pub(crate) fn procedural_checker_enables(
             SyntaxKind::IfStmt => {
                 let kids: Vec<NodeId> = t
                     .children(node)
-                    .filter(|&c| !matches!(t.kind(c), SyntaxKind::Attribute | SyntaxKind::StmtLabel))
+                    .filter(|&c| {
+                        !matches!(t.kind(c), SyntaxKind::Attribute | SyntaxKind::StmtLabel)
+                    })
                     .collect();
                 if kids.len() >= 2 {
                     let cond_txt = t.bare_text(kids[0]).trim().to_string();

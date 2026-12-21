@@ -22,6 +22,14 @@ struct Cut {
 
 /// Run DAG-aware 4-input cut rewriting on `g`.
 /// Returns `(rewritten_aig, latch_map, input_map, cuts_rewritten)`.
+///
+/// # Invariants
+/// - `cuts[v]` holds only sound cuts of `v` whose leaves are strictly `<= v` in
+///   sorted unique order, with `tt` encoding `v` as a function of `leaves`
+///   (vacuous leaves are stripped by `merge_cuts` before matching).
+/// - Every substitution `subst[v] = lit` satisfies `var(lit) < v` and is
+///   semantically equivalent to `v` under `subst`, guaranteeing acyclicity when
+///   `rebuild_with_subst` lowers the graph in topological order.
 pub fn rewrite(g: &Aig) -> (Aig, LatchMap, InputMap, usize) {
     let n = g.nodes.len();
     if n <= 1 {
@@ -29,31 +37,7 @@ pub fn rewrite(g: &Aig) -> (Aig, LatchMap, InputMap, usize) {
         return (s, lm, im, 0);
     }
 
-    // 1. Compute fanout reference counts (used to estimate MFFC size).
-    let mut refcnt = vec![0u32; n];
-    for node in &g.nodes {
-        if let Node::And(a, b) = *node {
-            refcnt[var(a) as usize] += 1;
-            refcnt[var(b) as usize] += 1;
-        }
-    }
-    for l in &g.latches {
-        refcnt[var(l.next) as usize] += 1;
-        if let crate::Init::Expr(e) = l.init {
-            refcnt[var(e) as usize] += 1;
-        }
-    }
-    for &r in g
-        .bads
-        .iter()
-        .chain(&g.constraints)
-        .chain(&g.fairness)
-        .chain(g.justice.iter().flatten())
-    {
-        refcnt[var(r) as usize] += 1;
-    }
-
-    // 2. Enumerate up to `MAX_CUTS_PER_NODE` 4-cuts bottom-up in topological order.
+    // Enumerate up to `MAX_CUTS_PER_NODE` 4-cuts bottom-up in topological order.
     let mut cuts: Vec<Vec<Cut>> = vec![Vec::new(); n];
     let mut subst: Vec<Lit> = (0..n as u32).map(|v| 2 * v).collect();
     let mut rewritten = 0usize;
@@ -146,7 +130,6 @@ pub fn rewrite(g: &Aig) -> (Aig, LatchMap, InputMap, usize) {
         }
     }
 
-    let _ = refcnt;
     let (out, lm, im) = rebuild_with_subst(g, &subst);
     (out, lm, im, rewritten)
 }

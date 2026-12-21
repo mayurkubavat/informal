@@ -1,3 +1,15 @@
+//! Formal Connectivity (`check_conn`) and Formal Coverage & UNR (`check_cov`)
+//! Tcl command implementations.
+//!
+//! # Invariants
+//!
+//! - `check_conn` resolves relative CSV connectivity maps against the active
+//!   Tcl script directory when not found relative to the current working
+//!   directory, and scopes generated assertions to its dedicated task.
+//! - `check_cov` enforces strict unbounded-proof soundness for UNR
+//!   classifications and protects registered security/FI-countermeasure
+//!   instances from automatic waiving.
+
 use super::super::props::prove_and_report;
 use super::super::{expand_env, Args};
 use crate::session::{parse_duration, Kind, Session};

@@ -6,6 +6,8 @@
 //! `Safe`; every `Unsafe` hit is independently replayed and certified via
 //! [`informal_bmc::unsafe_certified`].
 
+#![warn(missing_docs)]
+
 pub mod rsim;
 pub mod swarm;
 
@@ -13,10 +15,10 @@ pub use rsim::{
     frontier_guided_search, solve_ic3_sim, Ic3SimConfig, Ic3SimOutcome, RSimBank, RSimStats,
 };
 
-use informal_bmc::{prepare_ctx, result, unknown, unsafe_certified, FORMATS};
+use informal_bmc::{format_named_witness, prepare_ctx, result, unknown, unsafe_certified, FORMATS};
 use informal_engine::{
-    Capabilities, CheckRequest, Effort, Engine, EngineDomain, EngineKind, EngineResult, RunContext,
-    Verdict,
+    Capabilities, Certificate, CheckRequest, Effort, Engine, EngineDomain, EngineKind,
+    EngineResult, RunContext, Verdict,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -110,7 +112,32 @@ impl Engine for Ic3SimEngine {
             Err(e) => return Ok(result(self.name(), unknown(format!("{e:#}")), t0)),
         };
         let outcome = solve_ic3_sim(&g, &Ic3SimConfig::default(), informal_sat::best, ctx);
-        Ok(result(self.name(), outcome.verdict, t0))
+        let (cert, witness) = match (&outcome.verdict, outcome.invariant_cubes, outcome.trace) {
+            (Verdict::Safe, Some(cubes), _) => {
+                let clauses = cubes
+                    .into_iter()
+                    .map(|c| c.into_iter().map(informal_aig::neg).collect())
+                    .collect();
+                (Some(Certificate::Invariant { clauses }), None)
+            }
+            (Verdict::Unsafe { .. }, _, Some(tr)) => {
+                let w = format_named_witness(&g, &tr.init, &tr.inputs);
+                let c = Certificate::Trace {
+                    init: informal_engine::certificate::bits(tr.init),
+                    inputs: tr
+                        .inputs
+                        .into_iter()
+                        .map(informal_engine::certificate::bits)
+                        .collect(),
+                };
+                (Some(c), Some(w))
+            }
+            _ => (None, None),
+        };
+        let checked = informal_bmc::Checked::new(outcome.verdict, cert);
+        let mut r = result(self.name(), checked, t0);
+        r.witness = witness;
+        Ok(r)
     }
 }
 
@@ -174,5 +201,40 @@ mod tests {
         assert_eq!(r.verdict, Verdict::Unsafe { depth: Some(327) });
         assert!(matches!(r.certificate, Some(Certificate::Trace { .. })));
         assert!(r.witness.is_some());
+    }
+
+    #[test]
+    fn ic3_sim_engine_emits_certificates_and_honors_cancel() {
+        let safe_btor = "\
+1 sort bitvec 3
+2 sort bitvec 1
+3 zero 1
+4 one 1
+5 constd 1 5
+6 state 1 cnt
+7 init 1 6 3
+8 eq 2 6 5
+9 add 1 6 4
+10 ite 1 8 3 9
+11 next 1 6 10
+12 constd 1 7
+13 eq 2 6 12
+14 bad 13
+";
+        let dir = std::env::temp_dir().join(format!("informal-ic3sim-cert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("safe.btor2");
+        std::fs::write(&path, safe_btor).unwrap();
+        let req = CheckRequest::new(path, ModelFormat::Btor2, Duration::from_secs(15));
+        let r = Ic3SimEngine
+            .check(&req, &RunContext::new(req.timeout))
+            .unwrap();
+        assert_eq!(r.verdict, Verdict::Safe);
+        assert!(matches!(r.certificate, Some(Certificate::Invariant { .. })));
+
+        let cancelled = RunContext::new(req.timeout);
+        cancelled.cancel.cancel();
+        let rc = Ic3SimEngine.check(&req, &cancelled).unwrap();
+        assert!(!rc.verdict.is_definitive(), "{rc:?}");
     }
 }

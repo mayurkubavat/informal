@@ -1,3 +1,7 @@
+//! Requirement-to-SVA traceability evaluator and signoff gate aggregator
+//! producing `informal.spec_audit/1` reports from an [`FvpSpec`] and live
+//! [`informal_fpv::Session`].
+
 use super::boundary::{
     assertion_meets_target, audit_assumption_boundary, find_disabled_prop, match_props, norm_expr,
 };

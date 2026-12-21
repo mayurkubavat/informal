@@ -25,8 +25,11 @@ use std::time::{Duration, Instant};
 /// The engine that proves the terms and the original.
 const PROVER: &str = "informal-ic3";
 
+/// Configuration for a split-and-share proof run (`informal split`).
 pub struct Options {
+    /// Path to the AIGER or Btor2 model whose bad output is decomposed.
     pub model: PathBuf,
+    /// Total wall-clock budget across term rounds and the final original-model proof.
     pub timeout: Duration,
     /// Terms proved at once.
     pub jobs: usize,
@@ -34,6 +37,7 @@ pub struct Options {
     pub max_terms: usize,
     /// Length of the first round's slice per term; it doubles each round.
     pub slice: Duration,
+    /// Scratch directory for generated term models and the private invariant store.
     pub workdir: PathBuf,
     /// Only write the term models into `workdir` and list them.
     pub write_only: bool,
@@ -42,16 +46,23 @@ pub struct Options {
 /// One term's state after the rounds.
 #[derive(Debug, Clone)]
 pub struct Term {
+    /// Path to the generated per-term `.aig` model.
     pub file: PathBuf,
+    /// Verdict obtained for this term.
     pub verdict: Verdict,
-    /// The round that gave the verdict (from 1), and its time.
+    /// The round that gave the verdict (from 1).
     pub round: u32,
+    /// Elapsed wall-clock time in milliseconds for that round.
     pub wall_ms: u128,
 }
 
+/// Final outcome of an [`informal split`](run) invocation.
 pub struct Outcome {
+    /// Certified verdict on the original model (or `Unknown` when `write_only` or timed out).
     pub verdict: Verdict,
+    /// Name of the engine that produced the final verdict.
     pub by: String,
+    /// Per-term results collected during the splitting rounds.
     pub terms: Vec<Term>,
 }
 
@@ -81,6 +92,8 @@ fn unknown(reason: impl Into<String>) -> Verdict {
     }
 }
 
+/// Split the model's bad output into OR terms, prove them in doubling rounds
+/// with a shared invariant store, and certify the original model.
 pub fn run(o: &Options, engines: &[Arc<dyn Engine>]) -> anyhow::Result<Outcome> {
     let t0 = Instant::now();
     let deadline = t0 + o.timeout;

@@ -6,6 +6,8 @@
 //! Phase 0 uses JSON Lines so the file is easy to inspect and load into
 //! pandas; a SQLite store can replace it without changing the record.
 
+#![warn(missing_docs)]
+
 use anyhow::Context;
 use informal_engine::selector::aiger_features;
 use informal_engine::{portfolio, CheckRequest, Engine, EngineResult, ModelFormat, Verdict};
@@ -80,15 +82,20 @@ pub fn write_memouts(db: &Path) -> anyhow::Result<()> {
 /// One engine run, as stored in the run database.
 #[derive(Debug, Clone, Serialize)]
 pub struct RunRecord {
+    /// Unix timestamp in milliseconds when the run started.
     pub ts_unix_ms: u128,
+    /// Display path of the checked model file.
     pub model: String,
+    /// Lowercase hex SHA-256 digest of the model file bytes.
     pub model_sha256: String,
+    /// Detected input model format (AIGER or Btor2).
     pub format: ModelFormat,
     /// Structural features (Btor2: from the model; AIGER: its header).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features: Option<Features>,
     /// `single` for one engine alone, `portfolio` for the parallel portfolio.
     pub mode: &'static str,
+    /// Engine name, or `"portfolio"` in portfolio mode.
     pub engine: String,
     /// Winning sub-engine name when `mode == "portfolio"` reached a verdict.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,20 +105,26 @@ pub struct RunRecord {
     pub cert_kind: Option<String>,
     /// `safe`, `unsafe`, `unknown` or `error`.
     pub verdict: String,
+    /// Counterexample depth when `verdict == "unsafe"`, if reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u32>,
+    /// Extra detail (unknown reason, error message, or winning engine summary).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Elapsed wall-clock time in milliseconds.
     pub wall_ms: u128,
+    /// Configured wall-clock timeout budget in milliseconds.
     pub timeout_ms: u128,
 }
 
 impl RunRecord {
+    /// Returns `true` if the run reached a decisive `"safe"` or `"unsafe"` verdict.
     pub fn solved(&self) -> bool {
         self.verdict == "safe" || self.verdict == "unsafe"
     }
 }
 
+/// Execution mode for a benchmark sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Run every engine alone on every model (data for engine comparison
@@ -341,10 +354,15 @@ fn fill_verdict(rec: &mut RunRecord, v: &Verdict) {
 /// Per-engine score over a set of records.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Score {
+    /// Total number of recorded runs.
     pub runs: usize,
+    /// Number of runs returning `"safe"`.
     pub safe: usize,
+    /// Number of runs returning `"unsafe"`.
     pub unsafe_: usize,
+    /// Number of runs returning `"unknown"` (e.g., timeout or memout).
     pub unknown: usize,
+    /// Number of runs failing with an error verdict.
     pub error: usize,
     /// PAR-2 in seconds: wall time when solved, twice the timeout otherwise.
     pub par2_s: f64,

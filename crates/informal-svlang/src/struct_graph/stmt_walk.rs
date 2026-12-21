@@ -7,7 +7,7 @@ use svlang::semantic::{CVal, ElabItem, InstanceId};
 use svlang::syntax::{Child, NodeId, SyntaxKind, Tree};
 use svlang::Loc;
 
-use super::builder::Builder;
+use super::builder::{Builder, DriverLoadSpec};
 use super::{
     BitRange, CellId, DriverEdge, DriverOrigin, ExprOpSummary, NetSegId, NetSegKind, SeqElement,
 };
@@ -134,19 +134,20 @@ impl<'a> Builder<'a> {
             let primary = (deps.len() == 1).then(|| deps[0]);
             for &oe in out_eids {
                 if let Some((dst_net, dst_range)) = self.resolve_expr_slice(&arena, oe) {
-                    self.add_driver_and_load(
+                    self.add_driver_and_load(DriverLoadSpec {
                         dst_net,
                         dst_range,
-                        primary.map(|p| p.0),
-                        primary.map(|p| p.1),
-                        DriverOrigin::Gate(gate_kw.clone()),
-                        op.clone(),
-                        deps.clone(),
-                        Vec::new(),
-                        None,
-                        None,
-                        item.loc,
-                    );
+                        src_net: primary.map(|p| p.0),
+                        src_range: primary.map(|p| p.1),
+                        origin: DriverOrigin::Gate(gate_kw.clone()),
+                        op: op.clone(),
+                        load_op: None,
+                        extra_deps: deps.clone(),
+                        dep_ops: Vec::new(),
+                        inline_clamp: None,
+                        dst_pin: None,
+                        loc: item.loc,
+                    });
                 }
             }
         }
@@ -202,19 +203,20 @@ impl<'a> Builder<'a> {
                 self.collect_expr_deps(&arena, ie, &mut deps);
             }
             if let Some((dst_net, dst_range)) = self.resolve_expr_slice(&arena, out_eid) {
-                self.add_driver_and_load(
+                self.add_driver_and_load(DriverLoadSpec {
                     dst_net,
                     dst_range,
-                    None,
-                    None,
-                    DriverOrigin::Udp(udp_name.clone()),
-                    ExprOpSummary::Comb,
-                    deps,
-                    Vec::new(),
-                    None,
-                    None,
-                    item.loc,
-                );
+                    src_net: None,
+                    src_range: None,
+                    origin: DriverOrigin::Udp(udp_name.clone()),
+                    op: ExprOpSummary::Comb,
+                    load_op: None,
+                    extra_deps: deps,
+                    dep_ops: Vec::new(),
+                    inline_clamp: None,
+                    dst_pin: None,
+                    loc: item.loc,
+                });
             }
         }
     }
@@ -252,32 +254,34 @@ impl<'a> Builder<'a> {
         if slices.len() >= 2 {
             let (a_net, a_rng) = slices[0];
             for &(b_net, b_rng) in &slices[1..] {
-                self.add_driver_and_load(
-                    a_net,
-                    a_rng,
-                    Some(b_net),
-                    Some(b_rng),
-                    DriverOrigin::NetAlias,
-                    ExprOpSummary::Identity,
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    None,
-                    item.loc,
-                );
-                self.add_driver_and_load(
-                    b_net,
-                    b_rng,
-                    Some(a_net),
-                    Some(a_rng),
-                    DriverOrigin::NetAlias,
-                    ExprOpSummary::Identity,
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    None,
-                    item.loc,
-                );
+                self.add_driver_and_load(DriverLoadSpec {
+                    dst_net: a_net,
+                    dst_range: a_rng,
+                    src_net: Some(b_net),
+                    src_range: Some(b_rng),
+                    origin: DriverOrigin::NetAlias,
+                    op: ExprOpSummary::Identity,
+                    load_op: None,
+                    extra_deps: Vec::new(),
+                    dep_ops: Vec::new(),
+                    inline_clamp: None,
+                    dst_pin: None,
+                    loc: item.loc,
+                });
+                self.add_driver_and_load(DriverLoadSpec {
+                    dst_net: b_net,
+                    dst_range: b_rng,
+                    src_net: Some(a_net),
+                    src_range: Some(a_rng),
+                    origin: DriverOrigin::NetAlias,
+                    op: ExprOpSummary::Identity,
+                    load_op: None,
+                    extra_deps: Vec::new(),
+                    dep_ops: Vec::new(),
+                    inline_clamp: None,
+                    dst_pin: None,
+                    loc: item.loc,
+                });
             }
         }
     }
@@ -361,17 +365,15 @@ impl<'a> Builder<'a> {
         };
         let mut writes = Vec::new();
         let mut reads = Vec::new();
-        self.walk_stmt(
-            item.tree,
-            body,
+        let stmt_ctx = StmtWalkCtx {
+            tree_idx: item.tree,
             inst_id,
-            &item.scope_prefix,
-            &item.gen_consts,
-            &mut writes,
-            &mut reads,
+            scope_prefix: &item.scope_prefix,
+            gen_consts: &item.gen_consts,
             is_seq,
             is_latch,
-        );
+        };
+        self.walk_stmt(&stmt_ctx, body, &mut writes, &mut reads);
         if kw == "always" && !is_seq && is_latch_hint(t, body) {
             is_latch = true;
         }
@@ -418,19 +420,20 @@ impl<'a> Builder<'a> {
                 }
             }
             for &(src_net, src_range) in &reads {
-                self.add_driver_and_load(
+                self.add_driver_and_load(DriverLoadSpec {
                     dst_net,
                     dst_range,
-                    Some(src_net),
-                    Some(src_range),
-                    origin.clone(),
-                    op.clone(),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    None,
-                    item.loc,
-                );
+                    src_net: Some(src_net),
+                    src_range: Some(src_range),
+                    origin: origin.clone(),
+                    op: op.clone(),
+                    load_op: None,
+                    extra_deps: Vec::new(),
+                    dep_ops: Vec::new(),
+                    inline_clamp: None,
+                    dst_pin: None,
+                    loc: item.loc,
+                });
             }
             if reads.is_empty() {
                 self.graph.nets[dst_net.0 as usize]
@@ -450,19 +453,21 @@ impl<'a> Builder<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn walk_stmt(
         &mut self,
-        tree_idx: usize,
+        ctx: &StmtWalkCtx<'_>,
         node: NodeId,
-        inst_id: InstanceId,
-        scope_prefix: &str,
-        gen_consts: &[(String, CVal)],
         writes: &mut Vec<(NetSegId, BitRange)>,
         reads: &mut Vec<(NetSegId, BitRange)>,
-        is_seq: bool,
-        is_latch: bool,
     ) {
+        let StmtWalkCtx {
+            tree_idx,
+            inst_id,
+            scope_prefix,
+            gen_consts,
+            is_seq,
+            is_latch,
+        } = *ctx;
         let t = &self.trees[tree_idx];
         match t.kind(node) {
             SyntaxKind::SeqBlock | SyntaxKind::ParBlock | SyntaxKind::ElseClause => {
@@ -491,17 +496,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 for ch in stmts {
-                    self.walk_stmt(
-                        tree_idx,
-                        ch,
-                        inst_id,
-                        scope_prefix,
-                        gen_consts,
-                        writes,
-                        reads,
-                        is_seq,
-                        is_latch,
-                    );
+                    self.walk_stmt(ctx, ch, writes, reads);
                 }
             }
             SyntaxKind::IfStmt
@@ -524,17 +519,7 @@ impl<'a> Builder<'a> {
                             | SyntaxKind::ExprStmt
                             | SyntaxKind::EmptyStmt
                     ) {
-                        self.walk_stmt(
-                            tree_idx,
-                            ch,
-                            inst_id,
-                            scope_prefix,
-                            gen_consts,
-                            writes,
-                            reads,
-                            is_seq,
-                            is_latch,
-                        );
+                        self.walk_stmt(ctx, ch, writes, reads);
                     } else if !matches!(k, SyntaxKind::Attribute | SyntaxKind::StmtLabel) {
                         let mut arena = ExprArena::new();
                         let eid_opt = {
@@ -662,4 +647,13 @@ pub(crate) fn own_toks(t: &Tree, node: NodeId) -> Vec<&str> {
 
 fn is_latch_hint(t: &Tree, node: NodeId) -> bool {
     t.kind(node) == SyntaxKind::IfStmt && t.child(node, SyntaxKind::ElseClause).is_none()
+}
+
+struct StmtWalkCtx<'a> {
+    tree_idx: usize,
+    inst_id: InstanceId,
+    scope_prefix: &'a str,
+    gen_consts: &'a [(String, CVal)],
+    is_seq: bool,
+    is_latch: bool,
 }

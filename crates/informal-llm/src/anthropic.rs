@@ -28,7 +28,10 @@ const API_VERSION: &str = "2026-10-21";
 const DEFAULT_URL: &str = "https://api.anthropic.com/v1";
 /// Without a configured limit: room for an answer, on a streamed request.
 const DEFAULT_MAX_TOKENS: u32 = 16_000;
+/// Maximum number of content blocks accepted in one streamed Messages API turn.
+const MAX_CONTENT_BLOCKS: usize = 1024;
 
+/// Provider adapter for the Anthropic Messages API.
 pub struct Anthropic {
     name: String,
     model: String,
@@ -152,20 +155,44 @@ struct Blocks {
 }
 
 impl Blocks {
-    fn at(&mut self, index: usize) -> &mut Value {
+    fn block_index(v: &Value) -> Result<usize> {
+        match v.get("index") {
+            None | Some(Value::Null) => Ok(0),
+            Some(val) => {
+                let raw = val
+                    .as_u64()
+                    .ok_or_else(|| anyhow!("invalid content block index: {val}"))?;
+                let idx = usize::try_from(raw).map_err(|_| {
+                    anyhow!("content block index {raw} exceeds maximum ({MAX_CONTENT_BLOCKS})")
+                })?;
+                if idx >= MAX_CONTENT_BLOCKS {
+                    bail!("content block index {idx} exceeds maximum ({MAX_CONTENT_BLOCKS})");
+                }
+                Ok(idx)
+            }
+        }
+    }
+
+    fn at(&mut self, index: usize) -> Result<&mut Value> {
+        if index >= MAX_CONTENT_BLOCKS {
+            bail!("content block index {index} exceeds maximum ({MAX_CONTENT_BLOCKS})");
+        }
         if self.blocks.len() <= index {
             self.blocks.resize(index + 1, Value::Null);
             self.input.resize(index + 1, String::new());
         }
-        &mut self.blocks[index]
+        Ok(&mut self.blocks[index])
     }
 
     /// Take one event. Returns the text it added to the answer, if any.
     fn event(&mut self, v: &Value) -> Result<Option<String>> {
-        let index = v["index"].as_u64().unwrap_or(0) as usize;
         match v["type"].as_str().unwrap_or_default() {
-            "content_block_start" => *self.at(index) = v["content_block"].clone(),
+            "content_block_start" => {
+                let index = Self::block_index(v)?;
+                *self.at(index)? = v["content_block"].clone();
+            }
             "content_block_delta" => {
+                let index = Self::block_index(v)?;
                 let d = &v["delta"];
                 let piece = |key: &str| d[key].as_str().unwrap_or_default().to_string();
                 let append = |block: &mut Value, key: &str, more: &str| {
@@ -175,20 +202,23 @@ impl Blocks {
                 match d["type"].as_str().unwrap_or_default() {
                     "text_delta" => {
                         let t = piece("text");
-                        append(self.at(index), "text", &t);
+                        append(self.at(index)?, "text", &t);
                         return Ok(Some(t));
                     }
                     "input_json_delta" => {
-                        self.at(index);
+                        self.at(index)?;
                         self.input[index].push_str(&piece("partial_json"));
                     }
-                    "thinking_delta" => append(self.at(index), "thinking", &piece("thinking")),
-                    "signature_delta" => self.at(index)["signature"] = d["signature"].clone(),
+                    "thinking_delta" => append(self.at(index)?, "thinking", &piece("thinking")),
+                    "signature_delta" => {
+                        append(self.at(index)?, "signature", &piece("signature"));
+                    }
                     _ => {}
                 }
             }
             "content_block_stop" => {
-                self.at(index);
+                let index = Self::block_index(v)?;
+                self.at(index)?;
                 let text = std::mem::take(&mut self.input[index]);
                 if self.blocks[index]["type"] == "tool_use" && !text.trim().is_empty() {
                     let name = self.blocks[index]["name"].as_str().unwrap_or_default();
@@ -327,5 +357,87 @@ impl LlmProvider for Anthropic {
             model: self.model.clone(),
             available,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_delta_appends_across_multiple_chunks() {
+        let mut blocks = Blocks::default();
+        let events = [
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "thinking", "thinking": "", "signature": ""}
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "Step 1. "}
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "Step 2."}
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "signature_delta", "signature": "sig_chunk_1_"}
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "signature_delta", "signature": "sig_chunk_2_"}
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "signature_delta", "signature": "final=="}
+            }),
+            json!({"type": "content_block_stop", "index": 0}),
+        ];
+        for ev in &events {
+            assert_eq!(blocks.event(ev).unwrap(), None);
+        }
+        assert_eq!(blocks.blocks.len(), 1);
+        assert_eq!(blocks.blocks[0]["thinking"], "Step 1. Step 2.");
+        assert_eq!(
+            blocks.blocks[0]["signature"],
+            "sig_chunk_1_sig_chunk_2_final=="
+        );
+    }
+
+    #[test]
+    fn oversized_content_block_index_is_rejected() {
+        let mut blocks = Blocks::default();
+        for bad in [MAX_CONTENT_BLOCKS, 1_000_000_000, usize::MAX] {
+            let err = blocks.at(bad).unwrap_err();
+            assert!(err.to_string().contains("exceeds maximum"), "{err}");
+        }
+        assert!(blocks.blocks.is_empty());
+
+        for ev in [
+            json!({
+                "type": "content_block_start",
+                "index": 1_000_000_000u64,
+                "content_block": {"type": "text", "text": ""}
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": u64::MAX,
+                "delta": {"type": "text_delta", "text": "hi"}
+            }),
+            json!({
+                "type": "content_block_stop",
+                "index": -1
+            }),
+        ] {
+            assert!(blocks.event(&ev).is_err(), "event {ev} must fail");
+        }
+        assert!(blocks.blocks.is_empty());
     }
 }

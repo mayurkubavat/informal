@@ -12,6 +12,7 @@
 import type { Flavor, SessionView } from "../backend";
 import type { LayoutPreset } from "./workbenchStore";
 import { isVacuousProof, matches, STATUS_LABEL, statusKey, SUMMARY, TASK, taskOf, type Center, type StatusFilter, type ViewProp, type ViewStatus } from "../model";
+import { tclPropArg, tclWord, vcfCheckPropsCmd } from "../utils";
 
 export interface TableFilterState {
   selected: string | null;
@@ -73,8 +74,6 @@ export interface HiddenVerdictNotice {
 
 const isProvable = (p: ViewProp) => p.enabled && p.kind !== "assume";
 
-const tclWord = (w: string) => (/^[A-Za-z0-9_.:/-]+$/.test(w) ? w : `{${w}}`);
-
 /** Filter properties according to the current table filter state. */
 export function visibleProps(
   allProps: readonly ViewProp[],
@@ -131,7 +130,7 @@ export function resolveProveAll(
           ? shownTask === cur
             ? "prove -all"
             : `prove -task ${tclWord(shownTask)}`
-          : `check_fv -property {${inShown.map((p) => p.name).join(" ")}}`;
+          : vcfCheckPropsCmd(inShown.map((p) => p.name));
       const isNamed = shownTask !== TASK;
       return {
         cmd,
@@ -170,7 +169,7 @@ export function resolveProveAll(
     const cmd =
       flavor === "jg"
         ? `prove -task ${tclWord(t)}`
-        : `check_fv -property {${inTask.map((p) => p.name).join(" ")}}`;
+        : vcfCheckPropsCmd(inTask.map((p) => p.name));
     return {
       cmd,
       count: inTask.length,
@@ -183,7 +182,7 @@ export function resolveProveAll(
   const cmd =
     flavor === "jg"
       ? nonEmptyTasks.map((t) => `prove -task ${tclWord(t)}`).join("; ")
-      : `check_fv -property {${provable.map((p) => p.name).join(" ")}}`;
+      : vcfCheckPropsCmd(provable.map((p) => p.name));
   return {
     cmd,
     count: provable.length,
@@ -545,10 +544,11 @@ export function propertyToggleCmd(
   p: Pick<ViewProp, "name" | "kind" | "enabled">,
   flavor: Flavor,
 ): string {
+  const arg = tclPropArg(p.name);
   if (flavor === "vcf") {
-    return `${p.enabled ? "fvdisable" : "fvenable"} {${p.name}}`;
+    return `${p.enabled ? "fvdisable" : "fvenable"} ${arg}`;
   }
-  return `${p.kind} ${p.enabled ? "-disable" : "-enable"} {${p.name}}`;
+  return `${p.kind} ${p.enabled ? "-disable" : "-enable"} ${arg}`;
 }
 
 export function relativeSignalPath(signalPath: string, topModule?: string | null): string {

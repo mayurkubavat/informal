@@ -22,14 +22,18 @@ use crate::{is_neg, var, Aig, Init, Lit, Node, FALSE};
 /// What a node of the original model becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sub {
+    /// Keep the original node and its fan-in cone.
     Keep,
+    /// Cut the node's fan-in and replace it with a free primary input.
     Input,
+    /// Replace the node with a constant boolean value.
     Const(bool),
 }
 
 /// The edits applied to an original model so far.
 #[derive(Debug, Clone)]
 pub struct Edits {
+    /// Per-node substitution indexed by original AIG variable index.
     pub sub: Vec<Sub>,
     /// Indices into the original `bads` that are kept.
     pub bads: Vec<usize>,
@@ -38,6 +42,7 @@ pub struct Edits {
 }
 
 impl Edits {
+    /// Construct an identity [`Edits`] preserving all nodes, bads, and constraints of `g`.
     pub fn none(g: &Aig) -> Edits {
         Edits {
             sub: vec![Sub::Keep; g.nodes.len()],
@@ -144,9 +149,7 @@ pub fn apply(g: &Aig, e: &Edits) -> Aig {
         out.set_next(l, next);
         if let Init::Expr(x) = old.init {
             let x = lit(&map, x);
-            if let Some(nl) = out.latches.iter_mut().find(|y| y.lit == l) {
-                nl.init = Init::Expr(x);
-            }
+            out.set_init(l, Init::Expr(x));
         }
     }
     out.bads = e.bads.iter().map(|&b| lit(&map, g.bads[b])).collect();

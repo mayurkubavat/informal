@@ -1,7 +1,7 @@
 //! Word-level k-induction (`informal-wkind`) on Bitwuzla.
 
 #[cfg(informal_bitwuzla)]
-use crate::ffi::{build_sorts, unroll_step, with_cancel, Bz, T};
+use crate::ffi::{build_sorts, collect_state_map, unroll_step, with_cancel, Bz, UnrollCtx, T};
 #[cfg(informal_bitwuzla)]
 use informal_engine::Progress;
 use informal_engine::{
@@ -19,6 +19,7 @@ use std::time::Instant;
 /// Proves safety properties directly over bit-vectors, wide arithmetic, and
 /// unblasted Btor2 arrays (`Sort::Array`).
 pub struct WordKind {
+    /// Optional fixed depth ceiling overriding `CheckRequest::max_depth`.
     pub max_depth: Option<usize>,
 }
 
@@ -45,7 +46,8 @@ impl Engine for WordKind {
         let t0 = Instant::now();
         let text = std::fs::read_to_string(&req.model)?;
         let m = informal_ir::parse(&text)?;
-        let verdict = run_kind(&m, ctx, self.max_depth, self.name())?;
+        let eff_max = self.max_depth.or_else(|| req.max_depth.map(|d| d as usize));
+        let verdict = run_kind(&m, ctx, eff_max, self.name())?;
         Ok(EngineResult {
             engine: self.name().into(),
             verdict,
@@ -81,8 +83,8 @@ fn run_kind(
         });
     }
     with_cancel(ctx, |left, cancel| {
-        let bz_base = Bz::new(left, cancel);
-        let bz_step = Bz::new(left, cancel);
+        let bz_base = Bz::new(left, cancel)?;
+        let bz_step = Bz::new(left, cancel)?;
         unroll_kind(m, &bz_base, &bz_step, ctx, max, name)
     })
 }
@@ -98,14 +100,22 @@ fn unroll_kind(
 ) -> anyhow::Result<Verdict> {
     let sorts_base = build_sorts(m, bz_base)?;
     let sorts_step = build_sorts(m, bz_step)?;
-    let next: HashMap<u32, i64> = m
-        .with_op(Op::Next)
-        .map(|l| (l.args[0] as u32, l.args[1]))
-        .collect();
-    let init: HashMap<u32, i64> = m
-        .with_op(Op::Init)
-        .map(|l| (l.args[0] as u32, l.args[1]))
-        .collect();
+    let next = collect_state_map(m, Op::Next)?;
+    let init = collect_state_map(m, Op::Init)?;
+    let uctx_base = UnrollCtx {
+        model: m,
+        bz: bz_base,
+        sorts: &sorts_base,
+        init: &init,
+        next: &next,
+    };
+    let uctx_step = UnrollCtx {
+        model: m,
+        bz: bz_step,
+        sorts: &sorts_step,
+        init: &init,
+        next: &next,
+    };
     let state_ids: Vec<u32> = m.with_op(Op::State).map(|l| l.id).collect();
 
     let mut prev_base: HashMap<u32, T> = HashMap::new();
@@ -125,8 +135,7 @@ fn unroll_kind(
             });
         }
 
-        let (f_base, bad_base) =
-            unroll_step(m, bz_base, &sorts_base, &init, &next, &prev_base, k, true)?;
+        let (f_base, bad_base) = unroll_step(&uctx_base, &prev_base, k, true)?;
         match bz_base.solve(&[bad_base])? {
             10 => {
                 return Ok(Verdict::Unsafe {
@@ -148,9 +157,16 @@ fn unroll_kind(
         }
         prev_base = f_base;
 
-        let (f_step, bad_step) =
-            unroll_step(m, bz_step, &sorts_step, &init, &next, &prev_step, k, false)?;
-        let cur_snap: Vec<T> = state_ids.iter().map(|s| f_step[s]).collect();
+        let (f_step, bad_step) = unroll_step(&uctx_step, &prev_step, k, false)?;
+        let cur_snap: Vec<T> = state_ids
+            .iter()
+            .map(|s| {
+                f_step
+                    .get(s)
+                    .copied()
+                    .ok_or_else(|| anyhow::anyhow!("missing state term n{s}"))
+            })
+            .collect::<anyhow::Result<_>>()?;
         if !state_ids.is_empty() && k <= 32 {
             for earlier in &step_states {
                 let mut diffs = Vec::with_capacity(state_ids.len());

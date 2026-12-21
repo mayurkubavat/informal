@@ -1,4 +1,6 @@
-//! `informal-phase`: Symbolic phase splitting and generalized period-$p$ folding (RFC-004).
+//! `informal-phase`: Symbolic phase splitting and generalized period-p folding (RFC-004).
+
+#![warn(missing_docs)]
 
 pub mod engine;
 pub mod fold;

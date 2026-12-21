@@ -5,6 +5,8 @@
 //! `Safe` fixpoint via [`informal_bmc::certify_lemmas`] and every `Unsafe`
 //! counterexample via [`informal_bmc::unsafe_certified_at`].
 
+#![warn(missing_docs)]
+
 pub mod imc;
 
 use imc::{run_imc, ImcOutcome};

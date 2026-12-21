@@ -84,15 +84,20 @@ void* informal_bw_new_opts(
     const std::atomic<bool>* cancel,
     int produce_models,
     int produce_unsat_assumptions) {
-    auto* c = new Ctx();
-    Options opts;
-    opts.set(Option::PRODUCE_MODELS, produce_models != 0);
-    opts.set(Option::PRODUCE_UNSAT_ASSUMPTIONS, produce_unsat_assumptions != 0);
-    c->bz = std::make_unique<Bitwuzla>(c->tm, opts);
-    c->stop.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    c->stop.cancel = cancel;
-    c->bz->configure_terminator(&c->stop);
-    return c;
+    try {
+        auto c = std::make_unique<Ctx>();
+        Options opts;
+        opts.set(Option::PRODUCE_MODELS, produce_models != 0);
+        opts.set(Option::PRODUCE_UNSAT_ASSUMPTIONS, produce_unsat_assumptions != 0);
+        c->bz = std::make_unique<Bitwuzla>(c->tm, opts);
+        c->stop.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        c->stop.cancel = cancel;
+        c->bz->configure_terminator(&c->stop);
+        return c.release();
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 void* informal_bw_new(int64_t timeout_ms, const std::atomic<bool>* cancel) {
@@ -144,18 +149,43 @@ int informal_bw_const_array(void* p, int sort, int value) {
 // for an unknown operator or a sort error.
 int informal_bw_op(void* p, const char* op, int n, const int* args, uint64_t i0, uint64_t i1) {
     auto* c = static_cast<Ctx*>(p);
+    if (!op) {
+        c->error = "null operator name";
+        return -1;
+    }
+    if (n < 0 || (n > 0 && !args)) {
+        c->error = std::string(op) + ": invalid argument buffer";
+        return -1;
+    }
     std::vector<Term> a;
     try {
+        a.reserve((size_t)n);
         for (int i = 0; i < n; i++)
             a.push_back(c->term(args[i]));
     } catch (const std::exception& e) {
         c->error = std::string(op) + ": " + e.what();
         return -1;
+    } catch (...) {
+        c->error = std::string(op) + ": unknown C++ exception";
+        return -1;
     }
     std::string o(op);
     auto& tm = c->tm;
-    auto bin = [&](Kind k) { return tm.mk_term(k, {a[0], a[1]}); };
-    auto un = [&](Kind k) { return tm.mk_term(k, {a[0]}); };
+    auto need = [&](size_t expected) {
+        if (a.size() < expected) {
+            throw std::invalid_argument(
+                "expected at least " + std::to_string(expected) + " args, got " +
+                std::to_string(a.size()));
+        }
+    };
+    auto un = [&](Kind k) {
+        need(1);
+        return tm.mk_term(k, {a[0]});
+    };
+    auto bin = [&](Kind k) {
+        need(2);
+        return tm.mk_term(k, {a[0], a[1]});
+    };
     auto pred = [&](Kind k) { return c->to_bv(bin(k)); };
     try {
         Term r;
@@ -167,8 +197,10 @@ int informal_bw_op(void* p, const char* op, int n, const int* args, uint64_t i0,
         else if (o == "redor") r = un(Kind::BV_REDOR);
         else if (o == "redxor") r = un(Kind::BV_REDXOR);
         else if (o == "iff" || o == "xnor") r = bin(Kind::BV_XNOR);
-        else if (o == "implies") r = tm.mk_term(Kind::BV_OR, {tm.mk_term(Kind::BV_NOT, {a[0]}), a[1]});
-        else if (o == "eq") r = pred(Kind::EQUAL);
+        else if (o == "implies") {
+            need(2);
+            r = tm.mk_term(Kind::BV_OR, {tm.mk_term(Kind::BV_NOT, {a[0]}), a[1]});
+        } else if (o == "eq") r = pred(Kind::EQUAL);
         else if (o == "neq") r = pred(Kind::DISTINCT);
         else if (o == "sgt") r = pred(Kind::BV_SGT);
         else if (o == "ugt") r = pred(Kind::BV_UGT);
@@ -199,25 +231,41 @@ int informal_bw_op(void* p, const char* op, int n, const int* args, uint64_t i0,
         else if (o == "saddo") r = pred(Kind::BV_SADD_OVERFLOW);
         else if (o == "uaddo") r = pred(Kind::BV_UADD_OVERFLOW);
         else if (o == "sdivo") r = pred(Kind::BV_SDIV_OVERFLOW);
-        else if (o == "udivo") r = c->zero();
+        else if (o == "udivo") {
+            need(2);
+            r = c->zero();
+        }
         else if (o == "smulo") r = pred(Kind::BV_SMUL_OVERFLOW);
         else if (o == "umulo") r = pred(Kind::BV_UMUL_OVERFLOW);
         else if (o == "ssubo") r = pred(Kind::BV_SSUB_OVERFLOW);
         else if (o == "usubo") r = pred(Kind::BV_USUB_OVERFLOW);
         else if (o == "concat") r = bin(Kind::BV_CONCAT);
         else if (o == "read") r = bin(Kind::ARRAY_SELECT);
-        else if (o == "write") r = tm.mk_term(Kind::ARRAY_STORE, {a[0], a[1], a[2]});
-        else if (o == "ite") r = tm.mk_term(Kind::ITE, {c->to_bool(a[0]), a[1], a[2]});
-        else if (o == "slice") r = tm.mk_term(Kind::BV_EXTRACT, {a[0]}, {i0, i1});
-        else if (o == "sext") r = i0 ? tm.mk_term(Kind::BV_SIGN_EXTEND, {a[0]}, {i0}) : a[0];
-        else if (o == "uext") r = i0 ? tm.mk_term(Kind::BV_ZERO_EXTEND, {a[0]}, {i0}) : a[0];
-        else {
+        else if (o == "write") {
+            need(3);
+            r = tm.mk_term(Kind::ARRAY_STORE, {a[0], a[1], a[2]});
+        } else if (o == "ite") {
+            need(3);
+            r = tm.mk_term(Kind::ITE, {c->to_bool(a[0]), a[1], a[2]});
+        } else if (o == "slice") {
+            need(1);
+            r = tm.mk_term(Kind::BV_EXTRACT, {a[0]}, {i0, i1});
+        } else if (o == "sext") {
+            need(1);
+            r = i0 ? tm.mk_term(Kind::BV_SIGN_EXTEND, {a[0]}, {i0}) : a[0];
+        } else if (o == "uext") {
+            need(1);
+            r = i0 ? tm.mk_term(Kind::BV_ZERO_EXTEND, {a[0]}, {i0}) : a[0];
+        } else {
             c->error = "unsupported operator " + o;
             return -1;
         }
         return c->add(r);
     } catch (const std::exception& e) {
         c->error = std::string(op) + ": " + e.what();
+        return -1;
+    } catch (...) {
+        c->error = std::string(op) + ": unknown C++ exception";
         return -1;
     }
 }
@@ -234,6 +282,10 @@ int informal_bw_assert(void* p, int t) {
 // 10 SAT, 20 UNSAT, 0 unknown; assumptions are bv1 terms assumed 1.
 int informal_bw_check(void* p, int n, const int* assume) {
     auto* c = static_cast<Ctx*>(p);
+    if (n < 0 || (n > 0 && !assume)) {
+        c->error = "invalid assumption buffer";
+        return -1;
+    }
     return guarded(c, [&] {
         std::vector<Term> a;
         a.reserve(n > 0 ? (size_t)n : 0);

@@ -1,3 +1,19 @@
+//! Design setup Tcl commands for both JasperGold (`analyze`, `elaborate`,
+//! `clock`, `reset`, `clear`, `get_design_info`) and VC Formal (`read_file`,
+//! `analyze`, `elaborate`, `create_clock`, `create_reset`, `set_blackbox`,
+//! `set_fml_appmode`), plus shared `set_lowering`.
+//!
+//! # Invariants
+//!
+//! - Compile arguments and filelists (`-f`, `-F`, `-C`, `+incdir+`, `+define+`,
+//!   `-v`, `-y`, `+libext+`, `-timescale`, `-pvalue+`) are parsed through
+//!   `informal_svlang::filelist` so JG and VCF resolve paths and defines
+//!   identically.
+//! - Paths are canonicalized where possible so elaboration resolves sources
+//!   consistently regardless of the session work directory.
+//! - Any lowering relaxation or design mutation invalidates `Session::elaborated`
+//!   so subsequent `elaborate` or `prove` runs never reuse stale netlists.
+
 use super::{note, Args};
 use crate::session::{glob, Clock, Session};
 use informal_tcl::Value;

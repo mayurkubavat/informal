@@ -155,6 +155,13 @@ pub fn check_lasso(
     if start >= inputs.len() {
         return Err("the loop starts at or after the step it closes in".into());
     }
+    if init.len() != g.latches.len() {
+        return Err(format!(
+            "initial state length {} does not match latch count {}",
+            init.len(),
+            g.latches.len()
+        ));
+    }
     let mut state = init.to_vec();
     let mut at_start = Vec::new();
     let mut hit = vec![false; conditions.len()];
@@ -163,6 +170,22 @@ pub fn check_lasso(
             at_start = state.clone();
         }
         let v = eval(g, &state, step);
+        if t == 0 {
+            for (i, l) in g.latches.iter().enumerate() {
+                let ok = match l.init {
+                    Init::Zero => !state[i],
+                    Init::One => state[i],
+                    Init::Free => true,
+                    Init::Expr(e) => state[i] == lit(&v, e),
+                };
+                if !ok {
+                    return Err(format!(
+                        "latch {i} initial value {} violates {:?}",
+                        state[i], l.init
+                    ));
+                }
+            }
+        }
         if let Some(c) = g.constraints.iter().find(|&&c| !lit(&v, c)) {
             return Err(format!("constraint {c} does not hold in step {t}"));
         }
@@ -377,5 +400,29 @@ mod tests {
         to_safety(&mut g);
         assert_eq!((g.inputs.len(), g.latches.len(), g.bads.clone()), before);
         assert!(g.fairness.is_empty());
+    }
+
+    #[test]
+    fn check_lasso_validates_init_length_and_reset_values() {
+        let mut g = Aig::new();
+        let x = g.input();
+        let l0 = g.latch(Init::Zero);
+        let l1 = g.latch(Init::One);
+        let le = g.latch(Init::Expr(x));
+        g.set_next(l0, l0);
+        g.set_next(l1, l1);
+        g.set_next(le, le);
+        g.justice.push(vec![l1]);
+
+        // Wrong init length.
+        assert!(check_lasso(&g, 0, &[false, true], &[vec![true]], 0).is_err());
+        // Violates Init::Zero.
+        assert!(check_lasso(&g, 0, &[true, true, true], &[vec![true]], 0).is_err());
+        // Violates Init::One.
+        assert!(check_lasso(&g, 0, &[false, false, true], &[vec![true]], 0).is_err());
+        // Violates Init::Expr(x) when x=true at cycle 0.
+        assert!(check_lasso(&g, 0, &[false, true, false], &[vec![true]], 0).is_err());
+        // Valid init matching all three.
+        assert!(check_lasso(&g, 0, &[false, true, true], &[vec![true]], 0).is_ok());
     }
 }

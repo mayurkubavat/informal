@@ -48,10 +48,15 @@ impl TaintSpec {
 /// Summary statistics for a static taint-cone slice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaintReport {
+    /// Total number of `state` declarations in the input model.
     pub total_states: usize,
+    /// Number of states reachable from taint roots (duplicated into Copy B).
     pub tainted_states: usize,
+    /// Number of states outside the taint cone (shared across Copy A and Copy B).
     pub shared_states: usize,
+    /// Total state bit-width across all states in the input model.
     pub total_state_bits: u64,
+    /// Sum of bit-widths of tainted states duplicated into Copy B.
     pub tainted_state_bits: u64,
     /// Fraction of state bits eliminated from Copy B duplication (`0.0..=1.0`).
     pub shared_bit_fraction: f64,
@@ -60,9 +65,13 @@ pub struct TaintReport {
 /// Result of forward taint reachability analysis on a Btor2 [`Model`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaintCone {
+    /// Seed node IDs where Copy A and Copy B may diverge.
     pub roots: BTreeSet<u32>,
+    /// All Btor2 node IDs forward-reachable from `roots`.
     pub tainted_nodes: BTreeSet<u32>,
+    /// Subset of `tainted_nodes` that are `state` declarations.
     pub tainted_states: BTreeSet<u32>,
+    /// Summary counts and bit-width savings for this taint cone.
     pub report: TaintReport,
 }
 
@@ -78,7 +87,9 @@ pub fn analyze_taint_cone(model: &Model, spec: &TaintSpec) -> TaintCone {
             Op::State => {
                 let w = match line.sort.and_then(|s| model.sort(s)) {
                     Some(Sort::BitVec(bits)) => u64::from(bits),
-                    Some(Sort::Array { element, .. }) => u64::from(element),
+                    Some(Sort::Array { element, .. }) => {
+                        u64::from(model.width(element).unwrap_or(1))
+                    }
                     None => 1,
                 };
                 state_widths.insert(line.id, w);

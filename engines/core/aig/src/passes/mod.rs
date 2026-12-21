@@ -20,9 +20,13 @@ use crate::{Aig, Lit};
 /// Configuration selecting which passes run in [`run_pipeline`].
 #[derive(Debug, Clone)]
 pub struct PassConfig {
+    /// Enable DAG-aware 4-input cut rewriting ([`rewrite`]).
     pub rewrite: bool,
+    /// Enable simulation-guided SAT sweeping ([`fraig`]).
     pub fraig: bool,
+    /// Enable ternary transient decomposition ([`temp_decomp`]).
     pub temp_decomp: bool,
+    /// Enable period-2 autonomous clock folding ([`phase_abs`]).
     pub phase_abs: bool,
     /// Maximum SAT equivalence checks during FRAIG.
     pub max_fraig_checks: usize,
@@ -43,44 +47,67 @@ impl Default for PassConfig {
 /// Summary metrics reported by [`run_pipeline`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PassReport {
+    /// Number of AND gates before running the pipeline.
     pub ands_before: usize,
+    /// Number of AND gates remaining after the pipeline.
     pub ands_after: usize,
+    /// Number of latches before running the pipeline.
     pub latches_before: usize,
+    /// Number of latches remaining after the pipeline.
     pub latches_after: usize,
+    /// Number of AND nodes substituted by [`rewrite`].
     pub rewritten_cuts: usize,
+    /// Number of equivalent AND nodes merged by [`fraig`].
     pub fraig_merged: usize,
+    /// Detected deterministic startup transient depth from [`temp_decomp`].
     pub transient_depth: usize,
+    /// Detected autonomous clock/phase period (`>= 2`), if any.
     pub phase_period: Option<usize>,
+    /// Whether [`phase_abs::fold_phase`] folded the model.
     pub phase_folded: bool,
 }
 
 /// Rebuild `g` applying a combinational literal substitution `subst[var]`
 /// (for AND nodes), preserving latches and inputs verbatim, then run
 /// `simplify_maps` to drop dead nodes and produce exact back-maps.
+///
+/// Maps latches and inputs by their original AIG variable index rather than
+/// assuming `g.latches` or `g.inputs` are sorted by node index, and remaps the
+/// returned [`LatchMap`] and [`InputMap`] back into `g`'s original slice order.
 pub(crate) fn rebuild_with_subst(g: &Aig, subst: &[Lit]) -> (Aig, LatchMap, InputMap) {
+    let mut old_latch_by_var = vec![None; g.nodes.len()];
+    for (li, l) in g.latches.iter().enumerate() {
+        old_latch_by_var[crate::var(l.lit) as usize] = Some(li);
+    }
+    let mut old_input_by_var = vec![None; g.nodes.len()];
+    for (ii, &inp) in g.inputs.iter().enumerate() {
+        old_input_by_var[crate::var(inp) as usize] = Some(ii);
+    }
+    let mut new_latch_pos = vec![None; g.latches.len()];
+    let mut new_input_pos = vec![None; g.inputs.len()];
+
     let mut out = Aig::new();
     let mut map = vec![0u32; g.nodes.len()];
     for (v, n) in g.nodes.iter().enumerate() {
         let mapped = match *n {
             crate::Node::Const => crate::FALSE,
             crate::Node::Input => {
+                let ii = old_input_by_var[v].expect("input index");
                 let l = out.input();
+                new_input_pos[ii] = Some(out.inputs.len() - 1);
                 if let Some(name) = g.names.get(&(v as u32)) {
                     out.names.insert(crate::var(l), name.clone());
                 }
                 l
             }
             crate::Node::Latch => {
-                let li = g
-                    .latches
-                    .iter()
-                    .position(|x| crate::var(x.lit) == v as u32)
-                    .expect("latch index");
+                let li = old_latch_by_var[v].expect("latch index");
                 let init = match g.latches[li].init {
                     crate::Init::Expr(_) => crate::Init::Free, // patched after loop
                     other => other,
                 };
                 let l = out.latch(init);
+                new_latch_pos[li] = Some(out.latches.len() - 1);
                 if let Some(name) = g.names.get(&(v as u32)) {
                     out.names.insert(crate::var(l), name.clone());
                 }
@@ -106,10 +133,10 @@ pub(crate) fn rebuild_with_subst(g: &Aig, subst: &[Lit]) -> (Aig, LatchMap, Inpu
     }
     let xl = |l: Lit| map[crate::var(l) as usize] ^ (l & 1);
     for (i, l) in g.latches.iter().enumerate() {
-        let out_lit = out.latches[i].lit;
-        out.set_next(out_lit, xl(l.next));
+        let new_idx = new_latch_pos[i].expect("mapped latch");
+        out.latches[new_idx].next = xl(l.next);
         if let crate::Init::Expr(e) = l.init {
-            out.latches[i].init = crate::Init::Expr(xl(e));
+            out.latches[new_idx].init = crate::Init::Expr(xl(e));
         }
     }
     out.bads = g.bads.iter().map(|&b| xl(b)).collect();
@@ -120,7 +147,15 @@ pub(crate) fn rebuild_with_subst(g: &Aig, subst: &[Lit]) -> (Aig, LatchMap, Inpu
         .iter()
         .map(|j| j.iter().map(|&l| xl(l)).collect())
         .collect();
-    let (simp, _, lmap, imap) = pre::simplify_maps(&out);
+    let (simp, _, out_lmap, out_imap) = pre::simplify_maps(&out);
+    let lmap = new_latch_pos
+        .into_iter()
+        .map(|pos| pos.and_then(|idx| out_lmap[idx]))
+        .collect();
+    let imap = new_input_pos
+        .into_iter()
+        .map(|pos| pos.and_then(|idx| out_imap[idx]))
+        .collect();
     (simp, lmap, imap)
 }
 
@@ -348,5 +383,32 @@ mod tests {
         );
         assert!(rep.phase_folded);
         assert!(folded.latches.len() <= gc.latches.len());
+    }
+
+    #[test]
+    fn rebuild_with_subst_handles_unsorted_latches_and_expr_init() {
+        let mut g = Aig::new();
+        let x = g.input();
+        let l0 = g.latch(Init::Zero);
+        let l1 = g.latch(Init::Expr(x));
+        g.set_next(l0, l1);
+        g.set_next(l1, neg(l0));
+        let bad = g.and(l0, l1);
+        g.bads.push(bad);
+        // Deliberately swap `g.latches` so it is not sorted by node index.
+        g.latches.swap(0, 1);
+
+        let subst: Vec<Lit> = (0..g.nodes.len() as u32).map(|v| 2 * v).collect();
+        let (rebuilt, lmap, _) = rebuild_with_subst(&g, &subst);
+        assert_eq!(rebuilt.latches.len(), 2);
+        // g.latches[0] is l1 (Init::Expr(x)), g.latches[1] is l0 (Init::Zero).
+        let mapped_l1 = lmap[0].expect("l1 mapped");
+        let mapped_l0 = lmap[1].expect("l0 mapped");
+        let r_l1 = rebuilt.latches.iter().find(|q| q.lit == mapped_l1).unwrap();
+        let r_l0 = rebuilt.latches.iter().find(|q| q.lit == mapped_l0).unwrap();
+        assert!(matches!(r_l1.init, Init::Expr(_)));
+        assert_eq!(r_l0.init, Init::Zero);
+        assert_eq!(r_l0.next, mapped_l1);
+        assert_eq!(r_l1.next, neg(mapped_l0));
     }
 }

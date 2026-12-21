@@ -25,6 +25,7 @@ pub use width_ieee1800::{
 /// In standalone UPF-only Stage 1, [`NullWidthProvider`] returns `None`, causing
 /// [`derive_standalone_signal_widths`] to compute deterministic standalone widths.
 pub trait SignalWidthProvider {
+    /// Returns the bit width of RTL signal `sig`, or `None` if unknown.
     fn width_of(&self, sig: &str) -> Option<u32>;
 }
 
@@ -43,14 +44,17 @@ impl SignalWidthProvider for NullWidthProvider {
 pub struct MapWidthProvider(pub BTreeMap<String, u32>);
 
 impl MapWidthProvider {
+    /// Creates an empty width map.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Wraps an existing `signal_name -> bit_width` map.
     pub fn from_map(map: BTreeMap<String, u32>) -> Self {
         Self(map)
     }
 
+    /// Inserts or updates the bit width for signal `sig`.
     pub fn insert(&mut self, sig: impl Into<String>, width: u32) {
         self.0.insert(sig.into(), width);
     }

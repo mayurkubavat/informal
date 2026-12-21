@@ -14,7 +14,7 @@
 
 use informal_aig::{is_neg, var, Aig, Init, Lit, Node};
 use informal_bmc::cnf::{self, Template};
-use informal_bmc::{ic3, seed_from_hub, solver, Prepared, PreparedTrace};
+use informal_bmc::{format_named_witness, ic3, seed_from_hub, solver, Prepared, PreparedTrace};
 use informal_engine::{Progress, RunContext};
 use informal_sat::{Answer, InterpAig, Interpolator, Sat};
 use std::collections::HashMap;
@@ -27,12 +27,18 @@ const MAX_INNER_ITERS: usize = 64;
 
 /// Outcome of McMillan IMC on a prepared AIG.
 pub enum ImcOutcome {
+    /// Proved safe; carries blocked cubes extracted from the fixpoint invariant.
     Safe(Vec<ic3::Cube>),
+    /// Confirmed counterexample trace and named witness.
     Unsafe {
+        /// Counterexample depth on the prepared model.
         depth: usize,
+        /// Replayable concrete trace on the prepared model.
         trace: PreparedTrace,
+        /// Named witness in `informalw 1` format.
         witness: String,
     },
+    /// Aborted due to timeout, cancellation, memory limit, or interpolator error.
     Aborted(String),
 }
 
@@ -368,7 +374,14 @@ pub fn run_imc(g: &Prepared, max_depth: Option<usize>, ctx: &RunContext) -> ImcO
             if ctx.should_stop() {
                 return ImcOutcome::Aborted(ctx.stop_reason().into());
             }
-            match solve_partition(g, &tpl, &saig, r_root, &inv_idx, k, iter == 0, ctx) {
+            let pctx = PartitionCtx {
+                g,
+                tpl: &tpl,
+                saig: &saig,
+                inv_idx: &inv_idx,
+                ctx,
+            };
+            match solve_partition(&pctx, r_root, k, iter == 0) {
                 PartResult::RealCex {
                     depth,
                     trace,
@@ -487,17 +500,21 @@ enum PartResult {
     Aborted(String),
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PartitionCtx<'a> {
+    g: &'a Aig,
+    tpl: &'a Template,
+    saig: &'a StateAig,
+    inv_idx: &'a [Vec<(usize, bool)>],
+    ctx: &'a RunContext,
+}
+
 fn solve_partition(
-    g: &Aig,
-    tpl: &Template,
-    saig: &StateAig,
+    pctx: &PartitionCtx<'_>,
     r_root: u32,
-    inv_idx: &[Vec<(usize, bool)>],
     k: usize,
     is_exact_init: bool,
-    ctx: &RunContext,
 ) -> PartResult {
+    let (g, tpl, saig, inv_idx, ctx) = (pctx.g, pctx.tpl, pctx.saig, pctx.inv_idx, pctx.ctx);
     let mut itp = match Interpolator::new() {
         Ok(i) => i,
         Err(e) => return PartResult::Aborted(e),
@@ -766,28 +783,4 @@ fn extract_blocked_cubes(
             }
         }
     }
-}
-
-fn format_named_witness(g: &Aig, init: &[bool], inputs: &[Vec<bool>]) -> String {
-    let bit = |b: bool| if b { '1' } else { '0' };
-    let d = inputs.len().saturating_sub(1);
-    let mut s = format!("informalw 1\ndepth {d}\ninit");
-    for (l, &val) in g.latches.iter().zip(init) {
-        if matches!(l.init, Init::Zero | Init::One) {
-            continue;
-        }
-        if let Some(name) = g.names.get(&var(l.lit)) {
-            s += &format!(" {name}={}", bit(val));
-        }
-    }
-    for (f, frame_in) in inputs.iter().enumerate() {
-        s += &format!("\n@{f}");
-        for (&i, &val) in g.inputs.iter().zip(frame_in) {
-            if let Some(name) = g.names.get(&var(i)) {
-                s += &format!(" {name}={}", bit(val));
-            }
-        }
-    }
-    s.push('\n');
-    s
 }

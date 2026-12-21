@@ -4,7 +4,7 @@
 use svlang::semantic::expr::{map_bit_offset, BinaryOp, ExprArena, ExprId, ExprKind, UnaryOp};
 use svlang::Loc;
 
-use super::builder::Builder;
+use super::builder::{Builder, DriverLoadSpec};
 use super::{BitRange, DriverOrigin, ExprOpSummary, InlineClampInfo, NetSegId, PinConnBinding};
 
 impl<'a> Builder<'a> {
@@ -417,20 +417,20 @@ impl<'a> Builder<'a> {
                         ExprOpSummary::Invert
                     };
                     let load_op = self.summarize_expr_op(arena, peeled);
-                    self.add_driver_and_load_with_load_op(
+                    self.add_driver_and_load(DriverLoadSpec {
                         dst_net,
                         dst_range,
-                        Some(cn),
-                        Some(cr),
+                        src_net: Some(cn),
+                        src_range: Some(cr),
                         origin,
                         op,
-                        Some(load_op),
-                        Vec::new(),
-                        Vec::new(),
-                        None,
-                        None,
+                        load_op: Some(load_op),
+                        extra_deps: Vec::new(),
+                        dep_ops: Vec::new(),
+                        inline_clamp: None,
+                        dst_pin: None,
                         loc,
-                    );
+                    });
                     return;
                 }
             }
@@ -444,48 +444,56 @@ impl<'a> Builder<'a> {
             self.collect_expr_deps(arena, *cond, &mut cond_deps);
             if !cond_deps.is_empty() {
                 let cond_dep_ops = vec![ExprOpSummary::Comb; cond_deps.len()];
-                self.add_driver_and_load(
+                self.add_driver_and_load(DriverLoadSpec {
                     dst_net,
                     dst_range,
-                    sel.map(|s| s.0),
-                    sel.map(|s| s.1),
-                    origin.clone(),
-                    mux_op.clone(),
-                    cond_deps,
-                    cond_dep_ops,
+                    src_net: sel.map(|s| s.0),
+                    src_range: sel.map(|s| s.1),
+                    origin: origin.clone(),
+                    op: mux_op.clone(),
+                    load_op: None,
+                    extra_deps: cond_deps,
+                    dep_ops: cond_dep_ops,
                     inline_clamp,
-                    None,
+                    dst_pin: None,
                     loc,
-                );
+                });
             }
             for &branch_eid in &[*then_val, *else_val] {
                 self.emit_single_branch_driver(
                     arena,
-                    dst_net,
-                    dst_range,
+                    &BranchDriverTarget {
+                        dst_net,
+                        dst_range,
+                        origin: origin.clone(),
+                        inline_clamp,
+                        load_op_override: Some(&mux_op),
+                        loc,
+                    },
                     branch_eid,
-                    origin.clone(),
-                    inline_clamp,
-                    Some(&mux_op),
-                    loc,
                 );
             }
             return;
         }
-        self.emit_single_branch_driver(arena, dst_net, dst_range, rhs_eid, origin, None, None, loc);
+        self.emit_single_branch_driver(
+            arena,
+            &BranchDriverTarget {
+                dst_net,
+                dst_range,
+                origin,
+                inline_clamp: None,
+                load_op_override: None,
+                loc,
+            },
+            rhs_eid,
+        );
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_single_branch_driver(
         &mut self,
         arena: &ExprArena,
-        dst_net: NetSegId,
-        dst_range: BitRange,
+        target: &BranchDriverTarget<'_>,
         rhs_eid: ExprId,
-        origin: DriverOrigin,
-        inline_clamp: Option<InlineClampInfo>,
-        load_op_override: Option<&ExprOpSummary>,
-        loc: Loc,
     ) {
         let peeled = self.peel_casts(arena, rhs_eid);
         if let Some((sn, sr, inv)) = self.strip_cond_negation(arena, peeled) {
@@ -494,26 +502,29 @@ impl<'a> Builder<'a> {
             } else {
                 ExprOpSummary::Identity
             };
-            let load_op = load_op_override
+            let load_op = target
+                .load_op_override
                 .cloned()
                 .unwrap_or_else(|| self.summarize_expr_op(arena, peeled));
-            self.add_driver_and_load_with_load_op(
-                dst_net,
-                dst_range,
-                Some(sn),
-                Some(sr),
-                origin,
-                drv_op,
-                Some(load_op),
-                Vec::new(),
-                Vec::new(),
-                inline_clamp,
-                None,
-                loc,
-            );
+            self.add_driver_and_load(DriverLoadSpec {
+                dst_net: target.dst_net,
+                dst_range: target.dst_range,
+                src_net: Some(sn),
+                src_range: Some(sr),
+                origin: target.origin.clone(),
+                op: drv_op,
+                load_op: Some(load_op),
+                extra_deps: Vec::new(),
+                dep_ops: Vec::new(),
+                inline_clamp: target.inline_clamp,
+                dst_pin: None,
+                loc: target.loc,
+            });
             return;
         }
-        let clamp = inline_clamp.or_else(|| self.detect_inline_clamp(arena, peeled));
+        let clamp = target
+            .inline_clamp
+            .or_else(|| self.detect_inline_clamp(arena, peeled));
         let mut deps_with_ops = Vec::new();
         self.collect_expr_deps_with_parity(arena, peeled, Some(false), &mut deps_with_ops);
         let deps: Vec<(NetSegId, BitRange)> =
@@ -525,23 +536,33 @@ impl<'a> Builder<'a> {
         } else {
             self.summarize_expr_op(arena, peeled)
         };
-        let load_op = load_op_override
+        let load_op = target
+            .load_op_override
             .cloned()
             .unwrap_or_else(|| self.summarize_expr_op(arena, peeled));
         let primary = (deps.len() == 1).then(|| deps[0]);
-        self.add_driver_and_load_with_load_op(
-            dst_net,
-            dst_range,
-            primary.map(|p| p.0),
-            primary.map(|p| p.1),
-            origin,
-            drv_op,
-            Some(load_op),
-            deps,
+        self.add_driver_and_load(DriverLoadSpec {
+            dst_net: target.dst_net,
+            dst_range: target.dst_range,
+            src_net: primary.map(|p| p.0),
+            src_range: primary.map(|p| p.1),
+            origin: target.origin.clone(),
+            op: drv_op,
+            load_op: Some(load_op),
+            extra_deps: deps,
             dep_ops,
-            clamp,
-            None,
-            loc,
-        );
+            inline_clamp: clamp,
+            dst_pin: None,
+            loc: target.loc,
+        });
     }
+}
+
+struct BranchDriverTarget<'a> {
+    dst_net: NetSegId,
+    dst_range: BitRange,
+    origin: DriverOrigin,
+    inline_clamp: Option<InlineClampInfo>,
+    load_op_override: Option<&'a ExprOpSummary>,
+    loc: Loc,
 }

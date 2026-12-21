@@ -8,35 +8,65 @@ use super::{
     GroupId, InlineClampInfo, NetSegId, PinId, StructuralGraph,
 };
 
+/// Bus-level crossing group coalescing contiguous or aligned [`CrossingEdge`] slices
+/// sharing the same source/destination cells, base nets, inversion, and mid-cell.
 #[derive(Debug, Clone)]
 pub struct CrossingGroup {
+    /// Unique identifier of this group within the returned group vector.
     pub id: GroupId,
+    /// Driving cell in the source domain.
     pub src_cell: CellId,
+    /// Receiving cell in the destination domain.
     pub dst_cell: CellId,
+    /// Base net segment in `src_cell`.
     pub src_base_net: NetSegId,
+    /// Base net segment in `dst_cell`.
     pub dst_base_net: NetSegId,
+    /// Merged source bit ranges covered by this group.
     pub src_ranges: Vec<BitRange>,
+    /// Merged destination bit ranges covered by this group.
     pub dst_ranges: Vec<BitRange>,
+    /// Paired `(src_slice, dst_slice)` bit lanes preserving exact lane alignment.
     pub lanes: Vec<(BitRange, BitRange)>,
+    /// Formatted SystemVerilog display path for `src_base_net` and `src_ranges`.
     pub src_display: String,
+    /// Formatted SystemVerilog display path for `dst_base_net` and `dst_ranges`.
     pub dst_display: String,
+    /// Formatted UPF display path for `src_base_net` and `src_ranges`.
     pub src_upf_display: String,
+    /// Formatted UPF display path for `dst_base_net` and `dst_ranges`.
     pub dst_upf_display: String,
+    /// Total crossing width in bits across all merged lanes.
     pub width_bits: u32,
+    /// Number of raw [`CrossingEdge`]s coalesced into this group.
     pub raw_crossings: usize,
+    /// Worst-case merged feedthrough classification across all lanes.
     pub feedthrough: FeedthroughKind,
+    /// `true` when all lanes in this group undergo an odd number of inversions.
     pub inverted: bool,
+    /// Representative child boundary pin for the crossing, if any.
     pub boundary_pin: Option<PinId>,
+    /// Intermediate parent wrapper cell if the bus passed between sibling domains.
     pub mid_cell: Option<CellId>,
+    /// Deduplicated intermediate wrapper nets and bit ranges traversed through `mid_cell`.
     pub mid_nets: Vec<(NetSegId, BitRange)>,
+    /// Per-lane provenance tuples `((mid_net, mid_range), src_range, dst_range)`.
     pub mid_net_scopes: Vec<((NetSegId, BitRange), BitRange, BitRange)>,
+    /// Destination-cell exit pins participating in any feedthrough of this group.
     pub feedthrough_pins: Vec<PinId>,
+    /// Destination-cell internal nets participating in any feedthrough of this group.
     pub feedthrough_nets: Vec<NetSegId>,
+    /// Downstream cells reached via feedthrough from `dst_cell`.
     pub feedthrough_downstream_cells: Vec<CellId>,
+    /// Detailed per-lane, per-downstream-cell feedthrough routes.
     pub feedthrough_routes: Vec<FeedthroughRoute>,
+    /// Deduplicated inline isolation clamps recognized across the group's edges.
     pub inline_clamps: Vec<InlineClampInfo>,
+    /// Per-lane provenance tuples `(clamp, src_range, dst_range)` for `inline_clamps`.
     pub inline_clamp_scopes: Vec<(InlineClampInfo, BitRange, BitRange)>,
+    /// IDs of the raw [`CrossingEdge`]s coalesced into this group.
     pub edge_ids: Vec<EdgeId>,
+    /// Representative source location of the crossing group.
     pub loc: svlang::Loc,
 }
 

@@ -1,3 +1,6 @@
+//! Session prove driver: per-task model lowering, portfolio execution,
+//! stop/timeout bookkeeping, and post-proof vacuity, witness, and proof-core passes.
+
 use super::types::*;
 use super::vacuity_env::has_constraints;
 use crate::progress::Tracker;
@@ -138,7 +141,7 @@ impl Session {
             for (task, members) in &groups {
                 if stopped || self.stop.load(Ordering::SeqCst) {
                     stopped = true;
-                    self.mark_stopped(members);
+                    self.mark_stopped(members, tracker.as_ref(), base);
                     base += members.len();
                     continue;
                 }
@@ -167,16 +170,20 @@ impl Session {
     }
 
     /// Properties a Stop kept from running.
-    pub(super) fn mark_stopped(&mut self, which: &[usize]) {
-        for &i in which {
-            self.props[i].status = Status::Undetermined {
+    pub(super) fn mark_stopped(&mut self, which: &[usize], tracker: Option<&Tracker>, base: usize) {
+        for (offset, &i) in which.iter().enumerate() {
+            let status = Status::Undetermined {
                 reason: "stopped".into(),
             };
+            self.props[i].status = status.clone();
             self.props[i].trace = None;
             self.props[i].witness_trace = None;
             self.props[i].engines.clear();
             self.props[i].stats = None;
             self.props[i].certificate = None;
+            if let Some(t) = tracker {
+                t.finished(base + offset, &status, &[]);
+            }
         }
         self.publish_snapshot();
     }
@@ -192,13 +199,15 @@ impl Session {
             let status = Status::Undetermined {
                 reason: "total time limit".into(),
             };
-            if let Some(t) = tracker {
-                t.finished(base + offset, &status, &self.props[i].engines);
-            }
-            self.props[i].status = status;
+            self.props[i].status = status.clone();
             self.props[i].trace = None;
             self.props[i].witness_trace = None;
+            self.props[i].engines.clear();
+            self.props[i].stats = None;
             self.props[i].certificate = None;
+            if let Some(t) = tracker {
+                t.finished(base + offset, &status, &[]);
+            }
         }
         self.publish_snapshot();
     }
@@ -218,7 +227,7 @@ impl Session {
     ) -> bool {
         let lowered = self.lower(task);
         if matches!(&lowered, Err(e) if e == "stopped") || self.stop.load(Ordering::SeqCst) {
-            self.mark_stopped(targets);
+            self.mark_stopped(targets, tracker, base);
             return true;
         }
         let mut environment = None;
@@ -251,7 +260,7 @@ impl Session {
         // A Stop that came while the last property finished still counts.
         let stopped = stopped_in_loop || self.stop.load(Ordering::SeqCst);
         if stopped && reached < targets.len() {
-            self.mark_stopped(&targets[reached..]);
+            self.mark_stopped(&targets[reached..], tracker, base + reached);
         }
         // A conflict in the environment empties every proof of this run;
         // otherwise each proven assertion's precondition is covered.
@@ -363,23 +372,25 @@ impl Session {
     /// progress (k-bound) is forwarded to it for `slot`. A CEX or cover
     /// also gets its trace written (the path is returned with the status),
     /// and every engine's run is returned for the proof profiler.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_one_with(
         &mut self,
-        engines: &[Arc<dyn Engine>],
         i: usize,
         model: &Path,
-        tracker: Option<(&Tracker, usize)>,
-        effort: Effort,
-        timeout: Duration,
-        allow_bounded_promote: bool,
-        lemma_hub: Option<Arc<LemmaHub>>,
+        opts: CheckOneOpts<'_>,
     ) -> (
         Status,
         Option<String>,
         Vec<EngineRun>,
         Option<crate::stats::ProofStats>,
     ) {
+        let CheckOneOpts {
+            engines,
+            tracker,
+            effort,
+            timeout,
+            allow_bounded_promote,
+            lemma_hub,
+        } = opts;
         self.props[i].certificate = None;
         let kind = self.props[i].kind;
         let text = std::fs::read_to_string(model).unwrap_or_default();
@@ -647,5 +658,117 @@ impl Session {
             }
         }
         (status, trace, runs, Some(stats))
+    }
+}
+
+/// Parameters for a single-property portfolio check in [`Session::check_one_with`].
+pub(super) struct CheckOneOpts<'a> {
+    pub engines: &'a [Arc<dyn Engine>],
+    pub tracker: Option<(&'a Tracker, usize)>,
+    pub effort: Effort,
+    pub timeout: Duration,
+    pub allow_bounded_promote: bool,
+    pub lemma_hub: Option<Arc<LemmaHub>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::{ProveProgress, ProveSink};
+    use crate::stats::ProofStats;
+    use informal_engine::portfolio::RunOutcome;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct CaptureSink {
+        events: Mutex<Vec<ProveProgress>>,
+    }
+
+    impl ProveSink for CaptureSink {
+        fn progress(&self, p: &ProveProgress) {
+            self.events.lock().unwrap().push(p.clone());
+        }
+    }
+
+    fn make_session_with_props(names: &[&str]) -> Session {
+        let mut s = Session::new(Vec::new(), PathBuf::from("/tmp/informal_prove_test"));
+        for &name in names {
+            s.add_property(Kind::Assert, Some(name.to_string()), "1'b1")
+                .unwrap();
+            let p = s.props.last_mut().unwrap();
+            p.engines.push(EngineRun {
+                engine: "stale-bmc".to_string(),
+                outcome: RunOutcome::Won,
+                ms: 42,
+                depth: Some(7),
+            });
+            p.stats = Some(ProofStats::default());
+            p.certificate = Some(informal_engine::Certificate::Trace {
+                init: String::new(),
+                inputs: Vec::new(),
+            });
+        }
+        s
+    }
+
+    #[test]
+    fn mark_stopped_notifies_tracker_and_clears_state() {
+        let mut s = make_session_with_props(&["p0", "p1"]);
+        let sink = Arc::new(CaptureSink::default());
+        let tracker = Tracker::start(
+            sink.clone(),
+            [("p0".to_string(), "assert"), ("p1".to_string(), "assert")],
+        );
+
+        s.mark_stopped(&[0, 1], Some(&tracker), 0);
+
+        for p in s.props.iter().take(2) {
+            assert_eq!(
+                p.status,
+                Status::Undetermined {
+                    reason: "stopped".to_string()
+                }
+            );
+            assert!(p.engines.is_empty());
+            assert!(p.stats.is_none());
+            assert!(p.certificate.is_none());
+        }
+        let events = sink.events.lock().unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.done, 2);
+        for p in &last.props {
+            assert_eq!(p.status, "undetermined");
+            assert_eq!(p.reason.as_deref(), Some("stopped"));
+            assert!(p.engines.is_empty());
+        }
+    }
+
+    #[test]
+    fn mark_total_timeout_clears_stale_engines_and_stats() {
+        let mut s = make_session_with_props(&["p0", "p1"]);
+        let sink = Arc::new(CaptureSink::default());
+        let tracker = Tracker::start(
+            sink.clone(),
+            [("p0".to_string(), "assert"), ("p1".to_string(), "assert")],
+        );
+
+        s.mark_total_timeout(&[1], Some(&tracker), 1);
+
+        assert_eq!(
+            s.props[1].status,
+            Status::Undetermined {
+                reason: "total time limit".to_string()
+            }
+        );
+        assert!(s.props[1].engines.is_empty());
+        assert!(s.props[1].stats.is_none());
+        assert!(s.props[1].certificate.is_none());
+        let events = sink.events.lock().unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.done, 1);
+        assert_eq!(last.props[1].status, "undetermined");
+        assert_eq!(last.props[1].reason.as_deref(), Some("total time limit"));
+        assert!(last.props[1].engines.is_empty());
     }
 }

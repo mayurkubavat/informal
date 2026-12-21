@@ -30,14 +30,18 @@ pub fn mine_invariant(g: &Aig, ctx: &RunContext, name: &str) -> Vec<ic3::Cube> {
     let nc = cands.len();
     let mut h = ctx.clone();
     let rest = ctx.deadline.saturating_duration_since(Instant::now());
-    let cap_s: f64 = std::env::var("INFORMAL_MINE_TL")
+    let env_tl = std::env::var("INFORMAL_MINE_TL")
         .ok()
-        .and_then(|x| x.parse().ok())
-        .unwrap_or(30.0);
-    h.deadline = Instant::now() + (rest / 10).min(Duration::from_secs_f64(cap_s));
-    if std::env::var_os("INFORMAL_MINE_TL").is_some() {
-        h.deadline = Instant::now() + Duration::from_secs_f64(cap_s);
-    }
+        .and_then(|x| x.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .and_then(|v| Duration::try_from_secs_f64(v).ok());
+    let cap_dur = env_tl.unwrap_or(Duration::from_secs(30));
+    h.deadline = Instant::now()
+        + if env_tl.is_some() {
+            cap_dur
+        } else {
+            (rest / 10).min(cap_dur)
+        };
     let inv = invariant::houdini(g, cands, || solver(&h), &h).unwrap_or_default();
     if std::env::var_os("INFORMAL_IC3_STATS").is_some() {
         eprintln!(
@@ -434,11 +438,14 @@ pub fn unsafe_certified_at(
 /// A counterexample on the prepared model: each latch's initial value and
 /// each input's value per frame, by index.
 pub struct PreparedTrace {
+    /// Initial latch values in `Prepared::latches` order.
     pub init: Vec<bool>,
+    /// Per-frame primary input values in `Prepared::inputs` order.
     pub inputs: Vec<Vec<bool>>,
 }
 
 impl PreparedTrace {
+    /// Extract a [`PreparedTrace`] for frames `0..=d` from `u`'s SAT model.
     pub fn from_unroll(g: &Aig, u: &Unroll, d: usize) -> Self {
         PreparedTrace {
             init: g

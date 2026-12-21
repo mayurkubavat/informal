@@ -6,6 +6,8 @@
 //! - [`GlaEngine`] (`informal-gla`): Gate-Level Abstraction with UNSAT-core
 //!   CEGAR localization over DynAMic/EXCTG IC3.
 
+#![warn(missing_docs)]
+
 pub mod gla;
 pub mod ic3_inn;
 

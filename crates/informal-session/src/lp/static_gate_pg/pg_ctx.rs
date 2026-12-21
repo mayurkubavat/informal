@@ -16,33 +16,56 @@ use crate::lp::{rules, LpSeverity, LpStatus, LpViolation};
 /// Resolved canonical power/ground identity of a physical net or PG pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PgResolved {
+    /// Connected cleanly to a single UPF supply net.
     Single(SupplyNetId),
+    /// Shorted across multiple distinct UPF supply nets.
     Short(Vec<SupplyNetId>),
-    Const { is_zero: bool, is_all_ones: bool },
+    /// Tied to a constant logic level (`1'b0` or `1'b1`).
+    Const {
+        /// True when tied to constant zero.
+        is_zero: bool,
+        /// True when tied to constant all-ones.
+        is_all_ones: bool,
+    },
+    /// Supply connectivity could not be resolved to any UPF supply net.
     Unresolved,
 }
 
+/// Connectivity state of a physical power/ground pin on a cell instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinPgState {
+    /// PG pin is missing or left unconnected.
     Unconnected,
+    /// PG pin is connected and resolved to a [`PgResolved`] supply identity.
     Connected(PgResolved),
 }
 
 /// Shared analysis context for Stage 3 (`netlist`) and Stage 4 (`pg`).
 pub struct GatePgCtx<'a> {
+    /// Structural gate-level netlist graph.
     pub graph: &'a StructuralGraph,
+    /// Resolved UPF power intent.
     pub resolved: &'a ResolvedPowerIntent,
+    /// Loaded Liberty standard-cell library database.
     pub liberty: &'a LibertyDb,
+    /// Power domain assigned to each cell index.
     pub cell_domains: Vec<Option<PowerDomainId>>,
+    /// Lookup map from supply net name (full or leaf) to [`SupplyNetId`].
     pub sn_by_name: HashMap<String, SupplyNetId>,
+    /// Reverse lookup from primary power [`SupplyNetId`] to [`SupplySetId`].
     pub ss_by_power_net: HashMap<SupplyNetId, SupplySetId>,
+    /// Cache indicating whether each supply net can turn OFF in any legal PST state.
     pub supply_can_be_off: HashMap<SupplyNetId, bool>,
+    /// Cache indicating whether each supply set can turn OFF in any legal PST state.
     pub ss_can_be_off: HashMap<SupplySetId, bool>,
+    /// Memoized physical net segment PG resolution cache.
     pub net_pg_cache: HashMap<NetSegId, PgResolved>,
+    /// True if at least one Liberty PG pin is explicitly hooked up in the netlist.
     pub any_pg_connected: bool,
 }
 
 impl<'a> GatePgCtx<'a> {
+    /// Builds a new [`GatePgCtx`] over `graph`, `resolved`, and `liberty`.
     pub fn new(
         graph: &'a StructuralGraph,
         resolved: &'a ResolvedPowerIntent,
@@ -103,18 +126,22 @@ impl<'a> GatePgCtx<'a> {
         }
     }
 
+    /// Returns the canonical UPF name of supply net `id`.
     pub fn sn_name(&self, id: SupplyNetId) -> &str {
         &self.resolved.intent.supply_nets[id.0 as usize].name
     }
 
+    /// Returns the name of power domain `pd`, if `Some`.
     pub fn domain_name(&self, pd: Option<PowerDomainId>) -> Option<String> {
         pd.map(|id| self.resolved.intent.domains[id.0 as usize].name.clone())
     }
 
+    /// Returns the primary [`SupplySetId`] of power domain `pd`.
     pub fn domain_primary_ss(&self, pd: Option<PowerDomainId>) -> Option<SupplySetId> {
         pd.and_then(|id| self.resolved.primary_ss(id))
     }
 
+    /// Returns the primary power [`SupplyNetId`] of power domain `pd`.
     pub fn domain_primary_power(&self, pd: Option<PowerDomainId>) -> Option<SupplyNetId> {
         let ss = self.domain_primary_ss(pd)?;
         self.resolved
@@ -124,6 +151,7 @@ impl<'a> GatePgCtx<'a> {
             .flatten()
     }
 
+    /// Returns the primary ground [`SupplyNetId`] of power domain `pd`.
     pub fn domain_primary_ground(&self, pd: Option<PowerDomainId>) -> Option<SupplyNetId> {
         let ss = self.domain_primary_ss(pd)?;
         self.resolved
@@ -133,6 +161,7 @@ impl<'a> GatePgCtx<'a> {
             .flatten()
     }
 
+    /// Returns the well/bias [`SupplyNetId`] for function `func` (`nwell`/`pwell`) on domain `pd`.
     pub fn domain_bias_net(&self, pd: Option<PowerDomainId>, func: &str) -> Option<SupplyNetId> {
         let ss = self.domain_primary_ss(pd)?;
         let sset = &self.resolved.intent.supply_sets[ss.0 as usize];
@@ -154,6 +183,7 @@ impl<'a> GatePgCtx<'a> {
             .copied()
     }
 
+    /// Returns true if supply net `sn` is switchable (can power off).
     pub fn is_supply_switchable(&self, sn: SupplyNetId) -> bool {
         if self.supply_can_be_off.get(&sn).copied().unwrap_or(false) {
             return true;
@@ -166,6 +196,7 @@ impl<'a> GatePgCtx<'a> {
         })
     }
 
+    /// Returns true if supply set `ss` is switchable (can power off).
     pub fn is_ss_switchable(&self, ss: SupplySetId) -> bool {
         if self.ss_can_be_off.get(&ss).copied().unwrap_or(false) {
             return true;
@@ -184,6 +215,7 @@ impl<'a> GatePgCtx<'a> {
 
     /// Resolves a net segment to its canonical UPF supply net(s) by following
     /// continuous assignments and hierarchical port connections (memoized).
+    /// Resolves physical net segment `nid` to its UPF supply identity, with memoization.
     pub fn resolve_net_pg(&mut self, nid: NetSegId) -> PgResolved {
         if let Some(cached) = self.net_pg_cache.get(&nid) {
             return cached.clone();
@@ -302,6 +334,7 @@ impl<'a> GatePgCtx<'a> {
         }
     }
 
+    /// Resolves the physical PG connectivity state of pin `pg_name` on cell `cid`.
     pub fn pin_pg_state(&mut self, cid: CellId, pg_name: &str) -> PinPgState {
         let cell = self.graph.cell(cid);
         let Some(&pid) = cell
@@ -369,6 +402,7 @@ impl<'a> GatePgCtx<'a> {
 
     /// Resolves the effective [`SupplySetId`] of a signal pin on `cid`,
     /// honoring Liberty `related_power_pin` -> physical PG net when available.
+    /// Determines the effective [`SupplySetId`] powering signal pin `pin_name` on cell `cid`.
     pub fn effective_pin_ss(&mut self, cid: CellId, pin_name: &str) -> Option<SupplySetId> {
         let module = self.graph.cell(cid).module.clone();
         if let Some(lib_c) = self.liberty.cell(&module) {
@@ -403,6 +437,7 @@ impl<'a> GatePgCtx<'a> {
     }
 
     /// Returns true if `cid`'s power supply can be powered off in a legal PST state.
+    /// Returns true if cell `cid`'s effective primary power supply can turn off.
     pub fn cell_power_can_be_off(&mut self, cid: CellId) -> bool {
         let module = self.graph.cell(cid).module.clone();
         if let Some(lib_c) = self.liberty.cell(&module) {
@@ -424,6 +459,7 @@ impl<'a> GatePgCtx<'a> {
     }
 }
 
+/// Returns true if a crossing between `src_ss` and `dst_ss` requires a level shifter.
 pub fn needs_level_shifter(
     sat: &mut PstSat,
     src_ss: SupplySetId,
@@ -438,6 +474,7 @@ pub fn needs_level_shifter(
     )
 }
 
+/// Returns the parent net segments externally connected to pin `pid`.
 pub fn pin_parent_nets(graph: &StructuralGraph, pid: PinId) -> Vec<NetSegId> {
     let mut out = Vec::new();
     let pin = graph.pin(pid);
@@ -453,6 +490,7 @@ pub fn pin_parent_nets(graph: &StructuralGraph, pid: PinId) -> Vec<NetSegId> {
     out
 }
 
+/// Appends a deduplicated Stage 3/4 [`LpViolation`] to `out`.
 #[allow(clippy::too_many_arguments)]
 pub fn push_violation(
     out: &mut Vec<LpViolation>,

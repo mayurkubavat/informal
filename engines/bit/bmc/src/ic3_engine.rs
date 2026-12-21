@@ -38,6 +38,8 @@ fn ic3mt_diverse() -> bool {
 /// IC3 / PDR on the AIG (see [`ic3`]). `mini` picks informal's own small CDCL
 /// solver for the frame and lifting solvers instead of CaDiCaL.
 pub struct Ic3Engine {
+    /// When `true`, use `informal-sat`'s built-in `Mini` solver; when `false`,
+    /// use CaDiCaL.
     pub mini: bool,
 }
 
@@ -90,7 +92,8 @@ impl Engine for Ic3Engine {
         let total_left = ctx.deadline.saturating_duration_since(Instant::now());
         let restart: f64 = std::env::var("INFORMAL_IC3_RESTART")
             .ok()
-            .and_then(|x| x.parse().ok())
+            .and_then(|x| x.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
             .unwrap_or_else(|| {
                 if high_effort && total_left >= Duration::from_secs(12) {
                     5.0
@@ -105,12 +108,37 @@ impl Engine for Ic3Engine {
             kept.sort();
             kept.dedup();
         }
+        let cfg = if std::env::var_os("INFORMAL_IC3_HOUDINI").is_none() {
+            // H2 on by default here; configure before `Ic3::with_config_until`
+            // so `derive: true` allocates auxiliary predicate variables.
+            let d = ic3::Config::default();
+            if high_effort {
+                ic3::Config {
+                    houdini_every: 4,
+                    max_ctgs: d.max_ctgs.max(8),
+                    max_ctg_depth: d.max_ctg_depth.max(3),
+                    derive: true,
+                    cti_mine: true,
+                    coupled_push: true,
+                    ..d
+                }
+            } else {
+                ic3::Config {
+                    houdini_every: 4,
+                    ..d
+                }
+            }
+        } else {
+            ic3::Config::default()
+        };
         let mut attempt = 0u32;
         let (ic3, v) = loop {
             let mut slice = ctx.clone();
             if restart > 0.0 {
-                let len = Duration::from_secs_f64(restart * f64::from(1u32 << attempt.min(16)));
-                slice.deadline = ctx.deadline.min(Instant::now() + len);
+                let secs = restart * f64::from(1u32 << attempt.min(16));
+                if let Ok(len) = Duration::try_from_secs_f64(secs) {
+                    slice.deadline = ctx.deadline.min(Instant::now() + len);
+                }
             }
             let c = slice.clone();
             let seed = ic3_seed().wrapping_add(u64::from(attempt) * 7919);
@@ -128,9 +156,7 @@ impl Engine for Ic3Engine {
                 Box::new(s)
             };
             let Some(mut ic3) =
-                ic3::Ic3::with_config_until(&g, Box::new(make), ic3::Config::default(), &|| {
-                    slice.should_stop()
-                })
+                ic3::Ic3::with_config_until(&g, Box::new(make), cfg, &|| slice.should_stop())
             else {
                 let reason = if slice.should_stop() {
                     slice.stop_reason()
@@ -150,27 +176,6 @@ impl Engine for Ic3Engine {
                     h.publish_standing(&mined);
                 }
                 ic3.assume_invariant(mined);
-            }
-            if std::env::var_os("INFORMAL_IC3_HOUDINI").is_none() {
-                // H2 on by default here: gap set 1 -> 3 at 300 s, sample 20 -> 21.
-                let d = ic3::Config::default();
-                let cfg = if high_effort {
-                    ic3::Config {
-                        houdini_every: 4,
-                        max_ctgs: d.max_ctgs.max(8),
-                        max_ctg_depth: d.max_ctg_depth.max(3),
-                        derive: true,
-                        cti_mine: true,
-                        coupled_push: true,
-                        ..d
-                    }
-                } else {
-                    ic3::Config {
-                        houdini_every: 4,
-                        ..d
-                    }
-                };
-                ic3.set_config(cfg);
             }
             ic3.assume_invariant(kept.clone());
             if let Some(h) = hub_bridge.take() {
@@ -288,6 +293,7 @@ fn print_ic3_stats(name: &str, ic3: &ic3::Ic3) {
 /// threads, sharing lemmas through one [`ic3::LemmaPool`]. The first
 /// definitive verdict wins and stops the rest.
 pub struct Ic3Mt {
+    /// Worker specifications `(use_mini, config)`.
     pub workers: Vec<(bool, ic3::Config)>,
 }
 

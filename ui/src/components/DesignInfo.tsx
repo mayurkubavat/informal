@@ -5,6 +5,7 @@ import type { DesignInfo as Info } from "../backend";
 // task's model after lowering. Every number comes from `get_design_info
 // -json`; nothing here is computed. Asked for on demand (it builds the
 // model), so the tab has a Refresh button and says when it is stale.
+/** Design and model complexity summary tab backed by `get_design_info -json`. */
 export function DesignInfo({
   info,
   error,

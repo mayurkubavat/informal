@@ -1,4 +1,5 @@
-//! informal-engine: the engine plug-in API and the parallel portfolio runner.
+//! Engine plug-in API, cooperative cancellation, memory watchdog, lemma
+//! sharing, and the parallel/staged portfolio runner (`informal-engine`).
 //!
 //! Every engine (in-process or an external binary) implements [`Engine`].
 //! The orchestrator only sees verdicts, progress and capabilities, so new
@@ -8,6 +9,8 @@
 //! engines check theirs on the model as loaded before reporting it, and
 //! hand back a [`Certificate`] that an independent checker (Certifaiger
 //! for proofs, aigsim for counterexamples) can confirm from files.
+
+#![warn(missing_docs)]
 
 pub mod certificate;
 pub mod learned;
@@ -43,7 +46,9 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelFormat {
+    /// Word-level Btor2 format (`.btor2`, `.btor`).
     Btor2,
+    /// Bit-level AIGER 1.9 format (`.aig`, `.aag`).
     Aiger,
 }
 
@@ -65,14 +70,19 @@ impl ModelFormat {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
+    /// Fast lightweight sweep (minimal preprocessing, lean engine pool).
     Low,
+    /// Balanced default verification effort.
     #[default]
     Standard,
+    /// Deeper proof effort (heavier engines, wider wave budgets).
     High,
+    /// Maximum sign-off effort (all engines and full preprocessing).
     Max,
 }
 
 impl Effort {
+    /// Parse a CLI or config effort string (`low`, `standard`, `high`, `max`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "low" | "quick" => Ok(Self::Low),
@@ -85,6 +95,7 @@ impl Effort {
         }
     }
 
+    /// Canonical lowercase label for this effort level.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Low => "low",
@@ -105,14 +116,20 @@ impl std::fmt::Display for Effort {
 /// optional bounded-exploration cap.
 #[derive(Debug, Clone)]
 pub struct CheckRequest {
+    /// Filesystem path to the Btor2 or AIGER model.
     pub model: PathBuf,
+    /// Declared input format of `model`.
     pub format: ModelFormat,
+    /// Wall-clock timeout budget for the check.
     pub timeout: Duration,
+    /// Proof effort level controlling preprocessing and engine selection.
     pub effort: Effort,
+    /// Optional bounded-exploration depth cap (e.g. for BMC).
     pub max_depth: Option<u32>,
 }
 
 impl CheckRequest {
+    /// Construct a [`CheckRequest`] with [`Effort::Standard`] and no depth cap.
     pub fn new(model: PathBuf, format: ModelFormat, timeout: Duration) -> Self {
         Self {
             model,
@@ -129,15 +146,26 @@ impl CheckRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "verdict", rename_all = "lowercase")]
 pub enum Verdict {
+    /// Property holds on all reachable states.
     Safe,
-    Unsafe { depth: Option<u32> },
-    Unknown { reason: String },
+    /// Property is falsified by a counterexample trace.
+    Unsafe {
+        /// Counterexample length in frames, when reported by the engine.
+        depth: Option<u32>,
+    },
+    /// Engine did not reach a definitive verdict.
+    Unknown {
+        /// Human-readable reason (e.g. `"timeout"`, `"memory"`, `"cancelled"`).
+        reason: String,
+    },
 }
 
 impl Verdict {
+    /// Return `true` for [`Verdict::Safe`] or [`Verdict::Unsafe`].
     pub fn is_definitive(&self) -> bool {
         !matches!(self, Verdict::Unknown { .. })
     }
+    /// Short lowercase verdict label (`"safe"`, `"unsafe"`, or `"unknown"`).
     pub fn label(&self) -> &'static str {
         match self {
             Verdict::Safe => "safe",
@@ -147,11 +175,15 @@ impl Verdict {
     }
 }
 
+/// Complete result returned by one [`Engine::check`] invocation.
 #[derive(Debug, Clone, Serialize)]
 pub struct EngineResult {
+    /// Engine identifier (`Engine::name`).
     pub engine: String,
+    /// Verification verdict reached by the engine.
     #[serde(flatten)]
     pub verdict: Verdict,
+    /// Elapsed wall-clock time in milliseconds.
     pub wall_ms: u128,
     /// Raw witness text (Btor2 or AIGER witness format) when the engine printed one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -177,15 +209,25 @@ pub enum EngineDomain {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EngineKind {
+    /// Bounded model checking.
     Bmc,
+    /// k-Induction.
     KInduction,
+    /// Property-directed reachability (IC3 / PDR).
     Ic3,
+    /// Hybrid proof engine (e.g. IC3-strengthened k-induction, GLA CEGAR).
     Hybrid,
+    /// Native liveness engine (k-liveness, rLIVE).
     Liveness,
+    /// Exact symbolic ROBDD reachability.
     Bdd,
+    /// Craig interpolation model checking (IMC).
     Interpolation,
+    /// Complementary approximate reachability (Forward / Backward CAR).
     Car,
+    /// Simulation-guided swarm bug hunter.
     Swarm,
+    /// External or uncategorized engine.
     #[default]
     Other,
 }
@@ -194,9 +236,13 @@ pub enum EngineKind {
 /// without hardcoding engine names.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Capabilities {
+    /// Model input formats accepted by this engine.
     pub formats: Vec<ModelFormat>,
+    /// Whether this engine can prove safety (`Verdict::Safe`).
     pub proves: bool,
+    /// Whether this engine can find counterexamples (`Verdict::Unsafe`).
     pub finds_bugs: bool,
+    /// Whether this engine handles liveness (`justice` / `fair`) models.
     pub liveness: bool,
     /// Phase 2: engine can export inductive lemmas for sharing.
     pub lemma_export: bool,
@@ -249,9 +295,11 @@ impl Capabilities {
 /// A progress report, streamed to the scheduler and the UI dashboard.
 #[derive(Debug, Clone, Serialize)]
 pub struct Progress {
+    /// Engine emitting this progress event.
     pub engine: String,
     /// BMC depth or IC3 frame reached, when known.
     pub bound: Option<u32>,
+    /// Short human-readable progress note.
     pub note: String,
     /// One line of the engine's own output (external engines stream their
     /// stdout and stderr here while they run, for the app's Log tab); the
@@ -277,6 +325,7 @@ impl Progress {
 pub struct CancelToken(Arc<AtomicBool>);
 
 impl CancelToken {
+    /// Create a fresh uncancelled token.
     pub fn new() -> Self {
         Self::default()
     }
@@ -284,9 +333,11 @@ impl CancelToken {
     pub fn from_shared(flag: Arc<AtomicBool>) -> Self {
         Self(flag)
     }
+    /// Signal cancellation to all holders of clones of this token.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::SeqCst)
     }
+    /// Return `true` if [`Self::cancel`] has been called on this token.
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
@@ -299,8 +350,11 @@ impl CancelToken {
 /// Everything an engine gets besides the request itself.
 #[derive(Debug, Clone)]
 pub struct RunContext {
+    /// Cooperative cancellation token for this engine run.
     pub cancel: CancelToken,
+    /// Hard wall-clock deadline for the run.
     pub deadline: Instant,
+    /// Optional channel for streaming [`Progress`] events to the caller.
     pub progress: Option<Sender<Progress>>,
     /// Optional cooperative proof-sharing hub (`Phase 2 — LemmaHub`).
     pub lemma_hub: Option<Arc<LemmaHub>>,
@@ -310,6 +364,7 @@ pub struct RunContext {
 }
 
 impl RunContext {
+    /// Create a fresh context with a deadline `timeout` from now.
     pub fn new(timeout: Duration) -> Self {
         RunContext {
             cancel: CancelToken::new(),
@@ -336,6 +391,7 @@ impl RunContext {
             "timeout"
         }
     }
+    /// Emit a [`Progress`] update if a progress channel is attached.
     pub fn report(&self, p: Progress) {
         if let Some(tx) = &self.progress {
             let _ = tx.send(p);
@@ -345,7 +401,9 @@ impl RunContext {
 
 /// The plug-in interface every engine implements.
 pub trait Engine: Send + Sync {
+    /// Unique canonical engine name (e.g. `"informal-ic3"`).
     fn name(&self) -> &str;
+    /// Declared static capabilities used for portfolio routing.
     fn capabilities(&self) -> Capabilities;
     /// Run until a verdict, cancellation or the deadline. Must return
     /// promptly (well under a second) once `ctx.should_stop()` is true.

@@ -40,8 +40,15 @@ pub fn read_raw(bytes: &[u8]) -> Result<Aig> {
         num(8)?,
         num(9)?,
     );
-    if m != ni + nl + na {
+    let expected_m = ni
+        .checked_add(nl)
+        .and_then(|x| x.checked_add(na))
+        .ok_or_else(|| anyhow!("AIGER header counts overflow u32"))?;
+    if m != expected_m {
         bail!("AIGER header: M must equal I + L + A");
+    }
+    if m.checked_add(1).and_then(|v| v.checked_mul(2)).is_none() {
+        bail!("AIGER header: M too large for 32-bit literal encoding");
     }
     let mut g = Aig::new();
     // Inputs and latches keep their AIGER variable numbers.
@@ -99,8 +106,14 @@ pub fn read_raw(bytes: &[u8]) -> Result<Aig> {
             .collect::<Result<_, _>>()?;
         let own = 2 * (first_latch + k as u32);
         let (next, reset) = if binary {
-            (w[0], w.get(1).copied())
+            let Some(&next) = w.first() else {
+                bail!("empty binary AIGER latch line");
+            };
+            (next, w.get(1).copied())
         } else {
+            if w.len() < 2 {
+                bail!("truncated ASCII AIGER latch line");
+            }
             if w[0] != own {
                 bail!("ASCII AIGER latches must be numbered in order");
             }
@@ -141,21 +154,23 @@ pub fn read_raw(bytes: &[u8]) -> Result<Aig> {
             g.raw_and(w[1], w[2]);
         }
     }
-    // Symbols: i<k> name, l<k> name.
+    // Symbols: i<k> name, l<k> name (UTF-8 safe and bounds-checked).
     while let Ok(line) = r.line() {
         if line.starts_with('c') {
             break;
         }
         if let Some((tag, name)) = line.split_once(' ') {
-            let (kind, idx) = tag.split_at(1);
-            if let Ok(i) = idx.parse::<u32>() {
-                let v = match kind {
-                    "i" => Some(1 + i),
-                    "l" => Some(first_latch + i),
-                    _ => None,
-                };
-                if let Some(v) = v {
-                    g.names.insert(v, name.to_string());
+            let mut chars = tag.chars();
+            if let Some(kind) = chars.next() {
+                if let Ok(i) = chars.as_str().parse::<u32>() {
+                    let v = match kind {
+                        'i' if i < ni => Some(1 + i),
+                        'l' if i < nl => Some(first_latch + i),
+                        _ => None,
+                    };
+                    if let Some(v) = v {
+                        g.names.insert(v, name.to_string());
+                    }
                 }
             }
         }
@@ -184,11 +199,13 @@ pub fn read_raw(bytes: &[u8]) -> Result<Aig> {
     Ok(g)
 }
 
+/// Read an AIGER file from `path`, converting liveness properties to safety.
 pub fn read_file(path: &std::path::Path) -> Result<Aig> {
     let b = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     read(&b).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// Read an AIGER file from `path`, keeping [`Aig::justice`] and [`Aig::fairness`] raw.
 pub fn read_file_raw(path: &std::path::Path) -> Result<Aig> {
     let b = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     read_raw(&b).with_context(|| format!("parsing {}", path.display()))
@@ -217,13 +234,19 @@ impl Reader<'_> {
     }
     fn varint(&mut self) -> Result<u32> {
         let mut x: u32 = 0;
-        let mut shift = 0;
+        let mut shift = 0u32;
         loop {
+            if shift >= 35 {
+                bail!("AIGER varint overflow");
+            }
             let c = *self
                 .b
                 .get(self.pos)
                 .ok_or_else(|| anyhow!("truncated AND section"))?;
             self.pos += 1;
+            if shift == 28 && (c & 0x70) != 0 {
+                bail!("AIGER varint overflow");
+            }
             x |= ((c & 0x7f) as u32) << shift;
             if c & 0x80 == 0 {
                 return Ok(x);
@@ -500,5 +523,22 @@ mod tests {
         let r = read(&write_binary(&lowered)).unwrap();
         assert_eq!(r.latches.len(), 2);
         assert_eq!(r.constraints.len(), 1);
+    }
+
+    #[test]
+    fn malformed_aiger_inputs_return_err_instead_of_panicking() {
+        // Overflowing header counts: M = I + L + A overflows u32.
+        assert!(read(b"aig 1 4294967295 1 0 1\n").is_err());
+        // Empty latch line in binary / truncated latch line in ASCII.
+        assert!(read(b"aig 1 0 1 0 0\n\n").is_err());
+        assert!(read(b"aag 1 0 1 0 0\n2\n").is_err());
+        // Multi-byte UTF-8 symbol tag and out-of-range symbol index do not panic or insert bad var.
+        let utf8_sym = "aag 1 1 0 0 0 1\n2\n2\n\u{00e9}0 bad_utf8\ni99 oob_input\nl0 oob_latch\n";
+        let g = read(utf8_sym.as_bytes()).expect("non-fatal symbol lines parsed safely");
+        assert!(g.names.is_empty());
+        // 6-byte varint overflow in binary AND section.
+        let mut bad_varint = b"aig 3 2 0 0 1\n".to_vec();
+        bad_varint.extend_from_slice(&[0x81, 0x81, 0x81, 0x81, 0x81, 0x01]);
+        assert!(read(&bad_varint).is_err());
     }
 }

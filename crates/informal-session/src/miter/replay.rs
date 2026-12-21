@@ -1,3 +1,5 @@
+//! Miter counterexample VCD replay, filename tag sanitization, and miter unit tests.
+
 /// Sanitizes a miter tag into a safe filename stem matching `crate::trace::file_name`.
 pub fn sanitize_tag(tag: &str) -> String {
     let safe: String = tag

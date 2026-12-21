@@ -1,12 +1,12 @@
-//! informal-ir: the engine-side model IR.
+//! Word-level model IR (`informal-ir`) with lossless Btor2 parsing/printing
+//! and RTL semantic sidecar metadata (`svmeta/v1`).
 //!
-//! Phase 0 keeps the IR a faithful image of Btor2 (word-level transition
-//! systems with bit-vectors and arrays), so any HWMCC model round-trips
-//! losslessly. Later phases lower CIRCT output into this same structure.
-// TODO(D6, Gemini P6): a sidecar InformalSymbolMap from AIG literals to
-// Btor2 nodes and slang scopes, for IC3 with internal signals and
-// sub-instance signal lookup. TODO(D6, Gemini P8): liveness
-// (fair/justice) via liveness-to-safety and k-liveness.
+//! The core IR faithfully mirrors Btor2 (word-level transition systems with
+//! bit-vectors and arrays) so any HWMCC model round-trips losslessly through
+//! [`parse`] and [`print()`]. Higher-level RTL structural hints are carried in
+//! [`SvMeta`] as untrusted advisory metadata.
+
+#![warn(missing_docs)]
 
 pub mod btor2;
 pub mod features;
@@ -27,18 +27,30 @@ pub use svmeta_extract::extract_from_btor2;
 /// A sort: a bit-vector of a given width or an array between two sorts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Sort {
+    /// Fixed-width bit-vector sort of the given bit width.
     BitVec(u32),
-    Array { index: u32, element: u32 },
+    /// Uninterpreted array mapping `index` sort to `element` sort (both sort IDs).
+    Array {
+        /// Sort ID of the array index.
+        index: u32,
+        /// Sort ID of the array element.
+        element: u32,
+    },
 }
 
 macro_rules! ops {
     ($($v:ident => $s:literal),* $(,)?) => {
         /// Every Btor2 operator except `sort`.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-        pub enum Op { $($v),* }
+        pub enum Op {
+            $(#[doc = concat!("Btor2 `", $s, "` operator.")] $v),*
+        }
         impl Op {
+            /// Slice of all Btor2 operators in declaration order.
             pub const ALL: &'static [Op] = &[$(Op::$v),*];
+            /// Canonical lowercase Btor2 keyword for this operator.
             pub fn name(self) -> &'static str { match self { $(Op::$v => $s),* } }
+            /// Parse a canonical Btor2 operator keyword into an [`Op`].
             pub fn from_name(s: &str) -> Option<Op> { match s { $($s => Some(Op::$v),)* _ => None } }
         }
     };
@@ -71,23 +83,33 @@ pub(crate) struct OpShape {
 /// One non-sort Btor2 line. Arguments are signed: `-n` negates node `n`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Line {
+    /// Positive monotonically increasing Btor2 node ID.
     pub id: u32,
+    /// Operator kind on this line.
     pub op: Op,
+    /// Optional sort ID for typed operators.
     pub sort: Option<u32>,
+    /// Signed node ID references (`-n` denotes bitwise negation of node `n`).
     pub args: Vec<i64>,
     /// Literal parameters: constant digits, slice bounds, extension width.
     pub nums: Vec<String>,
+    /// Optional trailing symbolic identifier.
     pub symbol: Option<String>,
 }
 
 /// A model entry in file order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
+    /// Sort declaration line (`<id> sort ...`).
     Sort {
+        /// Positive Btor2 sort ID.
         id: u32,
+        /// Declared sort definition.
         sort: Sort,
+        /// Optional symbolic name for the sort.
         symbol: Option<String>,
     },
+    /// Non-sort operator line.
     Line(Line),
 }
 
@@ -99,14 +121,17 @@ pub struct Model {
 }
 
 impl Model {
+    /// All sort and operator entries in original file order.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
+    /// Largest declared ID in the model, or `None` if empty.
     pub fn last_id(&self) -> Option<u32> {
         self.index.keys().next_back().copied()
     }
 
+    /// Look up a declared [`Sort`] by its Btor2 ID.
     pub fn sort(&self, id: u32) -> Option<Sort> {
         match self.entries.get(*self.index.get(&id)?)? {
             Entry::Sort { sort, .. } => Some(*sort),
@@ -114,6 +139,7 @@ impl Model {
         }
     }
 
+    /// Look up a non-sort [`Line`] by its Btor2 node ID.
     pub fn line(&self, id: u32) -> Option<&Line> {
         match self.entries.get(*self.index.get(&id)?)? {
             Entry::Line(l) => Some(l),
@@ -121,6 +147,7 @@ impl Model {
         }
     }
 
+    /// Iterate over all non-sort operator lines in file order.
     pub fn lines(&self) -> impl Iterator<Item = &Line> {
         self.entries.iter().filter_map(|e| match e {
             Entry::Line(l) => Some(l),

@@ -9,6 +9,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { backend, type AiStatus, type DesignInfo as DesignInfoData, type EffortLevel, EngineLine, Flavor, type FormalLintFindingView, type FormalQuickFixView, type GuiRequest, type GuiState, type OrchestrationMode, ProveProgress, Reply, type SchematicGraphView, SessionView, type WhyCexReport } from "./backend";
 import { mcpTraceToVcdText, type McpTracePayload } from "./mcpTrace";
 import { llmLabel, llmTip, prefill, tclWord, type InputMode, type LlmProviderEntry, type LlmStatus } from "./ask";
+import { escapeXml } from "./utils";
 import {
   anyTraceOf, clock, designScopes, OPTIONAL_COLS, phaseLabel, SURFER_MISSING, isProveCmd, parsePorts, STATUS_LABEL, sourceFile, sourceLine, traceOf, witnessTraceOf, withProgress,
   type BottomTab, type Center, type ColKey, type LeftTab, type LogEvent, type LogLine, type StatusFilter, type ViewStatus,
@@ -106,7 +107,29 @@ export default function App() {
   const provingRef = useRef(false);
   const [progress, setProgress] = useState<ProveProgress | null>(null);
   const [stopping, setStopping] = useState(false);
-  const [log, setLog] = useState<LogLine[]>([]);
+  const [log, setLogRaw] = useState<LogLine[]>([]);
+  const setLog = useCallback((updater: React.SetStateAction<LogLine[]>) => {
+    setLogRaw((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      return next.length > LOG_CAP ? next.slice(next.length - LOG_CAP) : next;
+    });
+  }, []);
+  const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const scheduleTimer = useCallback((fn: () => void, ms: number) => {
+    const h = setTimeout(() => {
+      timersRef.current.delete(h);
+      fn();
+    }, ms);
+    timersRef.current.add(h);
+    return h;
+  }, []);
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const h of timers) clearTimeout(h);
+      timers.clear();
+    };
+  }, []);
   const [events, setEvents] = useState<LogEvent[]>([]);
   // Raw engine output for the Log tab, newest last, capped at LOG_CAP lines.
   const [engineLog, setEngineLog] = useState<{ lines: EngineLine[]; dropped: number }>({ lines: [], dropped: 0 });
@@ -584,8 +607,8 @@ export default function App() {
     },
     [selected, statusFilter, taskFilter, filter, allProps, tasks],
   );
-  // Braces keep Tcl from reading `gen[0].p` as a command substitution.
-  const proveOne = (n: string) => (flavor === "jg" ? `prove -property ${tclWord(n)}` : `check_fv -property {${n}}`);
+  // Quoting keeps Tcl from reading `gen[0].p` or braces as command substitution.
+  const proveOne = (n: string) => (flavor === "jg" ? `prove -property ${tclWord(n)}` : `check_fv -property ${tclWord(n)}`);
   // The source view follows the selected property's own file (its script
   // line, or RTL for SVA in the design); the top file otherwise.
   // In CEX Debug, Tcl-defined properties auto-pivot to the primary RTL `.sv`
@@ -702,6 +725,7 @@ export default function App() {
   }, [selected, traceName, currentTrace]);
   // Load waveform using streamed FST windows for deep traces (> 512 cycles) or
   // binary IFTR stream (FST-backed on disk) without double-loading VCD text.
+  const traceDepth = traceProp?.status.depth;
   useEffect(() => {
     if (!tracePath) return;
     let live = true;
@@ -719,7 +743,7 @@ export default function App() {
         if (meta && meta.frames > STREAM_THRESHOLD_FRAMES) {
           const store = new WindowedTraceStore(meta);
           traceStoreRef.current = { path: tracePath, store };
-          const anchor = Math.max(0, Math.min(meta.frames - 1, traceProp?.status.depth ?? meta.frames - 1));
+          const anchor = Math.max(0, Math.min(meta.frames - 1, traceDepth ?? meta.frames - 1));
           const initial = store.nextMissingChunk(Math.max(0, anchor - 128), Math.min(meta.frames - 1, anchor + 64));
           if (initial) {
             const winBytes = await backend.readTraceWindow(tracePath, initial.first, initial.last);
@@ -761,7 +785,7 @@ export default function App() {
     return () => {
       live = false;
     };
-  }, [tracePath, traceName]);
+  }, [tracePath, traceName, traceDepth]);
 
   const requestTraceWindow = useCallback((first: number, last: number) => {
     const cur = traceStoreRef.current;
@@ -960,7 +984,10 @@ export default function App() {
         setSchematicGraph(sc as unknown as SchematicGraphView);
         setCenter("schematic");
       } else {
-        void backend.snapshot().then((r) => r.session && setSession(r.session));
+        void backend
+          .snapshot()
+          .then((r) => r.session && setSession(r.session))
+          .catch(() => {});
       }
     });
   }, [setCenter, setSchematicTarget]);
@@ -1165,21 +1192,32 @@ export default function App() {
   // An action is answered with the window's state once the views have
   // settled on it, or with the reason it could not be done. Each one is
   // noted in Messages, so the person sees what moved their window.
-  const guiDone = useCallback((id: number, what: string, error?: string) => {
-    setEvents((e) => [...e, { at: new Date(), cmd: `AI window: ${what}`, ok: !error, ms: 0, summary: error ?? "" }]);
-    if (error) backend.aiGuiDone(id, null, error).catch(() => {});
-    else setTimeout(() => backend.aiGuiDone(id, guiNow.current).catch(() => {}), 60);
-  }, []);
+  const guiDone = useCallback(
+    (id: number, what: string, error?: string) => {
+      setEvents((e) => [...e, { at: new Date(), cmd: `AI window: ${what}`, ok: !error, ms: 0, summary: error ?? "" }]);
+      if (error) backend.aiGuiDone(id, null, error).catch(() => {});
+      else scheduleTimer(() => backend.aiGuiDone(id, guiNow.current).catch(() => {}), 60);
+    },
+    [scheduleTimer],
+  );
   // Waiting for a trace to load (open_trace / present_cex), and signals still to add.
   const guiTrace = useRef<{ id: number; path: string; what: string; capture?: boolean } | null>(null);
   const guiAdd = useRef<{ id: number; left: string[]; missing: string[]; what: string } | null>(null);
+  const queueGuiTrace = useCallback(
+    (next: { id: number; path: string; what: string; capture?: boolean }) => {
+      const prev = guiTrace.current;
+      if (prev) guiDone(prev.id, prev.what, "superseded by a newer trace request");
+      guiTrace.current = next;
+    },
+    [guiDone],
+  );
   const traceLoaded = Boolean(trace && (trace.text !== null || trace.binary !== null || trace.streamedVcd));
   useEffect(() => {
     const w = guiTrace.current;
     if (!w || trace?.path !== w.path || (!traceLoaded && !trace.error)) return;
     guiTrace.current = null;
     if (w.capture && !trace.error) {
-      setTimeout(() => {
+      scheduleTimer(() => {
         const svg = traceSvgCaptureRef.current?.() ?? null;
         if (svg) setLastCapture({ target: "trace", format: "svg", svg, captured_at: new Date().toISOString() });
         guiDone(w.id, w.what);
@@ -1187,7 +1225,7 @@ export default function App() {
       return;
     }
     guiDone(w.id, w.what, trace.error ?? undefined);
-  }, [trace, traceLoaded, guiDone, setLastCapture]);
+  }, [trace, traceLoaded, guiDone, scheduleTimer, setLastCapture]);
   const guiAct = useRef<(r: GuiRequest) => void>(() => {});
   guiAct.current = ({ id, action: a }) => {
     markAgentDriven();
@@ -1206,7 +1244,7 @@ export default function App() {
       openTrace(a.name);
       if (a.frame != null) setCursorReq((r) => ({ cycle: a.frame as number, n: (r?.n ?? 0) + 1 }));
       if (trace?.path === path && traceLoaded) return guiDone(id, what);
-      guiTrace.current = { id, path, what };
+      queueGuiTrace({ id, path, what });
       return;
     }
     if (a.action === "add_signals") {
@@ -1375,7 +1413,7 @@ export default function App() {
       }
       if (trace?.path === path && traceLoaded) {
         if (a.capture) {
-          setTimeout(() => {
+          scheduleTimer(() => {
             const svg = traceSvgCaptureRef.current?.() ?? null;
             if (svg) setLastCapture({ target: "trace", format: "svg", svg, captured_at: new Date().toISOString() });
             guiDone(id, what);
@@ -1384,7 +1422,7 @@ export default function App() {
         }
         return guiDone(id, what);
       }
-      guiTrace.current = { id, path, what, capture: Boolean(a.capture) };
+      queueGuiTrace({ id, path, what, capture: Boolean(a.capture) });
       return;
     }
     if (a.action === "capture_view") {
@@ -1405,7 +1443,7 @@ export default function App() {
       const fallbackSvg =
         traceSvgCaptureRef.current?.() ??
         schemSvgCaptureRef.current?.() ??
-        `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="80"><rect width="480" height="80" fill="${pal.surface}"/><text x="16" y="44" fill="${pal.text}" font-family="monospace" font-size="13">InFormal window: ${allProps.length} properties (${selected ?? "none selected"})</text></svg>`;
+        `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="80"><rect width="480" height="80" fill="${pal.surface}"/><text x="16" y="44" fill="${pal.text}" font-family="monospace" font-size="13">InFormal window: ${allProps.length} properties (${escapeXml(selected ?? "none selected")})</text></svg>`;
       setLastCapture({ target: "window", format: "svg", svg: fallbackSvg, captured_at: new Date().toISOString() });
       return guiDone(id, "capture window SVG");
     }
@@ -1575,11 +1613,16 @@ export default function App() {
     setSelected(n);
     setBottomTab("details");
   };
-  const copy = (text: string, what: string) =>
+  const copy = (text: string, what: string) => {
+    if (!navigator.clipboard?.writeText) {
+      setLog((l) => [...l, { kind: "err", text: "copy failed: clipboard unavailable" }]);
+      return;
+    }
     navigator.clipboard
       .writeText(text)
       .then(() => setEvents((e) => [...e, { at: new Date(), cmd: "copy", ok: true, ms: 0, summary: `Copied ${what}` }]))
       .catch((err) => setLog((l) => [...l, { kind: "err", text: `copy failed: ${err}` }]));
+  };
   const toggleCmd = (p: { name: string; kind: "assert" | "assume" | "cover"; enabled: boolean }) =>
     propertyToggleCmd(p, flavor);
 
@@ -1734,15 +1777,22 @@ export default function App() {
     : [];
 
   // Splitters: drag, arrow keys (16px steps), double-click to reset.
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
   const drag = (e: React.PointerEvent, onMove: (ev: PointerEvent) => void) => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     const move = (ev: PointerEvent) => onMove(ev);
-    const up = () => {
+    const end = () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      if (dragCleanupRef.current === end) dragCleanupRef.current = null;
     };
+    dragCleanupRef.current = end;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   };
   const startResize = (e: React.PointerEvent) => {
     const y0 = e.clientY;

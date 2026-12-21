@@ -31,11 +31,16 @@ use std::time::Duration;
 
 static PC_SEQ: AtomicUsize = AtomicUsize::new(0);
 
+/// Minimal proof-core summary for a proven assertion or unreachable cover.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ProofCore {
+    /// State register symbols in the tight backward support cone.
     pub states: Vec<String>,
+    /// Primary input symbols in the tight backward support cone.
     pub inputs: Vec<String>,
+    /// Named assumptions required to preserve the proof.
     pub needed_assumptions: Vec<String>,
+    /// Named assumptions that were pruned without invalidating the proof.
     pub unused_assumptions: Vec<String>,
 }
 
@@ -300,6 +305,8 @@ fn prioritize_winner(
     }
 }
 
+/// Computes the minimal [`ProofCore`] (needed/unused assumptions and tight
+/// state/input cone) for property `prop_idx` in session `s`.
 pub fn compute_proof_core(s: &Session, prop_idx: usize) -> Result<ProofCore, String> {
     let p = s
         .props

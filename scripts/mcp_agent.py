@@ -16,7 +16,9 @@ the tool call, the reply), for measuring how a model uses the interface.
 This is a reference client and a way to try a model, not an evaluation
 harness: it has no sandbox and checks no answer.
 """
+
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -41,12 +43,14 @@ class Server:
     """`informal mcp` as a child process."""
 
     def __init__(self, binary, args):
+        """Spawn the `informal mcp` subprocess over stdio pipes."""
         self.proc = subprocess.Popen(
             [binary, "mcp", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
         self.next = 0
 
     def request(self, method, params=None):
+        """Send one JSON-RPC request and block for the matching reply."""
         self.next += 1
         msg = {"jsonrpc": "2.0", "id": self.next, "method": method, "params": params or {}}
         self.proc.stdin.write(json.dumps(msg) + "\n")
@@ -62,13 +66,27 @@ class Server:
                 return reply["result"]
 
     def call(self, name, arguments):
-        """A tool's reply as (JSON text, failed)."""
+        """Return a tool's reply as `(json_text, failed)`."""
         r = self.request("tools/call", {"name": name, "arguments": arguments})
         return r["content"][0]["text"], bool(r.get("isError"))
 
+    def close(self):
+        """Close stdin and cleanly wait for or terminate the MCP server subprocess."""
+        if self.proc.stdin and not self.proc.stdin.closed:
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
 
 def describe(tool):
-    """One tool for the prompt: name, arguments, what it does."""
+    """Format one MCP tool descriptor for the system prompt."""
     props = tool["inputSchema"].get("properties", {})
     required = tool["inputSchema"].get("required", [])
     args = []
@@ -83,6 +101,7 @@ def describe(tool):
 
 
 def chat(url, key, model, messages, temperature):
+    """Send one OpenAI-compatible chat completion request and return text + usage."""
     body = {
         "model": model,
         "messages": messages,
@@ -100,6 +119,7 @@ def chat(url, key, model, messages, temperature):
 
 
 def main():
+    """Run the reference MCP agent loop from CLI arguments."""
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("task")
     p.add_argument("--binary", default="target/release/informal")
@@ -111,50 +131,74 @@ def main():
     p.add_argument("--api-key-env", default="")
     p.add_argument("--temperature", type=float, default=0.2)
     p.add_argument("--max-steps", type=int, default=16)
-    p.add_argument("--max-reply", type=int, default=6000, help="characters of a tool reply shown to the model")
+    p.add_argument(
+        "--max-reply",
+        type=int,
+        default=6000,
+        help="characters of a tool reply shown to the model",
+    )
     p.add_argument("--log", help="write one JSON line per step here")
     a = p.parse_args()
 
     server = Server(a.binary, ["--mode", a.mode, "--root", a.root, "--workdir", a.workdir])
-    init = server.request("initialize", {"protocolVersion": "2025-06-18"})
-    tools = server.request("tools/list")["tools"]
-    system = SYSTEM % (init.get("instructions", ""), "\n".join(describe(t) for t in tools))
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": a.task}]
-    key = os.environ.get(a.api_key_env, "") if a.api_key_env else ""
-    log = open(a.log, "w") if a.log else None
     tokens = 0
     answer = None
-    for step in range(1, a.max_steps + 1):
-        text, usage = chat(a.base_url, key, a.model, messages, a.temperature)
-        tokens += usage.get("total_tokens", 0)
-        messages.append({"role": "assistant", "content": text})
-        record = {"step": step, "model": text}
-        try:
-            said = json.loads(text)
-        except json.JSONDecodeError:
-            said = None
-        if isinstance(said, dict) and "answer" in said:
-            answer = said["answer"]
-            record["answer"] = answer
-        elif isinstance(said, dict) and isinstance(said.get("tool"), str):
-            reply, failed = server.call(said["tool"], said.get("arguments") or {})
-            record.update(tool=said["tool"], arguments=said.get("arguments"), failed=failed, reply=reply)
-            print(f"[{step}] {said['tool']} {json.dumps(said.get('arguments') or {})}"
-                  f"{' -> error' if failed else ''}", file=sys.stderr)
-            if len(reply) > a.max_reply:
-                reply = reply[: a.max_reply] + " ... (cut: ask for less at a time)"
-            messages.append({"role": "user", "content": f"Reply of {said['tool']}:\n{reply}"})
-        else:
-            record["failed"] = True
-            messages.append({"role": "user", "content": 'Not understood. Answer with one JSON object: '
-                             '{"tool": ..., "arguments": {...}} or {"answer": ...}.'})
-        if log:
-            log.write(json.dumps(record) + "\n")
-            log.flush()
-        if answer is not None:
-            break
-    server.proc.stdin.close()
-    server.proc.wait()
+    step = 0
+    try:
+        init = server.request("initialize", {"protocolVersion": "2025-06-18"})
+        tools = server.request("tools/list")["tools"]
+        system = SYSTEM % (init.get("instructions", ""), "\n".join(describe(t) for t in tools))
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": a.task}]
+        key = os.environ.get(a.api_key_env, "") if a.api_key_env else ""
+        log_ctx = open(a.log, "w", encoding="utf-8") if a.log else contextlib.nullcontext()
+        with log_ctx as log:
+            for step in range(1, a.max_steps + 1):
+                text, usage = chat(a.base_url, key, a.model, messages, a.temperature)
+                tokens += usage.get("total_tokens", 0)
+                messages.append({"role": "assistant", "content": text})
+                record = {"step": step, "model": text}
+                try:
+                    said = json.loads(text)
+                except json.JSONDecodeError:
+                    said = None
+                if isinstance(said, dict) and "answer" in said:
+                    answer = said["answer"]
+                    record["answer"] = answer
+                elif isinstance(said, dict) and isinstance(said.get("tool"), str):
+                    reply, failed = server.call(said["tool"], said.get("arguments") or {})
+                    record.update(
+                        tool=said["tool"],
+                        arguments=said.get("arguments"),
+                        failed=failed,
+                        reply=reply,
+                    )
+                    args_str = json.dumps(said.get("arguments") or {})
+                    suffix = " -> error" if failed else ""
+                    print(f"[{step}] {said['tool']} {args_str}{suffix}", file=sys.stderr)
+                    if len(reply) > a.max_reply:
+                        reply = reply[: a.max_reply] + " ... (cut: ask for less at a time)"
+                    messages.append(
+                        {"role": "user", "content": f"Reply of {said['tool']}:\n{reply}"}
+                    )
+                else:
+                    record["failed"] = True
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Not understood. Answer with one JSON object: "
+                                '{"tool": ..., "arguments": {...}} or {"answer": ...}.'
+                            ),
+                        }
+                    )
+                if log:
+                    log.write(json.dumps(record) + "\n")
+                    log.flush()
+                if answer is not None:
+                    break
+    finally:
+        server.close()
+
     print(f"steps: {step}, tokens: {tokens}", file=sys.stderr)
     if answer is None:
         sys.exit(f"no answer in {a.max_steps} steps")

@@ -7,38 +7,64 @@
 
 use thiserror::Error;
 
+/// Error returned while reading or parsing a Liberty (`.lib`) file.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum LibertyError {
+    /// Filesystem I/O failure when reading a `.lib` file.
     #[error("read_liberty: I/O error on `{file}`: {message}")]
-    Io { file: String, message: String },
+    Io {
+        /// Path of the file being read.
+        file: String,
+        /// Underlying OS error message.
+        message: String,
+    },
+    /// Lexical or grammatical syntax error inside a `.lib` file.
     #[error("read_liberty: syntax error at {file}:{line}: {message}")]
     Syntax {
+        /// Path or logical name of the Liberty source.
         file: String,
+        /// 1-based line number where the error occurred.
         line: usize,
+        /// Human-readable description of the syntax error.
         message: String,
     },
 }
 
+/// Lexical token kind produced by [`Lexer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokKind<'a> {
+    /// Left parenthesis `(`.
     LParen,
+    /// Right parenthesis `)`.
     RParen,
+    /// Left brace `{`.
     LBrace,
+    /// Right brace `}`.
     RBrace,
+    /// Colon `:`.
     Colon,
+    /// Semicolon `;`.
     Semi,
+    /// Comma `,`.
     Comma,
+    /// Double-quoted string literal with escapes resolved.
     Quoted(String),
+    /// Unquoted identifier, number, or keyword slice.
     Atom(&'a str),
+    /// End of input stream.
     Eof,
 }
 
+/// A single Liberty token annotated with its 1-based source line number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tok<'a> {
+    /// Token variant and payload.
     pub kind: TokKind<'a>,
+    /// 1-based line number in the source file.
     pub line: usize,
 }
 
+/// Streaming lexer over a Liberty `.lib` text slice.
 pub struct Lexer<'a> {
     file: String,
     src: &'a str,
@@ -49,6 +75,7 @@ pub struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
+    /// Creates a new lexer for `src`, attributing diagnostics to `file`.
     pub fn new(src: &'a str, file: impl Into<String>) -> Self {
         Self {
             file: file.into(),
@@ -60,14 +87,17 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Returns the source file name associated with this lexer.
     pub fn file(&self) -> &str {
         &self.file
     }
 
+    /// Returns the 1-based line number of the next token (or current cursor).
     pub fn line(&self) -> usize {
         self.peeked.as_ref().map_or(self.line, |t| t.line)
     }
 
+    /// Constructs a [`LibertyError::Syntax`] at `line` with `message`.
     pub fn err(&self, line: usize, message: impl Into<String>) -> LibertyError {
         LibertyError::Syntax {
             file: self.file.clone(),
@@ -76,6 +106,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Peeks at the next token without consuming it.
     pub fn peek(&mut self) -> Result<&Tok<'a>, LibertyError> {
         if self.peeked.is_none() {
             let tok = self.scan_token()?;
@@ -84,6 +115,7 @@ impl<'a> Lexer<'a> {
         Ok(self.peeked.as_ref().unwrap())
     }
 
+    /// Consumes and returns the next token.
     pub fn next_tok(&mut self) -> Result<Tok<'a>, LibertyError> {
         if let Some(tok) = self.peeked.take() {
             return Ok(tok);
@@ -91,6 +123,7 @@ impl<'a> Lexer<'a> {
         self.scan_token()
     }
 
+    /// Consumes a `(` token and returns its 1-based line number.
     pub fn expect_lparen(&mut self) -> Result<usize, LibertyError> {
         let tok = self.next_tok()?;
         match tok.kind {
@@ -102,6 +135,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Consumes a `)` token and returns its 1-based line number.
     pub fn expect_rparen(&mut self) -> Result<usize, LibertyError> {
         let tok = self.next_tok()?;
         match tok.kind {
@@ -113,6 +147,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Consumes a `{` token and returns its 1-based line number.
     pub fn expect_lbrace(&mut self) -> Result<usize, LibertyError> {
         let tok = self.next_tok()?;
         match tok.kind {
@@ -339,19 +374,19 @@ impl<'a> Lexer<'a> {
                 b'\\' => {
                     self.pos += 1;
                     if self.pos < self.bytes.len() {
-                        let esc = self.bytes[self.pos];
-                        if esc == b'\n' {
+                        if self.bytes[self.pos] == b'\n' {
                             self.line += 1;
-                        } else if esc == b'\r'
+                            self.pos += 1;
+                        } else if self.bytes[self.pos] == b'\r'
                             && self.pos + 1 < self.bytes.len()
                             && self.bytes[self.pos + 1] == b'\n'
                         {
-                            self.pos += 1;
                             self.line += 1;
-                        } else {
-                            out.push(esc as char);
+                            self.pos += 2;
+                        } else if let Some(ch) = self.src[self.pos..].chars().next() {
+                            out.push(ch);
+                            self.pos += ch.len_utf8();
                         }
-                        self.pos += 1;
                     }
                 }
                 b'"' => {
@@ -378,6 +413,7 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// Formats a human-readable description of `k` for diagnostic messages.
 pub fn tok_desc(k: &TokKind<'_>) -> String {
     match k {
         TokKind::LParen => "`(`".into(),
@@ -390,5 +426,18 @@ pub fn tok_desc(k: &TokKind<'_>) -> String {
         TokKind::Quoted(s) => format!("\"{s}\""),
         TokKind::Atom(s) => format!("`{s}`"),
         TokKind::Eof => "end of file".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_string_handles_escaped_multibyte_utf8() {
+        let src = "\"prefix\\é_\\α\\€_suffix\"";
+        let mut lex = Lexer::new(src, "utf8.lib");
+        let tok = lex.next_tok().expect("lex utf8 string");
+        assert_eq!(tok.kind, TokKind::Quoted("prefixé_α€_suffix".into()));
     }
 }

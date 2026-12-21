@@ -1,129 +1,45 @@
+//! VCD trace decoding and target resolution for FPV, SEC, X-propagation, and SPV
+//! counterexample slicing.
+
 use crate::session::{Session, Status};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct ParsedVcd {
     pub(super) frames: usize,
-    /// Map from full VCD signal name -> per-frame LSB-first bits.
-    pub(super) by_name: HashMap<String, Vec<Vec<bool>>>,
+    /// Map from full VCD signal name -> per-frame LSB-first 4-state bits
+    /// (`Some(true)` = 1, `Some(false)` = 0, `None` = x/z).
+    pub(super) by_name: HashMap<String, Vec<Vec<Option<bool>>>>,
     pub(super) clocks: HashSet<String>,
 }
 
 pub(super) fn parse_vcd_bits(vcd_text: &str) -> Result<ParsedVcd, String> {
-    let mut scope: Vec<&str> = Vec::new();
-    let mut names: Vec<String> = Vec::new();
-    let mut widths: Vec<usize> = Vec::new();
-    let mut by_code: HashMap<&str, usize> = HashMap::new();
-    let mut clocks: HashSet<String> = HashSet::new();
-    let mut declared_frames: Option<usize> = None;
-
-    let mut lines = vcd_text.lines();
-    for line in lines.by_ref() {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        match w.first().copied() {
-            Some("$comment") => {
-                let body = w[1..w.len().saturating_sub(1)].join(" ");
-                if let Some(rest) = body.strip_prefix("informal trace of ") {
-                    let count = rest.rsplit(": ").next().unwrap_or("");
-                    declared_frames = count.split(' ').next().and_then(|n| n.parse().ok());
-                }
-            }
-            Some("$scope") => scope.push(w.get(2).copied().unwrap_or("")),
-            Some("$upscope") => {
-                scope.pop();
-            }
-            Some("$var") if w.len() >= 6 => {
-                let width: usize = w[2].parse().map_err(|_| format!("bad $var line: {line}"))?;
-                let full = scope
-                    .iter()
-                    .chain([&w[4]])
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(".");
-                if names.is_empty() {
-                    clocks.insert(full.clone());
-                }
-                by_code.insert(w[3], names.len());
-                names.push(full);
-                widths.push(width);
-            }
-            Some("$enddefinitions") => break,
-            _ => {}
+    let parsed = informal_trace::vcd::parse_vcd(vcd_text)?;
+    let frames = parsed.frames;
+    let mut by_name = HashMap::with_capacity(parsed.signals.len());
+    let mut clocks = HashSet::new();
+    for sig in &parsed.signals {
+        if sig.clock {
+            clocks.insert(sig.name.clone());
         }
-    }
-
-    let mut changes: Vec<(usize, usize, String)> = Vec::new();
-    let mut cur_frame: Option<usize> = None;
-    let mut max_frame = 0usize;
-    for line in lines {
-        let l = line.trim();
-        if l.is_empty() || l.starts_with('$') {
-            continue;
-        }
-        if let Some(ts) = l.strip_prefix('#') {
-            if let Ok(t) = ts.parse::<usize>() {
-                if t % 10 == 0 {
-                    cur_frame = Some(t / 10);
-                } else {
-                    cur_frame = None;
-                }
-            }
-            continue;
-        }
-        let Some(f) = cur_frame else { continue };
-        if let Some(rest) = l.strip_prefix('b').or_else(|| l.strip_prefix('B')) {
-            if let Some((bits, code)) = rest.split_once(' ') {
-                if let Some(&idx) = by_code.get(code.trim()) {
-                    changes.push((f, idx, bits.to_string()));
-                    max_frame = max_frame.max(f);
-                }
-            }
-        } else {
-            let mut chars = l.chars();
-            if let Some(bch) = chars.next() {
-                let code = chars.as_str().trim();
-                if let Some(&idx) = by_code.get(code) {
-                    changes.push((f, idx, bch.to_string()));
-                    max_frame = max_frame.max(f);
-                }
-            }
-        }
-    }
-
-    let total_frames = declared_frames.unwrap_or(max_frame + 1).max(max_frame + 1);
-    let mut history: Vec<Vec<Vec<bool>>> = widths
-        .iter()
-        .map(|&w| vec![vec![false; w.max(1)]; total_frames])
-        .collect();
-    let mut cur: Vec<Vec<bool>> = widths.iter().map(|&w| vec![false; w.max(1)]).collect();
-    let mut ptr = 0usize;
-    for f in 0..total_frames {
-        while ptr < changes.len() && changes[ptr].0 == f {
-            let (_, idx, ref msb_str) = changes[ptr];
-            cur[idx] = msb_str_to_lsb(msb_str, widths[idx].max(1));
-            ptr += 1;
-        }
-        for (hist_sig, cur_sig) in history.iter_mut().zip(&cur) {
-            hist_sig[f] = cur_sig.clone();
-        }
-    }
-
-    let mut by_name = HashMap::with_capacity(names.len());
-    for (name, hist) in names.into_iter().zip(history) {
-        by_name.insert(name, hist);
+        by_name.insert(sig.name.clone(), sig.expand_bits_4state(frames));
     }
     Ok(ParsedVcd {
-        frames: total_frames,
+        frames,
         by_name,
         clocks,
     })
 }
 
-pub(super) fn msb_str_to_lsb(msb: &str, width: usize) -> Vec<bool> {
-    let mut out = vec![false; width];
+pub(super) fn msb_str_to_lsb(msb: &str, width: usize) -> Vec<Option<bool>> {
+    let mut out = vec![Some(false); width];
     let bytes = msb.as_bytes();
     for (bit_pos, slot) in out.iter_mut().enumerate() {
         if bit_pos < bytes.len() {
-            *slot = bytes[bytes.len() - 1 - bit_pos] == b'1';
+            *slot = match bytes[bytes.len() - 1 - bit_pos] {
+                b'1' => Some(true),
+                b'0' => Some(false),
+                _ => None,
+            };
         }
     }
     out
@@ -141,7 +57,7 @@ pub(super) fn lookup_vcd<'a>(
     vcd: &'a ParsedVcd,
     sym: &str,
     top_prefix: &str,
-) -> Option<&'a Vec<Vec<bool>>> {
+) -> Option<&'a Vec<Vec<Option<bool>>>> {
     let leaf = sym.rsplit('.').next().unwrap_or(sym);
     vcd.by_name
         .get(sym)
@@ -285,4 +201,193 @@ pub(super) fn resolve_spv_target(s: &Session, key: &str) -> Option<Result<Resolv
     };
     let (trace_btor, plain_btor) = btor_paths_from_trace(&s.workdir, tp);
     Some(Ok((r.name.clone(), st, tp.clone(), trace_btor, plain_btor)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::why_cex::slice::analyze_model_and_vcd;
+
+    #[test]
+    fn parse_vcd_bits_preserves_xz_as_none_and_sorts_unsorted_frames() {
+        let vcd = "\
+$comment informal trace of p_xz: 4 cycles $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var reg 1 \" flag $end
+$var reg 4 # bus [3:0] $end
+$upscope $end
+$enddefinitions $end
+#30
+1\"
+b1010 #
+#10
+Z\"
+bz1 #
+#0
+x\"
+bx #
+#20
+0\"
+b1x0z #
+";
+        let parsed = parse_vcd_bits(vcd).expect("parse vcd");
+        assert_eq!(parsed.frames, 4);
+        assert!(parsed.clocks.contains("top.clk"));
+
+        let flag = parsed.by_name.get("top.flag").expect("top.flag");
+        assert_eq!(
+            flag,
+            &vec![
+                vec![None],        // frame 0: x
+                vec![None],        // frame 1: Z
+                vec![Some(false)], // frame 2: 0
+                vec![Some(true)],  // frame 3: 1
+            ]
+        );
+
+        // LSB-first bit vectors with IEEE 1364 left-extension for x/z.
+        let bus = parsed.by_name.get("top.bus").expect("top.bus");
+        assert_eq!(
+            bus,
+            &vec![
+                vec![None, None, None, None],                           // frame 0: xxxx
+                vec![Some(true), None, None, None],                     // frame 1: zzz1
+                vec![None, Some(false), None, Some(true)],              // frame 2: 1x0z
+                vec![Some(false), Some(true), Some(false), Some(true)], // frame 3: 1010
+            ]
+        );
+    }
+
+    #[test]
+    fn slice_preserves_unknown_mux_select_and_handles_unsorted_vcd() {
+        // Ite mux: `sel ? arm_t : arm_f`, combined with `redor(data_x)` into `bad`.
+        // When `sel` is `x` (None), it must NOT be treated as `false` (which would prune `arm_t`),
+        // and multi-bit `data_x` (`1x0z`) must format with `x` bits preserved.
+        let btor = "\
+1 sort bitvec 1
+2 sort bitvec 4
+3 input 1 clk
+4 input 1 sel
+5 input 1 arm_t
+6 input 1 arm_f
+7 input 2 data_x
+8 ite 1 4 5 6
+9 redor 1 7
+10 and 1 8 9
+11 bad 10 p_mux
+";
+        let vcd_unsorted = "\
+$comment informal trace of p_mux: 2 cycles $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var wire 1 \" sel $end
+$var wire 1 # arm_t $end
+$var wire 1 $ arm_f $end
+$var wire 4 % data_x [3:0] $end
+$upscope $end
+$enddefinitions $end
+#10
+1!
+x\"
+1#
+1$
+b1x0z %
+#0
+1!
+0\"
+0#
+0$
+b0000 %
+";
+        let parsed = parse_vcd_bits(vcd_unsorted).expect("parse unsorted vcd");
+        let model = informal_ir::parse(btor).expect("parse btor");
+        let status = Status::Cex {
+            engine: "bmc".into(),
+            depth: Some(1),
+            ms: 1,
+        };
+        let rep = analyze_model_and_vcd(
+            "p_mux",
+            &status,
+            &model,
+            &parsed,
+            &HashMap::new(),
+            "top",
+            64,
+        )
+        .expect("analyze model");
+
+        // Because frame 1 has sel=x, arm_t=1, arm_f=1 and data_x=1x0z (redor=1),
+        // 4-state evaluation triggers `bad` at frame 1 (not frame 0, even though #10 appeared first).
+        assert_eq!(rep.failure_frame, 1);
+        // Both arms must stay in the active slice when `sel` is unknown (`x`),
+        // proving `x` was not silently coerced to `false`.
+        assert!(rep.active_signals.contains(&"sel".to_string()));
+        assert!(rep.active_signals.contains(&"arm_t".to_string()));
+        assert!(rep.active_signals.contains(&"arm_f".to_string()));
+        assert!(rep.active_signals.contains(&"data_x".to_string()));
+        let sel_ev = rep
+            .events
+            .iter()
+            .find(|e| e.signal == "sel" && e.frame == 1)
+            .expect("sel event at failure frame");
+        assert_eq!(sel_ev.value, "1'bx");
+        let data_ev = rep
+            .events
+            .iter()
+            .find(|e| e.signal == "data_x" && e.frame == 1)
+            .expect("data_x event at failure frame");
+        assert_eq!(data_ev.value, "4'b1x0x");
+    }
+
+    #[test]
+    fn slice_prunes_inactive_mux_arm_when_select_is_known_false() {
+        let btor = "\
+1 sort bitvec 1
+2 input 1 clk
+3 input 1 sel
+4 input 1 arm_t
+5 input 1 arm_f
+6 ite 1 3 4 5
+7 bad 6 p_mux_known
+";
+        let vcd = "\
+$comment informal trace of p_mux_known: 1 cycles $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var wire 1 \" sel $end
+$var wire 1 # arm_t $end
+$var wire 1 $ arm_f $end
+$upscope $end
+$enddefinitions $end
+#0
+1!
+0\"
+1#
+1$
+";
+        let parsed = parse_vcd_bits(vcd).expect("parse vcd");
+        let model = informal_ir::parse(btor).expect("parse btor");
+        let status = Status::Cex {
+            engine: "bmc".into(),
+            depth: Some(0),
+            ms: 1,
+        };
+        let rep = analyze_model_and_vcd(
+            "p_mux_known",
+            &status,
+            &model,
+            &parsed,
+            &HashMap::new(),
+            "top",
+            64,
+        )
+        .expect("analyze model");
+
+        assert_eq!(rep.failure_frame, 0);
+        assert!(rep.active_signals.contains(&"sel".to_string()));
+        assert!(rep.active_signals.contains(&"arm_f".to_string()));
+        assert!(!rep.active_signals.contains(&"arm_t".to_string()));
+    }
 }

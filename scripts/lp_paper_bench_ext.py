@@ -12,19 +12,18 @@ import argparse
 import csv
 import json
 import os
-import platform
 import re
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lp_paper_common import ROOT, collect_env, run_cmd_timed as run_cmd  # noqa: E402
+
 sys.path.insert(0, str(ROOT / "tests/lp_e2e"))
 
 from lib.fixtures_gen import (  # noqa: E402
@@ -36,36 +35,6 @@ from lib.fixtures_gen import (  # noqa: E402
 )
 
 
-def run_cmd(
-    cmd: list[str],
-    *,
-    env: dict[str, str] | None = None,
-    cwd: Path = ROOT,
-    timeout_s: float = 180.0,
-) -> tuple[str, str, float, int]:
-    t0 = time.perf_counter()
-    if sys.platform == "darwin":
-        full_cmd = ["/usr/bin/time", "-l", *cmd]
-    else:
-        full_cmd = cmd
-    res = subprocess.run(
-        full_cmd,
-        cwd=cwd,
-        env=env,
-        check=True,
-        text=True,
-        capture_output=True,
-        timeout=timeout_s,
-    )
-    wall_ms = (time.perf_counter() - t0) * 1000.0
-    peak_rss_kb = 0
-    if sys.platform == "darwin":
-        m = re.search(r"(\d+)\s+maximum resident set size", res.stderr)
-        if m:
-            peak_rss_kb = int(m.group(1)) // 1024
-    return res.stdout, res.stderr, wall_ms, peak_rss_kb
-
-
 def run_shell(
     bin_path: Path,
     tcl_body: str,
@@ -74,6 +43,7 @@ def run_shell(
     workdir: Path,
     timeout_s: float = 180.0,
 ) -> tuple[str, str, float, int]:
+    """Write `tcl_body` to `cwd/bench.tcl` and execute it under `informal shell`."""
     script = cwd / "bench.tcl"
     script.write_text(tcl_body, encoding="utf-8")
     engines = ROOT / "config/engines.toml"
@@ -90,6 +60,7 @@ def run_shell(
 
 
 def build_release_cli() -> Path:
+    """Build the release `informal` CLI binary and return its path."""
     subprocess.run(
         ["cargo", "build", "--release", "--locked", "-p", "informal-cli"],
         cwd=ROOT,
@@ -99,37 +70,8 @@ def build_release_cli() -> Path:
     return ROOT / "target/release/informal"
 
 
-def collect_env() -> dict[str, Any]:
-    git_commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-    ).strip()
-    git_branch = subprocess.check_output(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ROOT, text=True
-    ).strip()
-    rustc_ver = subprocess.check_output(["rustc", "--version"], cwd=ROOT, text=True).strip()
-    host: dict[str, Any] = {
-        "os": platform.platform(),
-        "machine": platform.machine(),
-        "cpu_count": os.cpu_count() or 0,
-    }
-    if sys.platform == "darwin":
-        for key, sc in [("cpu_brand", "machdep.cpu.brand_string"), ("ram_bytes", "hw.memsize")]:
-            try:
-                val = subprocess.check_output(["sysctl", "-n", sc], text=True).strip()
-                host[key] = int(val) if key == "ram_bytes" else val
-            except Exception:
-                pass
-    return {
-        "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "git_commit": git_commit,
-        "git_branch": git_branch,
-        "rustc": rustc_ver,
-        "python": sys.version.split()[0],
-        "host": host,
-    }
-
-
 def write_csv(rows: list[dict[str, Any]], path: Path) -> None:
+    """Write a non-empty list of homogeneous dictionaries to `path` as CSV."""
     if not rows:
         return
     with path.open("w", newline="", encoding="utf-8") as f:
@@ -139,6 +81,7 @@ def write_csv(rows: list[dict[str, Any]], path: Path) -> None:
 
 
 def extract_marker_ms(stdout: str, tag: str) -> float:
+    """Extract a `<tag>=<float>` timing marker from stdout, defaulting to 0.0."""
     m = re.search(rf"{re.escape(tag)}=(\d+(?:\.\d+)?)", stdout)
     return float(m.group(1)) if m else 0.0
 
@@ -167,6 +110,7 @@ def count_lp_statuses(rep: dict[str, Any]) -> tuple[int, int, int, int, int]:
 
 
 def run_exp2(bin_path: Path, repeats: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run Experiment 2 (certified auto-waivers and soundness) and aggregate results."""
     raw_runs: list[dict[str, Any]] = []
 
     cases = [
@@ -218,7 +162,11 @@ puts "STATIC_MS=[expr {$t1 - $t0}]"
 puts "WAIVE_MS=[expr {$t2 - $t1}]"
 """,
             "leaky_mutated",
-            ("axi_valid_data.sv", "parameter bit BAD_VALID_CLAMP = 1'b0", "parameter bit BAD_VALID_CLAMP = 1'b1"),
+            (
+                "axi_valid_data.sv",
+                "parameter bit BAD_VALID_CLAMP = 1'b0",
+                "parameter bit BAD_VALID_CLAMP = 1'b1",
+            ),
         ),
         (
             "autowaiver_masked",
@@ -369,6 +317,7 @@ puts "WAIVE_MS=[expr {$t2 - $t1}]"
 
 
 def parse_csv_props(csv_path: Path) -> tuple[int, int, int]:
+    """Count `(proven, covered, cex)` rows in a `report -csv` export."""
     proven = covered = cex = 0
     for ln in csv_path.read_text(encoding="utf-8").splitlines()[1:]:
         parts = ln.split(",")
@@ -387,6 +336,7 @@ def parse_csv_props(csv_path: Path) -> tuple[int, int, int]:
 def run_exp3(
     bin_path: Path, repeats: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run Experiment 3 (formal LPV bug-finding, LP-SEC, and `why_cex` slicing)."""
     raw_runs: list[dict[str, Any]] = []
 
     lpv_cases = [
@@ -436,7 +386,8 @@ puts "FORMAL_MS=[expr {$t1 - $t0}]"
             "lpv_partial_ret_xleak",
             [
                 ROOT / "tests/lp_e2e/fixtures/workloads/t4_w2_lpv_pmu_xleak/lpv_pmu_soc.sv",
-                ROOT / "tests/lp_e2e/fixtures/workloads/t4_w2_lpv_pmu_xleak/lpv_pmu_soc_partial_ret.upf",
+                ROOT
+                / "tests/lp_e2e/fixtures/workloads/t4_w2_lpv_pmu_xleak/lpv_pmu_soc_partial_ret.upf",
             ],
             """
 analyze -sv12 lpv_pmu_soc.sv
@@ -466,7 +417,8 @@ elaborate -top pa_rtl
 clock clk
 reset -expression {!rst_n}
 load_upf pa_rtl_clean.upf
-check_sec -setup -spec golden_npg.sv -spec_top golden_npg -imp pa_rtl.sv -imp_top pa_rtl -clock clk -reset {!rst_n}
+check_sec -setup -spec golden_npg.sv -spec_top golden_npg \
+  -imp pa_rtl.sv -imp_top pa_rtl -clock clk -reset {!rst_n}
 set t0 [clock milliseconds]
 check_lp -sec
 set t1 [clock milliseconds]
@@ -488,7 +440,8 @@ elaborate -top pa_rtl
 clock clk
 reset -expression {!rst_n}
 load_upf pa_rtl_buggy_ret.upf
-check_sec -setup -spec golden_npg.sv -spec_top golden_npg -imp pa_rtl.sv -imp_top pa_rtl -clock clk -reset {!rst_n}
+check_sec -setup -spec golden_npg.sv -spec_top golden_npg \
+  -imp pa_rtl.sv -imp_top pa_rtl -clock clk -reset {!rst_n}
 set t0 [clock milliseconds]
 check_lp -sec
 set t1 [clock milliseconds]
@@ -624,7 +577,8 @@ puts "WHY_MS=[expr {$t1 - $t0}]"
             "lp_corrupt_2copy_cex",
             [
                 ROOT / "tests/lp_e2e/fixtures/workloads/t4_w2_lpv_pmu_xleak/lpv_pmu_soc.sv",
-                ROOT / "tests/lp_e2e/fixtures/workloads/t4_w2_lpv_pmu_xleak/lpv_pmu_soc_partial_ret.upf",
+                ROOT
+                / "tests/lp_e2e/fixtures/workloads/t4_w2_lpv_pmu_xleak/lpv_pmu_soc_partial_ret.upf",
             ],
             """
 analyze -sv12 lpv_pmu_soc.sv
@@ -723,7 +677,10 @@ def generate_scaled_liberty(num_cells: int) -> str:
         area : 1.5;
         pg_pin (VDD) {{ pg_type : primary_power; voltage_name : VDD_CORE; }}
         pg_pin (VSS) {{ pg_type : primary_ground; voltage_name : VSS; }}
-        pin (A) {{ direction : input; related_power_pin : VDD; related_ground_pin : VSS; capacitance : 0.002; }}
+        pin (A) {{
+            direction : input; related_power_pin : VDD;
+            related_ground_pin : VSS; capacitance : 0.002;
+        }}
         pin (Y) {{
             direction : output;
             function : "A";
@@ -765,6 +722,7 @@ def generate_scaled_liberty(num_cells: int) -> str:
 def run_exp4(
     bin_path: Path, repeats: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run Experiment 4 (Liberty streaming, gate/PG scaling, and post-synthesis LP-LEC)."""
     raw_runs: list[dict[str, Any]] = []
 
     # 4A: Streaming Liberty .lib throughput across cell counts (0.3 MB .. 12 MB)
@@ -916,8 +874,12 @@ puts "TOTAL_MS=[expr {{$t2 - $t0}}]"
         (td_lec / "gate_pg.upf").write_text(generate_gate_pg_upf(), encoding="utf-8")
         clean_100 = generate_gate_pg_netlist(num_cells=100, include_bugs=False)
         (td_lec / "gate_100_clean.v").write_text(clean_100, encoding="utf-8")
+        iso_orig = (
+            "ISO_LO_X1 u_iso (.A(core_sig), .ISO(aon_iso), "
+            ".Y(iso_sig), .VDD_BK(VDD_BK), .VSS(VSS));"
+        )
         bad_iso_100 = clean_100.replace(
-            "ISO_LO_X1 u_iso (.A(core_sig), .ISO(aon_iso), .Y(iso_sig), .VDD_BK(VDD_BK), .VSS(VSS));",
+            iso_orig,
             "INV_X1    u_iso (.A(core_sig), .Y(iso_sig), .VDD(VDD_AON), .VSS(VSS));",
         )
         (td_lec / "gate_100_bad_iso.v").write_text(bad_iso_100, encoding="utf-8")
@@ -932,7 +894,8 @@ elaborate -top soc_pg_top
 clock clk
 reset -expression {{!rst_n}}
 load_upf gate_pg.upf
-check_sec -setup -lec -spec rtl_golden.sv -spec_top soc_pg_top -imp {{stdcells.sv {imp_v}}} -imp_top soc_pg_top -clock clk -reset {{!rst_n}}
+check_sec -setup -lec -spec rtl_golden.sv -spec_top soc_pg_top \
+  -imp {{stdcells.sv {imp_v}}} -imp_top soc_pg_top -clock clk -reset {{!rst_n}}
 set t0 [clock milliseconds]
 check_lp -lec
 set t1 [clock milliseconds]
@@ -995,52 +958,70 @@ def write_summary_md(
     exp4_lec: list[dict[str, Any]],
     out_md: Path,
 ) -> None:
+    """Write aggregated Markdown summary tables for Experiments 2 through 4."""
     lines = ["# Paper Experiments 2–4 Summary Tables (Measured, Release Build)", ""]
     if exp2:
+        exp2_hdr = (
+            "| Case | Kind | Static Open | Formally Waived | Post RTL Open | "
+            "Post RTL CEX | AAG CEX | FP Reduction | Static (ms) | Auto-Waive (ms) | "
+            "Wall (ms) | Peak RSS (KiB) |"
+        )
         lines.extend(
             [
                 "## Experiment 2: Certified Auto-Waivers & Soundness",
                 "",
-                "| Case | Kind | Static Open | Formally Waived | Post RTL Open | Post RTL CEX | AAG CEX | FP Reduction | Static (ms) | Auto-Waive (ms) | Wall (ms) | Peak RSS (KiB) |",
+                exp2_hdr,
                 "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for r in exp2:
             lines.append(
-                f"| {r['case']} | {r['kind']} | {r['static_open_errors']} | {r['formally_waived']} | "
-                f"{r['post_rtl_open']} | {r['post_rtl_cex']} | {r['aag_formal_cex']} | {r['fp_reduction_pct']:.1f}% | "
-                f"{r['static_ms_med']:.1f} | {r['waive_ms_med']:.1f} | {r['wall_ms_med']:.1f} | {r['peak_rss_kb_med']} |"
+                f"| {r['case']} | {r['kind']} | {r['static_open_errors']} | "
+                f"{r['formally_waived']} | {r['post_rtl_open']} | {r['post_rtl_cex']} | "
+                f"{r['aag_formal_cex']} | {r['fp_reduction_pct']:.1f}% | "
+                f"{r['static_ms_med']:.1f} | {r['waive_ms_med']:.1f} | "
+                f"{r['wall_ms_med']:.1f} | {r['peak_rss_kb_med']} |"
             )
         lines.append("")
     if exp3_lpv:
+        exp3a_hdr = (
+            "| Case | Flow | Proven | Covered | CEX | CEX Rules | "
+            "Formal (ms) | Wall (ms) | Peak RSS (KiB) |"
+        )
         lines.extend(
             [
                 "## Experiment 3A: Formal LPV Bug-Finding & LP-SEC",
                 "",
-                "| Case | Flow | Proven | Covered | CEX | CEX Rules | Formal (ms) | Wall (ms) | Peak RSS (KiB) |",
+                exp3a_hdr,
                 "|---|---|---:|---:|---:|---|---:|---:|---:|",
             ]
         )
         for r in exp3_lpv:
             lines.append(
                 f"| {r['case']} | {r['flow']} | {r['proven']} | {r['covered']} | {r['cex']} | "
-                f"{r['cex_rules'] or '-'} | {r['formal_ms_med']:.1f} | {r['wall_ms_med']:.1f} | {r['peak_rss_kb_med']} |"
+                f"{r['cex_rules'] or '-'} | {r['formal_ms_med']:.1f} | "
+                f"{r['wall_ms_med']:.1f} | {r['peak_rss_kb_med']} |"
             )
         lines.append("")
     if exp3_why:
+        exp3b_hdr = (
+            "| Case | Static COI (IO+Reg) | Active Slice (IO+Reg) | Compression | "
+            "Pruned | Active Wire Aliases | Frames | Causal Events | "
+            "`why_cex` (ms) | Peak RSS (KiB) |"
+        )
         lines.extend(
             [
                 "## Experiment 3B: `why_cex` Causal Slice Compression (Inputs + Registers)",
                 "",
-                "| Case | Static COI (IO+Reg) | Active Slice (IO+Reg) | Compression | Pruned | Active Wire Aliases | Frames | Causal Events | `why_cex` (ms) | Peak RSS (KiB) |",
+                exp3b_hdr,
                 "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for r in exp3_why:
             lines.append(
                 f"| {r['case']} | {r['static_io_reg']} | {r['active_io_reg']} | "
-                f"{r['io_reg_compression']:.2f}x | {r['pruned_pct']:.1f}% | {r['active_wire_aliases']} | "
-                f"{r['total_frames']} | {r['events']} | "
+                f"{r['io_reg_compression']:.2f}x | {r['pruned_pct']:.1f}% | "
+                f"{r['active_wire_aliases']} | {r['total_frames']} | {r['events']} | "
                 f"{r['why_ms_med']:.1f} | {r['peak_rss_kb_med']} |"
             )
         lines.append("")
@@ -1060,11 +1041,15 @@ def write_summary_md(
             )
         lines.append("")
     if exp4_pg:
+        exp4b_hdr = (
+            "| Case | Cells | Netlist (MiB) | Elab (ms) | Stage 3–4 (ms) | Total (ms) | "
+            "Throughput (cells/s) | Open Findings | Peak RSS (KiB) |"
+        )
         lines.extend(
             [
                 "## Experiment 4B: Gate & PG Netlist Fast-Path Scaling (Stages 3–4)",
                 "",
-                "| Case | Cells | Netlist (MiB) | Elab (ms) | Stage 3–4 (ms) | Total (ms) | Throughput (cells/s) | Open Findings | Peak RSS (KiB) |",
+                exp4b_hdr,
                 "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
@@ -1094,6 +1079,7 @@ def write_summary_md(
 
 
 def main() -> None:
+    """CLI entrypoint for Paper Experiments 2, 3, and 4."""
     ap = argparse.ArgumentParser(description="Run Paper Experiments 2, 3, and 4")
     ap.add_argument("--exp", choices=["2", "3", "4", "all"], default="all")
     ap.add_argument("--repeats", type=int, default=3)

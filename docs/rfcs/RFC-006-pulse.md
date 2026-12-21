@@ -14,7 +14,7 @@ Empirical telemetry from InFormal's `v0.2.1` 649-model HWMCC campaign exposes a 
 - `inhouse` (`434/649`), `core6p2` (`432/649`), and `23b7904 core6` (`432/649`) combine to a **virtual-best solver (VBS) of `443/649`** — **`+9` models lost purely to static wave timing and CPU/RAM contention**.
 - Meanwhile, five statically scheduled engines (`ic3-inn`, `bdd`, `car`, `bcar`, `swarm`) consumed CPU cores and memory across all 649 runs while contributing **`0 / 434` unique wins**.
 
-Static wave timers in `crates/informal-engine/src/learned.rs` cannot tell whether a running `ic3-mt` worker is making steady frame progress or thrashing on a deep obligation blowup, nor whether `bmc-65` is advancing smoothly or stuck on a single SAT call.
+Static wave timers in `engines/core/engine/src/learned.rs` cannot tell whether a running `ic3-mt` worker is making steady frame progress or thrashing on a deep obligation blowup, nor whether `bmc-65` is advancing smoothly or stuck on a single SAT call.
 
 ---
 

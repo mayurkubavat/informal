@@ -20,14 +20,18 @@ pub type Bdd = u32;
 /// A product cube of `(bdd_var, polarity)` literals.
 pub type Cube = Vec<(u32, bool)>;
 
+/// Constant false BDD terminal.
 pub const FALSE: Bdd = 0;
+/// Constant true BDD terminal.
 pub const TRUE: Bdd = 1;
 
+/// Logical negation of BDD `f` in `O(1)` via the complement bit.
 #[inline]
 pub const fn neg(f: Bdd) -> Bdd {
     f ^ 1
 }
 
+/// Returns `true` when `f` is [`FALSE`] or [`TRUE`].
 #[inline]
 pub const fn is_const(f: Bdd) -> bool {
     (f >> 1) == 0
@@ -41,8 +45,11 @@ const fn node_idx(f: Bdd) -> usize {
 /// Reason a BDD operation stopped early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abort {
+    /// Cancelled, timed out, or exceeded memory limit via [`RunContext`].
     Stopped,
+    /// Exceeded the manager's configured `max_nodes` ceiling.
     NodeLimit,
+    /// Exceeded the ISOP cover cube budget.
     CubeLimit,
 }
 
@@ -130,6 +137,7 @@ pub struct BddMgr<'ctx> {
 }
 
 impl<'ctx> BddMgr<'ctx> {
+    /// Create a fresh ROBDD manager enforcing `max_nodes` and polling `ctx`.
     pub fn new(ctx: &'ctx RunContext, max_nodes: usize) -> Self {
         let nodes = vec![Node {
             var: u32::MAX,
@@ -151,6 +159,7 @@ impl<'ctx> BddMgr<'ctx> {
         }
     }
 
+    /// Total number of allocated BDD nodes (including the constant terminal).
     pub fn num_nodes(&self) -> usize {
         self.nodes.len()
     }
@@ -171,6 +180,7 @@ impl<'ctx> BddMgr<'ctx> {
         Ok(())
     }
 
+    /// Top decision variable of `f` (`u32::MAX` for constant terminals).
     #[inline]
     pub fn var_of(&self, f: Bdd) -> u32 {
         self.nodes[node_idx(f)].var

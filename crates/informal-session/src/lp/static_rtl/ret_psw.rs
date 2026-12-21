@@ -782,7 +782,6 @@ pub(crate) fn check_port_attributes(ctx: &mut Stage2Ctx<'_>, sink: &mut Violatio
     }
 }
 
-#[allow(dead_code)]
 fn domain_can_turn_off(ctx: &Stage2Ctx<'_>, ss: informal_upf::SupplySetId) -> bool {
     ctx.resolved
         .ss_states
@@ -802,6 +801,3 @@ fn domain_can_turn_off(ctx: &Stage2Ctx<'_>, ss: informal_upf::SupplySetId) -> bo
             })
         })
 }
-
-#[allow(dead_code)]
-fn _unused(_n: NetSegId) {}

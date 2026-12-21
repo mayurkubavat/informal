@@ -18,14 +18,24 @@ use super::finder_api::ObjectFinder;
 /// Errors produced when loading or evaluating UPF/CPF Tcl scripts.
 #[derive(Debug, Error)]
 pub enum UpfError {
+    /// Filesystem I/O failure reading a UPF/CPF file.
     #[error("I/O error reading `{path}`: {source}")]
     Io {
+        /// File path that failed to read.
         path: String,
+        /// Underlying OS error.
         #[source]
         source: std::io::Error,
     },
+    /// Tcl interpreter evaluation error.
     #[error("{message}")]
-    Tcl { message: String, info: String },
+    Tcl {
+        /// Short Tcl error message.
+        message: String,
+        /// Full Tcl `errorInfo` trace.
+        info: String,
+    },
+    /// UPF/CPF semantic validation error.
     #[error("{0}")]
     Semantic(String),
 }

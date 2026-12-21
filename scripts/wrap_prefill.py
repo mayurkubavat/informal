@@ -23,6 +23,7 @@ import tempfile
 
 
 def sha256(path):
+    """Compute the hexadecimal SHA-256 digest of a file."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
@@ -31,6 +32,7 @@ def sha256(path):
 
 
 def prefill(project, name):
+    """Populate `subprojects/packagecache` for one meson `[wrap-file]` entry."""
     wrap = configparser.ConfigParser(interpolation=None)
     wrap.read(os.path.join(project, "subprojects", f"{name}.wrap"))
     w = wrap["wrap-file"]
@@ -41,31 +43,43 @@ def prefill(project, name):
     if os.path.exists(dest) and sha256(dest) == want:
         return f"{name}: in the package cache"
     tmp = dest + ".part"
-    if subprocess.run(["curl", "-LsSf", "-o", tmp, w["source_url"]]).returncode == 0 and sha256(tmp) == want:
+    dl = subprocess.run(["curl", "-LsSf", "-o", tmp, w["source_url"]], check=False)
+    if dl.returncode == 0 and sha256(tmp) == want:
         os.replace(tmp, dest)
         return f"{name}: downloaded"
     if os.path.exists(tmp):
         os.remove(tmp)
-    m = re.fullmatch(r"(https://github\.com/[^/]+/[^/]+)/archive/(?:refs/tags/)?(.+)\.tar\.gz", w["source_url"].strip())
+    gh_pat = r"(https://github\.com/[^/]+/[^/]+)/archive/(?:refs/tags/)?(.+)\.tar\.gz"
+    m = re.fullmatch(gh_pat, w["source_url"].strip())
     if not m:
-        sys.exit(f"wrap_prefill: {name}: cannot download {w['source_url']} and it is not a GitHub archive")
+        url = w["source_url"]
+        sys.exit(
+            f"wrap_prefill: {name}: cannot download {url} and it is not a GitHub archive"
+        )
     repo, ref = m.groups()
     with tempfile.TemporaryDirectory() as d:
         subprocess.run(["git", "init", "-q", d], check=True)
         subprocess.run(["git", "-C", d, "fetch", "-q", "--depth", "1", repo, ref], check=True)
         with open(tmp, "wb") as out:
-            arch = subprocess.Popen(["git", "-C", d, "archive", "--format=tar",
-                                     f"--prefix={w['directory'].strip()}/", "FETCH_HEAD"], stdout=subprocess.PIPE)
+            prefix = f"--prefix={w['directory'].strip()}/"
+            arch = subprocess.Popen(
+                ["git", "-C", d, "archive", "--format=tar", prefix, "FETCH_HEAD"],
+                stdout=subprocess.PIPE,
+            )
             subprocess.run(["gzip", "-n"], stdin=arch.stdout, stdout=out, check=True)
             arch.wait()
     if sha256(tmp) != want:
         os.remove(tmp)
-        sys.exit(f"wrap_prefill: {name}: the archive made from {repo} at {ref} does not match the wrap's source_hash")
+        sys.exit(
+            f"wrap_prefill: {name}: the archive made from {repo} at {ref} "
+            "does not match the wrap's source_hash"
+        )
     os.replace(tmp, dest)
     return f"{name}: made from git ({repo} at {ref}), hash matches the wrap"
 
 
 def main():
+    """CLI entrypoint for prefilling meson wrap archives."""
     if len(sys.argv) < 3:
         sys.exit(__doc__.split("\n\n")[1])
     for name in sys.argv[2:]:

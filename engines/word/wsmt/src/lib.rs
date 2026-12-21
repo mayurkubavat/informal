@@ -2,6 +2,8 @@
 //! k-induction ([`WordKind`]), and syntax-guided word-level IC3 with
 //! counterexample-guided prophecy ([`ic3sa`]).
 
+#![warn(missing_docs)]
+
 mod ffi;
 pub mod ic3sa;
 pub mod wbmc;
@@ -98,7 +100,7 @@ mod tests {
     fn shim_models_push_pop_and_unsat_assumptions() {
         use std::sync::atomic::AtomicBool;
         let cancel = AtomicBool::new(false);
-        let bz = ffi::Bz::new_ic3(5_000, &cancel);
+        let bz = ffi::Bz::new_ic3(5_000, &cancel).unwrap();
         let bv4 = bz.bv_sort(4).unwrap();
         let x = bz.konst(bv4, "x").unwrap();
         let five = bz.value(bv4, "0101").unwrap();
@@ -251,6 +253,54 @@ mod tests {
         assert_eq!(
             check_ic3sa("arr_bug", arr_bug),
             Verdict::Unsafe { depth: Some(1) }
+        );
+    }
+
+    #[cfg(informal_bitwuzla)]
+    #[test]
+    fn shim_arity_guard_const_validation_and_wkind_req_max_depth() {
+        use std::sync::atomic::AtomicBool;
+
+        // 1. C++ shim arity guard rejects missing args cleanly without UB/crash.
+        let cancel = AtomicBool::new(false);
+        let bz = ffi::Bz::new(5_000, &cancel).unwrap();
+        let bv4 = bz.bv_sort(4).unwrap();
+        let x = bz.konst(bv4, "x").unwrap();
+        assert!(bz.op("add", &[x], 0, 0).is_err());
+        assert!(bz.op("ite", &[x, x], 0, 0).is_err());
+        assert!(bz.op("not", &[], 0, 0).is_err());
+
+        // 2. Invalid binary constant chars in `Op::Const` return an error, not silent 0.
+        let bad_line = informal_ir::Line {
+            id: 2,
+            op: informal_ir::Op::Const,
+            sort: Some(1),
+            args: Vec::new(),
+            nums: vec!["10x1".into()],
+            symbol: None,
+        };
+        assert!(ffi::const_bits(&bad_line, 4).is_err());
+        let good_line = informal_ir::Line {
+            nums: vec!["1010".into()],
+            ..bad_line
+        };
+        assert_eq!(ffi::const_bits(&good_line, 4).unwrap(), "1010");
+
+        // 3. `WordKind` honors `req.max_depth` when `self.max_depth` is `None`.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/models");
+        let mut req_k = CheckRequest::new(
+            root.join("counter.btor2"),
+            ModelFormat::Btor2,
+            Duration::from_secs(10),
+        );
+        req_k.max_depth = Some(2);
+        let res = WordKind { max_depth: None }
+            .check(&req_k, &RunContext::new(req_k.timeout))
+            .unwrap();
+        assert!(
+            matches!(res.verdict, Verdict::Unknown { ref reason } if reason.contains("bound 2 reached")),
+            "WordKind must honor req.max_depth=2, got {:?}",
+            res.verdict
         );
     }
 }

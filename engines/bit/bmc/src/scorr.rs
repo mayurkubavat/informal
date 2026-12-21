@@ -25,8 +25,11 @@ use std::collections::HashMap;
 const SIM_STEPS: usize = 128;
 const SIM_ROUNDS: usize = 8;
 
+/// Statistics and proved latch equalities returned by [`latch_correspondence`].
 pub struct Stats {
+    /// Total number of latches merged onto representatives or constants.
     pub merged: usize,
+    /// Number of SAT refinement iterations executed.
     pub refinements: usize,
     /// The proved equalities, over the input model's literals: a merged
     /// latch and what it equals (its representative, possibly negated,
@@ -53,13 +56,8 @@ pub(crate) fn simulate(
     steps: usize,
     seed: u64,
 ) -> (Vec<Vec<u64>>, Vec<u64>) {
-    let mut rng = seed | 1;
-    let mut rnd = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
+    let mut rng = informal_aig::XorShift64::new(seed);
+    let mut rnd = move || rng.next_u64();
     let n = g.nodes.len();
     let mut vals = vec![0u64; n];
     let mut sig = vec![Vec::with_capacity(steps); g.latches.len()];
@@ -219,13 +217,8 @@ fn candidates(g: &Aig, row: &[usize], ctx: &RunContext) -> Vec<Vec<Member>> {
         if r > 0 && (ctx.should_stop() || std::time::Instant::now() >= sim_deadline) {
             break;
         }
-        let mut rng = (0x9e37_79b9_7f4a_7c15u64 ^ r as u64) | 1;
-        let mut rnd = || {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            rng
-        };
+        let mut rng = informal_aig::XorShift64::new(0x9e37_79b9_7f4a_7c15u64 ^ r as u64);
+        let mut rnd = || rng.next_u64();
         for (i, l) in g.latches.iter().enumerate() {
             state[i] = match l.init {
                 Init::One => !0,
@@ -350,13 +343,8 @@ fn random_refine(
     quiet: usize,
     ctx: &RunContext,
 ) -> Vec<Vec<Member>> {
-    let mut rng = seed | 1;
-    let mut rnd = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
+    let mut rng = informal_aig::XorShift64::new(seed);
+    let mut rnd = move || rng.next_u64();
     let count = |cs: &[Vec<Member>]| cs.iter().map(Vec::len).sum::<usize>();
     let mut idle = 0;
     let mut state = vec![0u64; g.latches.len()];

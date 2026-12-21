@@ -7,6 +7,7 @@ import type { MenuItem } from "./MenuBar";
 // view following the selection) leave it open: they do not move its row. Disabled items stay focusable (aria-disabled) so their
 // tooltip explains why.
 // `above`: open upwards from (x, y), for menus anchored on the status bar.
+/** Floating keyboard-accessible context menu anchored at `(x, y)`. */
 export function ContextMenu({ x, y, items, label, onClose, above = false }: { x: number; y: number; items: MenuItem[]; label: string; onClose: () => void; above?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });

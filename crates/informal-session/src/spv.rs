@@ -24,17 +24,27 @@ use std::time::Duration;
 
 static SPV_SEQ: AtomicUsize = AtomicUsize::new(0);
 
+/// Verification status of one security path non-interference rule (`check_spv`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SpvStatus {
+    /// Rule has not been proved yet.
     Unprocessed,
+    /// Non-interference proved across all cycles.
     Proven,
-    Cex { depth: Option<u32> },
+    /// Information-leakage counterexample found.
+    Cex {
+        /// Counterexample trace depth in clock cycles, if known.
+        depth: Option<u32>,
+    },
+    /// Solver did not reach a definitive verdict or witness replay failed.
     Undetermined,
+    /// Configuration or lowering error prevented proving this rule.
     Error(String),
 }
 
 impl SpvStatus {
+    /// Returns the short lowercase status word used in CLI tables and JSON.
     pub fn word(&self) -> &'static str {
         match self {
             Self::Unprocessed => "unprocessed",
@@ -46,23 +56,33 @@ impl SpvStatus {
     }
 }
 
+/// One security path non-interference obligation registered in [`Session::spv`].
 #[derive(Debug, Clone, Serialize)]
 pub struct SpvRule {
+    /// Unique rule name.
     pub name: String,
+    /// Task whose assumptions and cut points govern this check.
     pub task: String,
+    /// Secret source signals allowed to diverge between Copy 0 and Copy 1.
     pub from: Vec<String>,
+    /// Observable sink signals checked for equality between Copy 0 and Copy 1.
     pub to: Vec<String>,
     /// Optional isolation condition (`-cond`): non-interference is checked
     /// whenever `cond` holds in both executions (e.g. `!key_export_en` or
     /// `priv_mode == USER`).
     pub cond: Option<String>,
+    /// Most recent verification status.
     pub status: SpvStatus,
+    /// Winning solver engine name, if any.
     pub engine: Option<String>,
+    /// Total wall-clock runtime across checked sinks in milliseconds.
     pub ms: u128,
+    /// Path to replayed counterexample VCD trace when `status` is [`SpvStatus::Cex`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<String>,
 }
 
+/// Runs 2-safety non-interference proofs for all (or one named) [`SpvRule`] in `s`.
 pub fn prove_spv(
     s: &mut Session,
     only_name: Option<&str>,
@@ -176,12 +196,15 @@ pub fn prove_spv(
             continue;
         }
 
-        // Locate the compiled guard `bad` node if `-cond` was provided!
+        // Locate the compiled guard `bad` node if `-cond` was provided.
         let guard_ref = if let Some(ref temp_full) = temp_added {
-            let sym = crate::session::target_name(temp_full);
-            m.lines()
-                .find(|l| l.op == Op::Bad && l.symbol.as_deref() == Some(sym.as_str()))
-                .and_then(|l| l.args.first().copied())
+            match resolve_cond_guard(&m, temp_full, &rule.name, rule.cond.as_deref()) {
+                Ok(r) => Some(r),
+                Err(msg) => {
+                    s.spv[idx].status = SpvStatus::Error(msg.clone());
+                    return Err(msg);
+                }
+            }
         } else {
             None
         };
@@ -271,33 +294,24 @@ pub fn prove_spv(
             if let Some(eng) = run.winner_engine {
                 winner_eng = Some(eng);
             }
-            match run.verdict {
-                Verdict::Safe => {}
-                Verdict::Unsafe { mut depth } => {
+            let sink_step = apply_sink_verdict(
+                run.verdict,
+                |depth| {
                     let witness = run.witness.as_deref();
                     let tag = format!("spv_{}", rule.name);
-                    match replay_miter_cex(s, &tag, &miter_btor, witness, depth) {
-                        Ok((vcd_path, d)) => {
-                            depth.get_or_insert(d as u32);
-                            trace_path = Some(vcd_path);
-                            worst_status = SpvStatus::Cex { depth };
-                        }
-                        Err(Some(why)) => {
-                            s.log(&format!(
-                                "check_spv {}: counterexample did not replay ({why}); marked undetermined",
-                                rule.name
-                            ));
-                            worst_status = SpvStatus::Undetermined;
-                        }
-                        Err(None) => {
-                            worst_status = SpvStatus::Cex { depth };
-                        }
-                    }
-                    break;
-                }
-                Verdict::Unknown { .. } => {
-                    worst_status = SpvStatus::Undetermined;
-                }
+                    replay_miter_cex(s, &tag, &miter_btor, witness, depth)
+                },
+                |why| {
+                    s.log(&format!(
+                        "check_spv {}: counterexample on sink `{}` did not replay ({why}); marked undetermined and continuing remaining sinks",
+                        rule.name, sink.name
+                    ));
+                },
+                &mut worst_status,
+                &mut trace_path,
+            );
+            if sink_step == SinkStep::BreakCex {
+                break;
             }
         }
 
@@ -309,6 +323,7 @@ pub fn prove_spv(
     Ok(())
 }
 
+/// Formats a tabular summary report of SPV rules and their latest verdicts.
 pub fn format_report(rules: &[SpvRule]) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -347,4 +362,138 @@ pub fn format_report(rules: &[SpvRule]) -> String {
         );
     }
     out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SinkStep {
+    Continue,
+    BreakCex,
+}
+
+fn resolve_cond_guard(
+    m: &informal_ir::Model,
+    temp_full: &str,
+    rule_name: &str,
+    cond_expr: Option<&str>,
+) -> Result<i64, String> {
+    let sym = crate::session::target_name(temp_full);
+    m.lines()
+        .find(|l| l.op == Op::Bad && l.symbol.as_deref() == Some(sym.as_str()))
+        .and_then(|l| l.args.first().copied())
+        .ok_or_else(|| {
+            format!(
+                "check_spv {rule_name}: failed to locate compiled -cond guard `{}` (`{sym}`) in lowered model",
+                cond_expr.unwrap_or("")
+            )
+        })
+}
+
+fn apply_sink_verdict(
+    verdict: Verdict,
+    replay: impl FnOnce(Option<u32>) -> Result<(String, usize), Option<String>>,
+    log_replay_fail: impl FnOnce(&str),
+    worst_status: &mut SpvStatus,
+    trace_path: &mut Option<String>,
+) -> SinkStep {
+    match verdict {
+        Verdict::Safe => SinkStep::Continue,
+        Verdict::Unsafe { mut depth } => match replay(depth) {
+            Ok((vcd_path, d)) => {
+                depth.get_or_insert(d as u32);
+                *trace_path = Some(vcd_path);
+                *worst_status = SpvStatus::Cex { depth };
+                SinkStep::BreakCex
+            }
+            Err(Some(why)) => {
+                log_replay_fail(&why);
+                *worst_status = SpvStatus::Undetermined;
+                SinkStep::Continue
+            }
+            Err(None) => {
+                *worst_status = SpvStatus::Cex { depth };
+                SinkStep::BreakCex
+            }
+        },
+        Verdict::Unknown { .. } => {
+            *worst_status = SpvStatus::Undetermined;
+            SinkStep::Continue
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_cond_guard_errors_when_bad_node_missing() {
+        let btor = "1 sort bitvec 1\n2 input 1 a\n3 bad 2 other_prop\n";
+        let m = parse_full_model(btor).unwrap();
+
+        assert_eq!(
+            resolve_cond_guard(&m, "other_prop", "r1", Some("a")).unwrap(),
+            2
+        );
+        let err = resolve_cond_guard(&m, "<embedded>::__spv_cond_0", "r1", Some("!export_en"))
+            .unwrap_err();
+        assert!(err.contains("r1"), "unexpected error: {err}");
+        assert!(err.contains("!export_en"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn multi_sink_replay_failure_continues_to_remaining_sinks() {
+        let mut worst = SpvStatus::Proven;
+        let mut trace = None;
+        let mut logged = Vec::new();
+
+        // Sink 0 reports an Unsafe verdict whose replay fails -> must NOT break!
+        let step0 = apply_sink_verdict(
+            Verdict::Unsafe { depth: Some(3) },
+            |_| Err(Some("witness mismatch".to_string())),
+            |why| logged.push(why.to_string()),
+            &mut worst,
+            &mut trace,
+        );
+        assert_eq!(step0, SinkStep::Continue);
+        assert_eq!(worst, SpvStatus::Undetermined);
+        assert_eq!(logged, ["witness mismatch"]);
+
+        // Sink 1 then finds a genuine reproducible CEX -> must record CEX and break!
+        let step1 = apply_sink_verdict(
+            Verdict::Unsafe { depth: None },
+            |_| Ok(("/tmp/leak.vcd".to_string(), 5)),
+            |_| unreachable!(),
+            &mut worst,
+            &mut trace,
+        );
+        assert_eq!(step1, SinkStep::BreakCex);
+        assert_eq!(worst, SpvStatus::Cex { depth: Some(5) });
+        assert_eq!(trace.as_deref(), Some("/tmp/leak.vcd"));
+    }
+
+    #[test]
+    fn multi_sink_replay_failure_followed_by_safe_stays_undetermined() {
+        let mut worst = SpvStatus::Proven;
+        let mut trace = None;
+
+        let step0 = apply_sink_verdict(
+            Verdict::Unsafe { depth: Some(2) },
+            |_| Err(Some("bad witness".to_string())),
+            |_| {},
+            &mut worst,
+            &mut trace,
+        );
+        assert_eq!(step0, SinkStep::Continue);
+        assert_eq!(worst, SpvStatus::Undetermined);
+
+        let step1 = apply_sink_verdict(
+            Verdict::Safe,
+            |_| unreachable!(),
+            |_| unreachable!(),
+            &mut worst,
+            &mut trace,
+        );
+        assert_eq!(step1, SinkStep::Continue);
+        assert_eq!(worst, SpvStatus::Undetermined);
+    }
 }

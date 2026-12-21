@@ -30,6 +30,7 @@ nav = [
     { "SVA & Lowering Support" = "reference/sva-support.md" },
     { "MCP Tools & Prompts" = "reference/mcp-tools.md" },
     { "Formal Spec Schema" = "reference/spec-schema.md" },
+    { "Rust Workspace & API Docs" = "reference/rust-api.md" },
   ] },
   { "Hands-On Labs" = [
     { "Curriculum Overview" = "labs/README.md" },
@@ -60,15 +61,14 @@ nav = [
     { "Third-Party Solvers" = "third-party.md" },
     { "Design Decisions" = "decisions.md" },
     { "IC3 Research Log" = "ic3-research.md" },
-    { "Engine Comparisons" = "compare.md" },
     { "Vendor Script Tally" = "vendor-script-tally.md" },
     { "Literature Notes" = "literature-2026-11.md" },
     { "Research Prompt Decisions" = "research-prompt-decisions.md" },
+    { "UI Internals (Tauri IPC Contract)" = "ui/ipc-contract.md" },
     { "UI Internals (Ask Mode)" = "ui/ask-mode.md" },
     { "UI Internals (Progress Contract)" = "ui/stop-progress.md" },
     { "UI Internals (Trace Format)" = "ui/trace-format.md" },
     { "UI Internals (Testing)" = "ui/testing.md" },
-    { "UI Internals (EDA GUI References)" = "ui/eda-gui-references.md" },
   ] },
 ]
 

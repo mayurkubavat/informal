@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("btor2 line {line}: {msg}")]
 pub struct ParseError {
+    /// 1-based source line number where the error occurred.
     pub line: usize,
+    /// Human-readable diagnostic message.
     pub msg: String,
 }
 

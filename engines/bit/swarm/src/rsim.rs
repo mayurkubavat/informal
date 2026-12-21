@@ -7,33 +7,31 @@
 //! - **IC3 -> Fuzzer:** Deep IC3 proof-obligation frontier cubes guide simulation
 //!   mutation toward states closest to `bad`.
 
-use informal_aig::{is_neg, neg, var, Aig, Init, Lit, Node};
+use informal_aig::{is_neg, neg, var, Aig, Init, Lit, Node, XorShift64};
 use informal_bmc::certify;
-use informal_bmc::ic3::{Cube, Ic3};
+use informal_bmc::ic3::{Config, Cube, Ic3};
 use informal_bmc::invariant::houdini;
 use informal_engine::{RunContext, Verdict};
 use informal_sat::Sat;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Instant;
 
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9e37_79b9_7f4a_7c15
-        } else {
-            seed
-        })
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+fn wrap_sat_ctx(
+    make_sat: impl Fn() -> Box<dyn Sat> + Clone + 'static,
+    ctx: &RunContext,
+) -> impl Fn() -> Box<dyn Sat> + Clone + 'static {
+    let cancel = ctx.cancel.clone();
+    let deadline = ctx.deadline;
+    move || {
+        let mut s = make_sat();
+        let cancel = cancel.clone();
+        s.set_terminate(Box::new(move || {
+            cancel.is_cancelled()
+                || Instant::now() >= deadline
+                || informal_engine::memory::exceeded()
+        }));
+        s
     }
 }
 
@@ -90,7 +88,7 @@ impl RSimBank {
             return bank;
         }
 
-        let mut rng = Rng::new(seed);
+        let mut rng = XorShift64::new(seed);
         let mut vals = vec![0u64; g.nodes.len()];
         let mut latch_vals: Vec<u64> = g
             .latches
@@ -197,8 +195,11 @@ impl RSimBank {
 /// Configuration for [`solve_ic3_sim`].
 #[derive(Debug, Clone)]
 pub struct Ic3SimConfig {
+    /// Number of 64-lane simulation cycles run to populate [`RSimBank`].
     pub sim_cycles: usize,
+    /// Maximum number of 64-state blocks retained in [`RSimBank`].
     pub max_blocks: usize,
+    /// Deterministic PRNG seed for [`RSimBank`] population.
     pub sim_seed: u64,
     /// Maximum latch count for pairwise `(l_i, l_j)` candidate mining.
     pub max_pair_latches: usize,
@@ -218,18 +219,28 @@ impl Default for Ic3SimConfig {
 /// Telemetry returned by [`solve_ic3_sim`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RSimStats {
+    /// Total concrete reachable states indexed across all simulation blocks.
     pub bank_states: usize,
+    /// Number of unit and pairwise candidate cubes mined.
     pub mined_candidates: usize,
+    /// Candidate cubes pruned in nanoseconds by [`RSimBank`].
     pub rsim_pruned: usize,
+    /// Surviving cubes confirmed mutually inductive by 1-shot Houdini.
     pub houdini_retained: usize,
+    /// `true` if `R_sim` itself hit a verified counterexample before IC3 ran.
     pub sim_early_cex: bool,
 }
 
 /// Outcome of running `IC3-Sim`.
 #[derive(Debug, Clone)]
 pub struct Ic3SimOutcome {
+    /// Certified safety or reachability verdict.
     pub verdict: Verdict,
+    /// Proved inductive invariant cubes when `verdict` is [`Verdict::Safe`].
     pub invariant_cubes: Option<Vec<Cube>>,
+    /// Replay-verified counterexample trace when `verdict` is [`Verdict::Unsafe`].
+    pub trace: Option<certify::Trace>,
+    /// Simulation and Houdini filtering telemetry.
     pub stats: RSimStats,
 }
 
@@ -238,9 +249,20 @@ pub struct Ic3SimOutcome {
 pub fn solve_ic3_sim(
     g: &Aig,
     cfg: &Ic3SimConfig,
-    make_sat: impl Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
+    make_sat: impl Fn() -> Box<dyn Sat> + Clone + 'static,
     ctx: &RunContext,
 ) -> Ic3SimOutcome {
+    if ctx.should_stop() {
+        return Ic3SimOutcome {
+            verdict: Verdict::Unknown {
+                reason: ctx.stop_reason().into(),
+            },
+            invariant_cubes: None,
+            trace: None,
+            stats: RSimStats::default(),
+        };
+    }
+    let ctx_sat = wrap_sat_ctx(make_sat, ctx);
     let bank = RSimBank::populate(g, cfg.sim_cycles, cfg.max_blocks, cfg.sim_seed);
     let mut stats = RSimStats {
         bank_states: bank.total_states(),
@@ -249,7 +271,7 @@ pub fn solve_ic3_sim(
 
     // Fast falsification path: if R_sim hit a bad state, confirm via certified trace.
     if let Some(depth) = bank.bad_hit_depth {
-        if let Ok(trace) = certify::find_unsafe(g, depth, &make_sat, &|| ctx.should_stop()) {
+        if let Ok(trace) = certify::find_unsafe(g, depth, &ctx_sat, &|| ctx.should_stop()) {
             if certify::replay_unsafe(g, depth, &trace).is_ok() {
                 stats.sim_early_cex = true;
                 return Ic3SimOutcome {
@@ -257,10 +279,22 @@ pub fn solve_ic3_sim(
                         depth: Some(depth as u32),
                     },
                     invariant_cubes: None,
+                    trace: Some(trace),
                     stats,
                 };
             }
         }
+    }
+
+    if ctx.should_stop() {
+        return Ic3SimOutcome {
+            verdict: Verdict::Unknown {
+                reason: ctx.stop_reason().into(),
+            },
+            invariant_cubes: None,
+            trace: None,
+            stats,
+        };
     }
 
     // 1. Mine unit and pairwise blocked-state cubes over latches.
@@ -290,7 +324,7 @@ pub fn solve_ic3_sim(
     let retained = if survivors.is_empty() {
         Vec::new()
     } else {
-        houdini(g, survivors, make_sat, ctx).unwrap_or_default()
+        houdini(g, survivors, ctx_sat.clone(), ctx).unwrap_or_default()
     };
     stats.houdini_retained = retained.len();
 
@@ -300,22 +334,33 @@ pub fn solve_ic3_sim(
             .iter()
             .map(|c| c.iter().map(|&l| neg(l)).collect())
             .collect();
-        if certify::check(g, &clauses, &make_sat).is_ok() {
+        if certify::check(g, &clauses, &ctx_sat).is_ok() {
             return Ic3SimOutcome {
                 verdict: Verdict::Safe,
                 invariant_cubes: Some(retained),
+                trace: None,
                 stats,
             };
         }
     }
 
     // 4. Seed IC3 with the R_sim + Houdini proved frontier and close the proof.
-    let Some(mut ic3) = Ic3::new(g, Box::new(make_sat)) else {
+    let Some(mut ic3) =
+        Ic3::with_config_until(g, Box::new(ctx_sat.clone()), Config::default(), &|| {
+            ctx.should_stop()
+        })
+    else {
+        let reason = if ctx.should_stop() {
+            ctx.stop_reason()
+        } else {
+            "ic3 init failed"
+        };
         return Ic3SimOutcome {
             verdict: Verdict::Unknown {
-                reason: "ic3 init failed".into(),
+                reason: reason.into(),
             },
             invariant_cubes: None,
+            trace: None,
             stats,
         };
     };
@@ -324,6 +369,7 @@ pub fn solve_ic3_sim(
     }
 
     let mut inv_out = None;
+    let mut trace_out = None;
     let verdict = match ic3.check(ctx) {
         Verdict::Safe => {
             if let Some(cubes) = ic3.invariant() {
@@ -331,7 +377,7 @@ pub fn solve_ic3_sim(
                     .iter()
                     .map(|c| c.iter().map(|&l| neg(l)).collect())
                     .collect();
-                if certify::check(g, &clauses, &make_sat).is_ok() {
+                if certify::check(g, &clauses, &ctx_sat).is_ok() {
                     inv_out = Some(cubes);
                     Verdict::Safe
                 } else {
@@ -345,12 +391,34 @@ pub fn solve_ic3_sim(
                 }
             }
         }
+        Verdict::Unsafe { depth } => {
+            let d = depth.unwrap_or(0) as usize;
+            if let Ok(tr) = certify::find_unsafe(g, d, &ctx_sat, &|| ctx.should_stop()) {
+                if certify::replay_unsafe(g, d, &tr).is_ok() {
+                    trace_out = Some(tr);
+                    Verdict::Unsafe { depth }
+                } else {
+                    Verdict::Unknown {
+                        reason: "CEX replay failed".into(),
+                    }
+                }
+            } else {
+                Verdict::Unknown {
+                    reason: if ctx.should_stop() {
+                        ctx.stop_reason().into()
+                    } else {
+                        "CEX reconstruction failed".into()
+                    },
+                }
+            }
+        }
         other => other,
     };
 
     Ic3SimOutcome {
         verdict,
         invariant_cubes: inv_out,
+        trace: trace_out,
         stats,
     }
 }

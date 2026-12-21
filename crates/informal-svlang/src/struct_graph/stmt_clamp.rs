@@ -45,15 +45,19 @@ impl<'a> Builder<'a> {
             return;
         };
         self.bind_and_record_mux_clamp(
-            tree_idx,
-            inst_id,
-            scope_prefix,
-            gen_consts,
-            cond_node,
-            then_lhs_n,
-            then_rhs_n,
-            else_lhs_n,
-            else_rhs_n,
+            &ClampBindCtx {
+                tree_idx,
+                inst_id,
+                scope_prefix,
+                gen_consts,
+            },
+            &MuxClampNodes {
+                cond_node,
+                then_lhs_n,
+                then_rhs_n,
+                else_lhs_n,
+                else_rhs_n,
+            },
         );
     }
 
@@ -87,31 +91,36 @@ impl<'a> Builder<'a> {
             return;
         };
         self.bind_and_record_mux_clamp(
+            &ClampBindCtx {
+                tree_idx,
+                inst_id,
+                scope_prefix,
+                gen_consts,
+            },
+            &MuxClampNodes {
+                cond_node: kids[0],
+                then_lhs_n,
+                then_rhs_n,
+                else_lhs_n: def_lhs_n,
+                else_rhs_n: def_rhs_n,
+            },
+        );
+    }
+
+    fn bind_and_record_mux_clamp(&mut self, ctx: &ClampBindCtx<'_>, nodes: &MuxClampNodes) {
+        let ClampBindCtx {
             tree_idx,
             inst_id,
             scope_prefix,
             gen_consts,
-            kids[0],
+        } = *ctx;
+        let MuxClampNodes {
+            cond_node,
             then_lhs_n,
             then_rhs_n,
-            def_lhs_n,
-            def_rhs_n,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn bind_and_record_mux_clamp(
-        &mut self,
-        tree_idx: usize,
-        inst_id: InstanceId,
-        scope_prefix: &str,
-        gen_consts: &[(String, CVal)],
-        cond_node: NodeId,
-        then_lhs_n: NodeId,
-        then_rhs_n: NodeId,
-        else_lhs_n: NodeId,
-        else_rhs_n: NodeId,
-    ) {
+            else_lhs_n,
+            else_rhs_n,
+        } = *nodes;
         let mut arena = ExprArena::new();
         let bound = {
             let mut binder = ExprBinder::new(
@@ -242,4 +251,19 @@ fn extract_single_assign(t: &Tree, mut stmt: NodeId) -> Option<(NodeId, NodeId)>
         .filter(|&c| t.kind(c) != SyntaxKind::Attribute)
         .collect();
     (kids.len() == 2).then(|| (kids[0], kids[1]))
+}
+
+struct ClampBindCtx<'a> {
+    tree_idx: usize,
+    inst_id: InstanceId,
+    scope_prefix: &'a str,
+    gen_consts: &'a [(String, CVal)],
+}
+
+struct MuxClampNodes {
+    cond_node: NodeId,
+    then_lhs_n: NodeId,
+    then_rhs_n: NodeId,
+    else_lhs_n: NodeId,
+    else_rhs_n: NodeId,
 }

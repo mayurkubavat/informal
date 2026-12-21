@@ -11,8 +11,11 @@ use crate::{Answer, Lit};
 /// - `2 * (1 + shared_vars.len() + g)` = AND gate `ands[g]`; `^ 1` = negated
 #[derive(Debug, Clone)]
 pub struct InterpAig {
+    /// Positive DIMACS variable IDs shared between partitions `A` and `B`.
     pub shared_vars: Vec<i32>,
+    /// AND gates `(lhs, rhs)` in topological order using the AIGER-like encoding above.
     pub ands: Vec<(u32, u32)>,
+    /// Encoded root literal of the extracted interpolant.
     pub root: u32,
 }
 
@@ -71,6 +74,7 @@ impl Interpolator {
         cfg!(informal_cadical_interp)
     }
 
+    /// Allocate a fresh proof-tracing interpolator backed by CaDiCaL.
     pub fn new() -> Result<Self, String> {
         #[cfg(informal_cadical_interp)]
         {
@@ -87,6 +91,7 @@ impl Interpolator {
         Err("CaDiCaL proof tracer not linked in this build".into())
     }
 
+    /// Install a termination callback polled during [`Self::solve`].
     pub fn set_terminate(&mut self, f: Box<dyn Fn() -> bool + Send>) {
         #[cfg(informal_cadical_interp)]
         {
@@ -99,6 +104,7 @@ impl Interpolator {
         let _ = f;
     }
 
+    /// Reserve `n` additional DIMACS variables in the underlying solver.
     pub fn reserve(&mut self, n: i32) {
         #[cfg(informal_cadical_interp)]
         if n > 0 {
@@ -128,6 +134,8 @@ impl Interpolator {
         let _ = lits;
     }
 
+    /// Solve the conjunction `A & B`, returning [`Answer::Sat`], [`Answer::Unsat`],
+    /// or [`Answer::Unknown`] if terminated.
     pub fn solve(&mut self) -> Answer {
         #[cfg(informal_cadical_interp)]
         {
@@ -141,6 +149,7 @@ impl Interpolator {
         Answer::Unknown
     }
 
+    /// Return the truth value of `lit` in the model after [`Self::solve`] returned [`Answer::Sat`].
     pub fn value(&self, lit: Lit) -> bool {
         #[cfg(informal_cadical_interp)]
         {

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 /// to differ and the step is retried (lazy, as the round-2 research
 /// recommends). Sound, and complete for finite-state systems.
 pub struct KInduction {
+    /// Optional maximum induction depth `k`.
     pub max_depth: Option<usize>,
 }
 
@@ -121,26 +122,38 @@ pub(crate) fn kind(
             step.block_cube(k, c);
         }
         let bad = step.bad(k);
+        // Under `require_cert`, `k = 1` simple-path is certifiable while
+        // `k >= 2` is not: guard `k = 1` simple-path clauses with a temporary
+        // activation literal and retire it before advancing to `k >= 2` so
+        // `k >= 2` plain k-induction queries are never contaminated.
+        let sp_act = (ctx.require_cert && k == 1).then(|| step.new_var());
         loop {
             if ctx.should_stop() {
                 break 'outer unknown(ctx.stop_reason());
             }
-            match step.sat.solve(&[bad]) {
+            let ans = if let Some(act) = sp_act {
+                step.sat.solve(&[bad, act])
+            } else {
+                step.sat.solve(&[bad])
+            };
+            match ans {
                 Answer::Unsat => {
                     proved_at = Some(k);
                     break 'outer Verdict::Safe;
                 }
                 Answer::Unknown => break 'outer unknown(ctx.stop_reason()),
                 Answer::Sat => {
-                    // Under `require_cert` (HWMCC), `k = 1` simple-path is certified via
-                    // stutter-collapsed witness circuits, while `k >= 2` simple-path has no
-                    // external witness circuit yet: advance as plain k-induction instead.
                     if ctx.require_cert && k >= 2 {
                         break;
                     }
                     match step.repeated_states(k) {
                         Some((i, j)) => {
-                            if !step.differ_until(i, j, &|| ctx.should_stop()) {
+                            let ok = if let Some(act) = sp_act {
+                                step.differ_guarded_until(i, j, act, &|| ctx.should_stop())
+                            } else {
+                                step.differ_until(i, j, &|| ctx.should_stop())
+                            };
+                            if !ok {
                                 break 'outer unknown(ctx.stop_reason());
                             }
                         }
@@ -148,6 +161,9 @@ pub(crate) fn kind(
                     }
                 }
             }
+        }
+        if let Some(act) = sp_act {
+            step.sat.add_clause(&[-act]);
         }
         step.sat.add_clause(&[-bad]);
         ctx.report(Progress {
@@ -196,8 +212,13 @@ impl Engine for KindIc3 {
             Err(e) => return Ok(result(self.name(), unknown(e), t0)),
         };
         let left = ctx.deadline.saturating_duration_since(t0);
+        let share = if self.ic3_share.is_finite() {
+            self.ic3_share.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
         let mut phase = ctx.clone();
-        phase.deadline = t0 + left.mul_f64(self.ic3_share);
+        phase.deadline = t0 + left.mul_f64(share);
         let (mut hub_bridge, mut inv) = seed_from_hub(&g, ctx, self.name());
         let c = phase.clone();
         if let Some(mut ic3) = ic3::Ic3::new(&g, Box::new(move || solver(&c))) {
@@ -239,5 +260,70 @@ impl Engine for KindIc3 {
         let (v, k, tr, inv) = kind(&g, ctx, self.name(), None, inv, hub_bridge);
         let v = kind_certified(req, &g, (v, k), &inv, ctx);
         Ok(result(self.name(), kind_unsafe(req, &g, v, ctx, tr), t0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prep::prepare_ctx_fold;
+    use informal_engine::ModelFormat;
+
+    #[test]
+    fn require_cert_k1_simple_path_does_not_contaminate_k2() {
+        // 3-bit state `s` (init 0; reachable safe cycle `0 -> 1 -> 2 -> 4 -> 0`
+        // keeps all 3 latches non-constant and non-equivalent under `simplify`/`scorr`):
+        //   `s == 5`: `inp ? 6 : 5`
+        //   `s == 6`: `0` (bad unconditionally)
+        //   `s == 7`: `7` (bad when `inp == 1`)
+        // At `k = 1`, `7 -> 7` triggers a simple-path clause on `(0, 1)`, while
+        // `5 -> 6` still witnesses SAT. At `k = 2`, every CTI (`5 -> 5 -> 6` or
+        // `7 -> 7 -> 7`) repeats `state(0) == state(1)`, so a leaked `k = 1`
+        // `differ(0, 1)` clause would falsely report `Safe` at `k = 2` (which
+        // fails plain k-induction certification under `require_cert`).
+        let btor = "\
+1 sort bitvec 3
+2 sort bitvec 1
+3 zero 1
+4 state 1 s
+5 init 1 4 3
+6 input 2 inp
+7 constd 1 1
+8 constd 1 2
+9 constd 1 4
+10 constd 1 5
+11 constd 1 6
+12 constd 1 7
+13 eq 2 4 3
+14 eq 2 4 7
+15 eq 2 4 8
+16 eq 2 4 10
+17 eq 2 4 11
+18 eq 2 4 12
+19 ite 1 6 11 10
+20 ite 1 18 12 3
+21 ite 1 16 19 20
+22 ite 1 15 9 21
+23 ite 1 14 8 22
+24 ite 1 13 7 23
+25 next 1 4 24
+26 and 2 18 6
+27 or 2 17 26
+28 bad 27
+";
+        let dir = std::env::temp_dir().join(format!("informal-kind-cert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sp_leak.btor2");
+        std::fs::write(&path, btor).unwrap();
+        let mut req = CheckRequest::new(path, ModelFormat::Btor2, Duration::from_secs(10));
+        req.effort = Effort::Low;
+        let mut ctx = RunContext::new(req.timeout);
+        ctx.require_cert = true;
+        let p = prepare_ctx_fold(&req, &ctx, false).unwrap();
+        let (v, proved_at, _, _) = kind(&p, &ctx, "test-kind", Some(2), Vec::new(), None);
+        assert!(
+            matches!(v, Verdict::Unknown { .. }) && proved_at.is_none(),
+            "k=1 simple-path must not contaminate k=2 under require_cert: v={v:?}, k={proved_at:?}"
+        );
     }
 }

@@ -12,94 +12,144 @@ use std::path::Path;
 use crate::sdc::{load_sdc_file, SdcModeConstraints};
 use crate::session::Session;
 
+/// Canonical JSON schema version for multi-domain DesignGraph overlays.
 pub const DESIGN_GRAPH_SCHEMA: &str = "design_graph/1";
 
+/// One source artifact contributing to a [`DesignGraphOverlay`], with optional SHA-256 hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvenanceSource {
+    /// Artifact domain (`"rtl"`, `"upf"`, `"sdc"`, `"csr"`, etc.).
     pub domain: String,
+    /// Canonical or relative path to the source file.
     pub path: String,
+    /// File format identifier (`"systemverilog"`, `"upf"`, `"sdc"`, `"rdl"`, `"ipxact"`, etc.).
     pub format: String,
+    /// Lowercase hexadecimal SHA-256 digest of the source file, if readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Optional operating mode label (used by multi-mode SDC overlays).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
 
+/// Collection of source artifact provenance records for a [`DesignGraphOverlay`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayProvenance {
+    /// All input files referenced or discovered across domains.
     pub sources: Vec<ProvenanceSource>,
+    /// Path of the overlay manifest file from which this graph was ingested, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingested_from: Option<String>,
 }
 
+/// Summary of the elaborated RTL hierarchy embedded in a [`DesignGraphOverlay`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RtlOverlaySummary {
+    /// Elaborated top module name.
     pub top: String,
+    /// Hierarchical instance paths discovered in the design.
     pub instances: Vec<String>,
+    /// Total signal count across all elaborated scopes.
     pub signal_count: usize,
 }
 
+/// One CSR register specification record embedded in a [`DesignGraphOverlay`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsrOverlayRecord {
+    /// Path to the SystemRDL or IP-XACT specification file.
     pub spec_path: String,
+    /// Specification format identifier.
     pub format: String,
+    /// Registers defined in the specification.
     pub registers: Vec<CsrOverlayReg>,
 }
 
+/// One CSR register entry inside a [`CsrOverlayRecord`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsrOverlayReg {
+    /// Register name.
     pub name: String,
+    /// Byte address offset within the register map.
     pub offset: u64,
+    /// Register width in bits.
     pub reg_width: u32,
+    /// Names of fields contained in this register.
     pub fields: Vec<String>,
 }
 
+/// Summary of UPF power-intent artifacts embedded in a [`DesignGraphOverlay`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpfOverlaySummary {
+    /// Loaded UPF/CPF file paths.
     pub files: Vec<String>,
+    /// Declared power domain names.
     pub domains: Vec<String>,
+    /// Declared power switch names.
     pub switches: Vec<String>,
+    /// Count of UPF 3.1 `sim_corruption_control` directives.
     pub sim_corruption_controls: usize,
+    /// Count of UPF 3.1 inrush current/concurrency limit directives.
     pub inrush_limits: usize,
 }
 
+/// Per-domain payloads bundled inside a [`DesignGraphOverlay`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OverlayDomains {
+    /// Elaborated RTL hierarchy summary.
     #[serde(default)]
     pub rtl: RtlOverlaySummary,
+    /// Loaded CSR register map records.
     #[serde(default)]
     pub csr: Vec<CsrOverlayRecord>,
+    /// Loaded UPF power-intent summary.
     #[serde(default)]
     pub upf: UpfOverlaySummary,
+    /// Per-mode SDC timing and clock constraints keyed by mode name.
     #[serde(default)]
     pub sdc: BTreeMap<String, SdcModeConstraints>,
 }
 
+/// Verified cross-domain relationship connecting two entities across RTL, UPF, SDC, or CSR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayCrossLink {
+    /// Source domain name (e.g. `"rtl"`, `"upf"`).
     pub src_domain: String,
+    /// Source entity identifier within `src_domain`.
     pub src_id: String,
+    /// Destination domain name (e.g. `"sdc"`, `"csr"`).
     pub dst_domain: String,
+    /// Destination entity identifier within `dst_domain`.
     pub dst_id: String,
+    /// Semantic relationship label (e.g. `"in_power_domain"`, `"clocked_by"`).
     pub relation: String,
+    /// Source file or provenance label justifying this link.
     pub provenance_source: String,
 }
 
+/// Top-level `design_graph/1` multi-domain overlay document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesignGraphOverlay {
+    /// Schema version string ([`DESIGN_GRAPH_SCHEMA`]).
     pub schema: String,
+    /// Top module name for the unified design graph.
     pub design_top: String,
+    /// Source artifact provenance metadata.
     #[serde(default)]
     pub provenance: OverlayProvenance,
+    /// Per-domain summaries and constraints.
     #[serde(default)]
     pub domains: OverlayDomains,
+    /// Cross-domain entity links.
     #[serde(default)]
     pub cross_links: Vec<OverlayCrossLink>,
 }
 
+/// Persistent overlay state stored on [`Session`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OverlayState {
+    /// CSR register records ingested directly or via overlay manifests.
     pub csr_records: Vec<CsrOverlayRecord>,
+    /// All `design_graph/1` overlays loaded into the session.
     pub loaded_overlays: Vec<DesignGraphOverlay>,
 }
 

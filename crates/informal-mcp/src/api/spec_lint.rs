@@ -1,3 +1,7 @@
+//! Static RTL formal-readiness linting (`formal_lint`), workspace-bounded
+//! quick-fix application (`formal_fix_apply`), RTL signal navigation
+//! (`signal_nav`), and machine-verifiable specification auditing (`spec_audit`).
+
 use super::{err, opt_bool, opt_f64, opt_str, opt_u64, req_str, wrong, Api, Mode, Proposal, Reply};
 use crate::{diagnose, spec};
 use serde_json::{json, Value};

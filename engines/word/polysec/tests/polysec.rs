@@ -195,3 +195,133 @@ fn aig_bit_level_adder_miter_proves_equiv_and_catches_bit_bug() {
         other => panic!("expected NotEquivalent on bit-level mutant, got {other:?}"),
     }
 }
+
+#[test]
+fn signed_miter_operands_multi_bad_constraints_and_negated_sll() {
+    // 1. Signed miter operand: `bad = neq(-a, ~a)` must prove Equivalent, while
+    //    `bad = neq(-a, a)` must yield NotEquivalent (not ignore the `-` sign!).
+    let signed_eq = "\
+1 sort bitvec 8
+2 sort bitvec 1
+3 input 1 a
+4 not 1 3
+5 neq 2 -3 4
+6 bad 5
+";
+    let m_eq = informal_ir::parse(signed_eq).unwrap();
+    let res = check_btor2_miter(&m_eq, &PolySecConfig::default()).unwrap();
+    assert_eq!(res.verdict, PolySecVerdict::Equivalent);
+
+    let signed_neq = "\
+1 sort bitvec 8
+2 sort bitvec 1
+3 input 1 a
+4 neq 2 -3 3
+5 bad 4
+";
+    let m_neq = informal_ir::parse(signed_neq).unwrap();
+    let res = check_btor2_miter(&m_neq, &PolySecConfig::default()).unwrap();
+    assert!(
+        matches!(res.verdict, PolySecVerdict::NotEquivalent(cex) if cex.verified),
+        "negated miter operand `-3` vs `3` must be NotEquivalent"
+    );
+
+    // 2. Multiple `Op::Bad` lines: 1st bad is equivalent, 2nd bad is violated -> MUST NOT return Equivalent!
+    let multi_bad = "\
+1 sort bitvec 8
+2 sort bitvec 1
+3 input 1 a
+4 input 1 b
+5 add 1 3 4
+6 add 1 4 3
+7 neq 2 5 6
+8 bad 7
+9 neq 2 3 4
+10 bad 9
+";
+    let m_multi = informal_ir::parse(multi_bad).unwrap();
+    let res = check_btor2_miter(&m_multi, &PolySecConfig::default()).unwrap();
+    assert!(
+        matches!(res.verdict, PolySecVerdict::NotEquivalent(cex) if cex.verified),
+        "2nd bad line violation must never be skipped"
+    );
+
+    // 3. Model with `Op::Constraint` must cleanly return FallbackNeeded (not spurious NotEquivalent).
+    let constrained = "\
+1 sort bitvec 8
+2 sort bitvec 1
+3 input 1 a
+4 input 1 b
+5 eq 2 3 4
+6 constraint 5
+7 neq 2 3 4
+8 bad 7
+";
+    let m_con = informal_ir::parse(constrained).unwrap();
+    let res = check_btor2_miter(&m_con, &PolySecConfig::default()).unwrap();
+    assert!(
+        matches!(res.verdict, PolySecVerdict::FallbackNeeded { .. }),
+        "constrained model must yield FallbackNeeded, got {:?}",
+        res.verdict
+    );
+
+    // 4. Negated shift constant in `Op::Sll`: `a << (~0xFE)` == `a << 1` == `a + a` (mod 2^8).
+    let neg_sll = "\
+1 sort bitvec 8
+2 sort bitvec 1
+3 input 1 a
+4 consth 1 FE
+5 sll 1 3 -4
+6 add 1 3 3
+7 neq 2 5 6
+8 bad 7
+";
+    let m_sll = informal_ir::parse(neg_sll).unwrap();
+    let res = check_btor2_miter(&m_sll, &PolySecConfig::default()).unwrap();
+    assert_eq!(res.verdict, PolySecVerdict::Equivalent);
+    assert!(res.certificate.is_some_and(|c| c.verified));
+}
+
+#[test]
+fn wide_intermediate_and_aig_latch_cex_and_cancel() {
+    // 1. Intermediate node wider than 128 bits must yield FallbackNeeded without panicking.
+    let wide = "\
+1 sort bitvec 256
+2 sort bitvec 8
+3 sort bitvec 1
+4 input 1 big
+5 slice 2 4 7 0
+6 neq 3 5 5
+7 bad 6
+";
+    let m_wide = informal_ir::parse(wide).unwrap();
+    let res = check_btor2_miter(&m_wide, &PolySecConfig::default()).unwrap();
+    assert!(matches!(res.verdict, PolySecVerdict::FallbackNeeded { .. }));
+
+    // 2. Sequential AIG miter includes `Node::Latch` assignments in `PolyCex.inputs`.
+    let mut g = Aig::new();
+    let q = g.latch(informal_aig::Init::Zero);
+    g.names.insert(informal_aig::var(q), "state_q".into());
+    g.set_next(q, q);
+    let res = check_aig_word_miter(&g, &[q], &[q ^ 1], &PolySecConfig::default()).unwrap();
+    match res.verdict {
+        PolySecVerdict::NotEquivalent(cex) => {
+            assert!(cex.verified);
+            assert!(cex.named_inputs.contains_key("state_q"));
+            assert!(!cex.inputs.is_empty());
+        }
+        other => panic!("expected NotEquivalent with latch assignment, got {other:?}"),
+    }
+
+    // 3. Cancellation is honored by `PolySecEngine::check`.
+    use informal_engine::{CheckRequest, Engine, ModelFormat, RunContext, Verdict};
+    let ctx = RunContext::new(std::time::Duration::from_secs(5));
+    ctx.cancel.cancel();
+    let req = CheckRequest::new(
+        std::path::PathBuf::from("unused.btor2"),
+        ModelFormat::Btor2,
+        std::time::Duration::from_secs(5),
+    );
+    let er = informal_polysec::PolySecEngine.check(&req, &ctx).unwrap();
+    assert!(matches!(er.verdict, Verdict::Unknown { .. }));
+}

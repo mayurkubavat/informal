@@ -6,6 +6,8 @@
 //! (`informal-liveness`), and future bit-level engines — lives in its own
 //! modular crate/file behind [`informal_engine::Engine`].
 
+#![warn(missing_docs)]
+
 pub mod bmc;
 pub use informal_cert::{certificate, certify};
 pub mod cnf;
@@ -25,7 +27,7 @@ pub mod verify;
 use informal_engine::{Effort, Engine};
 use std::sync::Arc;
 
-pub use bmc::Bmc;
+pub use bmc::{format_named_witness, Bmc};
 pub use hub::{publish_certified_to_hub, seed_from_hub, HubBridge, LatchCodec};
 pub use ic3_engine::{Ic3Engine, Ic3Mt};
 pub use informal_aig::load as load_aig;

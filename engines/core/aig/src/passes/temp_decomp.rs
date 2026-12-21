@@ -62,6 +62,7 @@ pub fn analyze_transients(g: &Aig) -> TransientInfo {
     }
 
     let mut depth = 0usize;
+    let mut converged = false;
     let mut vals = vec![None; g.nodes.len()];
 
     for step in 0..MAX_TRANSIENT_STEPS {
@@ -81,21 +82,32 @@ pub fn analyze_transients(g: &Aig) -> TransientInfo {
         }
         if next_state == state {
             depth = step;
+            converged = true;
             break;
         }
         state = next_state;
         depth = step + 1;
     }
 
-    let constant_from_zero = init_state
-        .iter()
-        .zip(&ever_changed)
-        .map(|(&iv, &chg)| if !chg { iv } else { None })
-        .collect();
+    // Soundness: only claim steady-state or frame-0 constants when ternary
+    // simulation actually reached a fixpoint (`next_state == state`). If the
+    // step cap fired early (e.g. a shift register deeper than 64 or an
+    // oscillating clock), a latch that stayed constant through step 63 can
+    // still flip at step 64+.
+    let (steady_const, constant_from_zero) = if converged {
+        let const0 = init_state
+            .iter()
+            .zip(&ever_changed)
+            .map(|(&iv, &chg)| if !chg { iv } else { None })
+            .collect();
+        (state, const0)
+    } else {
+        (vec![None; n_latches], vec![None; n_latches])
+    };
 
     TransientInfo {
         transient_depth: depth,
-        steady_const: state,
+        steady_const,
         constant_from_zero,
     }
 }
@@ -115,5 +127,29 @@ pub fn simplify_transient_constants(
         Some((s, lm, im))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_convergent_shift_register_reports_no_false_constants() {
+        // 70-stage shift register initialized to 1, shifting in 0: does NOT
+        // reach fixpoint within MAX_TRANSIENT_STEPS (64), so latch 69 must
+        // NOT be reported as constant_from_zero or steady_const.
+        let mut g = Aig::new();
+        let stages: Vec<Lit> = (0..70).map(|_| g.latch(Init::One)).collect();
+        g.set_next(stages[0], crate::FALSE);
+        for i in 1..stages.len() {
+            g.set_next(stages[i], stages[i - 1]);
+        }
+        g.bads.push(*stages.last().unwrap());
+
+        let info = analyze_transients(&g);
+        assert_eq!(info.transient_depth, MAX_TRANSIENT_STEPS);
+        assert!(info.steady_const.iter().all(Option::is_none));
+        assert!(info.constant_from_zero.iter().all(Option::is_none));
     }
 }

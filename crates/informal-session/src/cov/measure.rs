@@ -12,6 +12,7 @@ use informal_ir::Op;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+/// Measures formal coverage obligations across the selected `tasks` and `models`.
 pub fn measure(
     s: &mut Session,
     tasks: &[String],

@@ -11,14 +11,16 @@ use serde::{Deserialize, Serialize};
 /// A formally verified monotone absorbing `0 -> 1` phase latch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonotoneLatch {
+    /// Zero-based index into `Aig::latches`.
     pub latch_idx: usize,
+    /// Earliest frame depth at which the latch is guaranteed `1`, if bounded.
     pub completion_depth: Option<usize>,
 }
 
 /// Configuration for [`solve_phase_split`].
 #[derive(Debug, Clone)]
 pub struct PhaseSplitConfig {
-    /// Maximum Phase-0 transient depth $D_{\max}$ to check for guaranteed completion.
+    /// Maximum Phase-0 transient depth `D_max` to check for guaranteed completion.
     pub max_phase0_depth: usize,
 }
 
@@ -33,18 +35,26 @@ impl Default for PhaseSplitConfig {
 /// Telemetry from [`solve_phase_split`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseSplitStats {
+    /// Total monotone absorbing `0 -> 1` latches discovered on the input AIG.
     pub monotone_latches_found: usize,
+    /// Index of the monotone latch selected for phase splitting, if any.
     pub selected_latch: Option<usize>,
+    /// Guaranteed completion depth `D` for the selected phase latch, if found.
     pub phase0_depth: Option<usize>,
+    /// Number of latches proved constant at the Phase-0 to Phase-1 boundary `t = D`.
     pub entry_constants_proved: usize,
+    /// Number of clauses in the certified steady-state inductive invariant.
     pub steady_invariant_clauses: usize,
 }
 
 /// Outcome of [`solve_phase_split`].
 #[derive(Debug, Clone)]
 pub struct PhaseSplitOutcome {
+    /// Final verified verdict (`Safe`, `Unsafe`, or `Unknown`).
     pub verdict: Verdict,
+    /// Blocked-state cubes forming the certified Phase-1 steady-state invariant, if proved.
     pub steady_invariant: Option<Vec<Cube>>,
+    /// Phase-detection and proof statistics.
     pub stats: PhaseSplitStats,
 }
 
@@ -141,8 +151,15 @@ pub fn solve_phase_split(
     stats.phase0_depth = Some(depth);
 
     // Phase 0: exact bounded safety check across 0..=depth on original `g`.
+    // Must strictly distinguish UNSAT (safe at depth `d`) from SAT (confirm CEX via
+    // `certify::find_unsafe`, which replays internally) and `Answer::Unknown` / timeout /
+    // replay failure (must bail as `Unknown` rather than proceeding to Phase 1!).
+    let mut u_bound = Unroll::new(g, make_sat(), false);
     for d in 0..=depth {
-        if ctx.should_stop() {
+        if u_bound
+            .add_frame_until(true, &|| ctx.should_stop())
+            .is_none()
+        {
             return PhaseSplitOutcome {
                 verdict: Verdict::Unknown {
                     reason: ctx.stop_reason().into(),
@@ -151,25 +168,42 @@ pub fn solve_phase_split(
                 stats,
             };
         }
-        if let Ok(trace) = certify::find_unsafe(g, d, &make_sat, &|| ctx.should_stop()) {
-            if certify::replay_unsafe(g, d, &trace).is_ok() {
-                return PhaseSplitOutcome {
-                    verdict: Verdict::Unsafe {
-                        depth: Some(d as u32),
-                    },
-                    steady_invariant: None,
-                    stats,
-                };
+        for &b in &g.bads {
+            let bd = u_bound.lit(d, b);
+            match u_bound.sat.solve(&[bd]) {
+                Answer::Unsat => {}
+                Answer::Sat => {
+                    return match certify::find_unsafe(g, d, &make_sat, &|| ctx.should_stop()) {
+                        Ok(_) => PhaseSplitOutcome {
+                            verdict: Verdict::Unsafe {
+                                depth: Some(d as u32),
+                            },
+                            steady_invariant: None,
+                            stats,
+                        },
+                        Err(e) => PhaseSplitOutcome {
+                            verdict: Verdict::Unknown {
+                                reason: format!("phase-0 CEX at depth {d} failed replay: {e}"),
+                            },
+                            steady_invariant: None,
+                            stats,
+                        },
+                    };
+                }
+                Answer::Unknown => {
+                    return PhaseSplitOutcome {
+                        verdict: Verdict::Unknown {
+                            reason: format!("phase-0 BMC returned unknown at depth {d}"),
+                        },
+                        steady_invariant: None,
+                        stats,
+                    };
+                }
             }
         }
     }
 
     // Prove exact constant latch values at the Phase-0 -> Phase-1 boundary (frame `depth`).
-    let mut u_bound = Unroll::new(g, make_sat(), false);
-    for _ in 0..=depth {
-        u_bound.add_frame();
-    }
-
     let mut steady = g.clone();
     for (li, l) in steady.latches.iter_mut().enumerate() {
         if li == phase_li {

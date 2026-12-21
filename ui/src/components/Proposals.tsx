@@ -4,6 +4,7 @@
 // what is accepted is tagged AI in the property table.
 import type { AiProposal, AiStatus } from "../backend";
 
+/** Human-readable label for each AI proposal kind. */
 export const KIND_LABEL: Record<AiProposal["kind"], string> = {
   assume: "Assumption",
   assert: "Assertion",
@@ -11,7 +12,7 @@ export const KIND_LABEL: Record<AiProposal["kind"], string> = {
   cut_point: "Cut point",
   command: "Tcl command",
 };
-export const STATE_LABEL: Record<AiProposal["state"], string> = {
+const STATE_LABEL: Record<AiProposal["state"], string> = {
   pending: "Waiting for you",
   applied: "Accepted",
   rejected: "Rejected",
@@ -21,14 +22,14 @@ export const STATE_LABEL: Record<AiProposal["state"], string> = {
   gone: "Gone with the cleared session",
 };
 
-// Pending first (oldest first, the order they were asked in), then the
-// decided ones, newest first.
+/** Order proposals with pending items first (oldest first), then decided items newest first. */
 export function ordered(list: AiProposal[]): AiProposal[] {
   const pending = list.filter((p) => p.state === "pending");
   const rest = list.filter((p) => p.state !== "pending").reverse();
   return [...pending, ...rest];
 }
 
+/** Review queue panel displaying pending and decided AI agent proposals. */
 export function Proposals({ ai, busy, onDecide }: { ai: AiStatus; busy: boolean; onDecide: (id: number, accept: boolean) => void }) {
   if (!ai.proposals.length) return <p className="empty">No proposals.</p>;
   return (

@@ -6,10 +6,10 @@
 //! in `<= i` steps, stored as blocked safe cubes `B_i` that CANNOT reach `Bad`
 //! in `<= i` steps). Excels at deep forward bug hunting and backward proofs.
 
-use crate::fcar::{format_named_witness, CarOutcome};
+use crate::fcar::CarOutcome;
 use informal_aig::{is_neg, neg, var, Aig, Init, Lit};
 use informal_bmc::unroll::Unroll;
-use informal_bmc::{ic3, solver, PreparedTrace};
+use informal_bmc::{format_named_witness, ic3, solver, PreparedTrace};
 use informal_engine::{Progress, RunContext};
 use informal_sat::{Answer, Sat};
 
@@ -69,6 +69,11 @@ pub fn run_bcar(g: &Aig, max_depth: Option<usize>, ctx: &RunContext) -> CarOutco
     let bad1 = step_u.bad(1);
     step_u.sat.add_clause(&[-act0_step, bad1]);
 
+    let mut latch_pos = vec![usize::MAX; g.nodes.len()];
+    for (i, l) in g.latches.iter().enumerate() {
+        latch_pos[var(l.lit) as usize] = i;
+    }
+
     // `frames[lvl]` holds cubes `c` that CANNOT reach `Bad` in `<= lvl` steps
     // (so `O_lvl = ∧_{j >= lvl} !c` over-approximates states reaching `Bad` in `<= lvl` steps).
     let mut act_step = vec![act0_step];
@@ -103,22 +108,22 @@ pub fn run_bcar(g: &Aig, max_depth: Option<usize>, ctx: &RunContext) -> CarOutco
             if ctx.should_stop() {
                 return CarOutcome::Aborted(ctx.stop_reason().into());
             }
-            if is_blocked_at(g, &frames, k, &r_states[rid].state) {
+            if is_blocked_at(&latch_pos, &frames, k, &r_states[rid].state) {
                 continue;
             }
-            if let Some(res) = block_forward_dfs(
+            let mut st = BcarState {
                 g,
-                &mut bad_u,
-                &mut step_u,
-                &mut init_u,
-                &act_step,
-                &act_init,
-                &mut frames,
-                &mut r_states,
-                rid,
-                k,
+                latch_pos: &latch_pos,
+                bad_u: &mut bad_u,
+                step_u: &mut step_u,
+                init_u: &mut init_u,
+                act_step: &act_step,
+                act_init: &act_init,
+                frames: &mut frames,
+                r_states: &mut r_states,
                 ctx,
-            ) {
+            };
+            if let Some(res) = st.block_forward_dfs(rid, k) {
                 return res;
             }
         }
@@ -143,19 +148,19 @@ pub fn run_bcar(g: &Aig, max_depth: Option<usize>, ctx: &RunContext) -> CarOutco
                         state: st,
                         parent: None,
                     });
-                    if let Some(res) = block_forward_dfs(
+                    let mut st = BcarState {
                         g,
-                        &mut bad_u,
-                        &mut step_u,
-                        &mut init_u,
-                        &act_step,
-                        &act_init,
-                        &mut frames,
-                        &mut r_states,
-                        rid,
-                        k,
+                        latch_pos: &latch_pos,
+                        bad_u: &mut bad_u,
+                        step_u: &mut step_u,
+                        init_u: &mut init_u,
+                        act_step: &act_step,
+                        act_init: &act_init,
+                        frames: &mut frames,
+                        r_states: &mut r_states,
                         ctx,
-                    ) {
+                    };
+                    if let Some(res) = st.block_forward_dfs(rid, k) {
                         return res;
                     }
                 }
@@ -200,105 +205,157 @@ pub fn run_bcar(g: &Aig, max_depth: Option<usize>, ctx: &RunContext) -> CarOutco
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn block_forward_dfs(
-    g: &Aig,
-    bad_u: &mut Unroll,
-    step_u: &mut Unroll,
-    init_u: &mut Unroll,
-    act_step: &[i32],
-    act_init: &[i32],
-    frames: &mut [Vec<ic3::Cube>],
-    r_states: &mut Vec<RState>,
-    start_rid: usize,
-    start_lvl: usize,
-    ctx: &RunContext,
-) -> Option<CarOutcome> {
-    let mut stack = vec![(start_rid, start_lvl)];
-    while let Some((rid, lvl)) = stack.pop() {
-        if ctx.should_stop() {
-            return Some(CarOutcome::Aborted(ctx.stop_reason().into()));
-        }
-        if is_blocked_at(g, frames, lvl, &r_states[rid].state) {
-            continue;
-        }
-        let mut assume = frame_assumptions(act_step, lvl - 1);
-        let state_lits: Vec<(Lit, i32)> = g
-            .latches
-            .iter()
-            .zip(&r_states[rid].state)
-            .map(|(l, &val)| {
-                let al = if val { l.lit } else { neg(l.lit) };
-                (al, step_u.lit(0, al))
-            })
-            .collect();
-        for &(_, sl) in &state_lits {
-            assume.push(sl);
-        }
+struct BcarState<'g, 'a> {
+    g: &'g Aig,
+    latch_pos: &'a [usize],
+    bad_u: &'a mut Unroll<'g>,
+    step_u: &'a mut Unroll<'g>,
+    init_u: &'a mut Unroll<'g>,
+    act_step: &'a [i32],
+    act_init: &'a [i32],
+    frames: &'a mut [Vec<ic3::Cube>],
+    r_states: &'a mut Vec<RState>,
+    ctx: &'a RunContext,
+}
 
-        match step_u.sat.solve(&assume) {
-            Answer::Unknown => return Some(CarOutcome::Aborted(ctx.stop_reason().into())),
-            Answer::Sat => {
-                let succ: Vec<bool> = g
-                    .latches
-                    .iter()
-                    .map(|l| step_u.sat.value(step_u.lit(1, l.lit)))
-                    .collect();
-                let inp0: Vec<bool> = g
-                    .inputs
-                    .iter()
-                    .map(|&i| step_u.sat.value(step_u.lit(0, i)))
-                    .collect();
-                let new_rid = r_states.len();
-                r_states.push(RState {
-                    state: succ.clone(),
-                    parent: Some((rid, inp0)),
-                });
-                if lvl == 1 {
-                    let inp_bad: Vec<bool> = g
-                        .inputs
-                        .iter()
-                        .map(|&i| step_u.sat.value(step_u.lit(1, i)))
-                        .collect();
-                    return Some(reconstruct_forward_cex(g, r_states, new_rid, inp_bad));
-                }
-                // Check if `succ` itself already satisfies `C & Bad` (early DFS bug hit!).
-                let bad_ass: Vec<i32> = g
-                    .latches
-                    .iter()
-                    .zip(&succ)
-                    .map(|(l, &v)| {
-                        let al = if v { l.lit } else { neg(l.lit) };
-                        bad_u.lit(0, al)
-                    })
-                    .collect();
-                if matches!(bad_u.sat.solve(&bad_ass), Answer::Sat) {
-                    let inp_bad: Vec<bool> = g
-                        .inputs
-                        .iter()
-                        .map(|&i| bad_u.sat.value(bad_u.lit(0, i)))
-                        .collect();
-                    return Some(reconstruct_forward_cex(g, r_states, new_rid, inp_bad));
-                }
-                stack.push((rid, lvl));
-                stack.push((new_rid, lvl - 1));
+impl<'g, 'a> BcarState<'g, 'a> {
+    /// Forward-DFS block `r_states[start_rid]` at backward frame `start_lvl`.
+    ///
+    /// # Backward frame soundness invariant
+    /// Every safe cube inserted into `frames[lvl]` is proved both unable to
+    /// transition into `O_{lvl-1}` (UNSAT core of `step_u`) and disjoint from
+    /// `Bad` (`ensure_disjoint_from_bad` returns `true` only on confirmed UNSAT).
+    /// Any `Answer::Unknown` aborts immediately instead of polluting frames.
+    fn block_forward_dfs(&mut self, start_rid: usize, start_lvl: usize) -> Option<CarOutcome> {
+        let mut stack = vec![(start_rid, start_lvl)];
+        while let Some((rid, lvl)) = stack.pop() {
+            if self.ctx.should_stop() {
+                return Some(CarOutcome::Aborted(self.ctx.stop_reason().into()));
             }
-            Answer::Unsat => {
-                let mut cube: ic3::Cube = state_lits
-                    .iter()
-                    .filter(|&&(_, sl)| step_u.sat.failed(sl))
-                    .map(|&(al, _)| al)
-                    .collect();
-                ensure_disjoint_from_bad(g, bad_u, &mut cube, &r_states[rid].state);
-                generalize_safe_cube(bad_u, step_u, act_step, lvl - 1, &mut cube, ctx);
-                cube.sort_unstable();
-                cube.dedup();
-                add_safe_cube(step_u, init_u, act_step, act_init, lvl, &cube);
-                frames[lvl].push(cube);
+            if is_blocked_at(self.latch_pos, self.frames, lvl, &self.r_states[rid].state) {
+                continue;
+            }
+            let mut assume = frame_assumptions(self.act_step, lvl - 1);
+            let state_lits: Vec<(Lit, i32)> = self
+                .g
+                .latches
+                .iter()
+                .zip(&self.r_states[rid].state)
+                .map(|(l, &val)| {
+                    let al = if val { l.lit } else { neg(l.lit) };
+                    (al, self.step_u.lit(0, al))
+                })
+                .collect();
+            for &(_, sl) in &state_lits {
+                assume.push(sl);
+            }
+
+            match self.step_u.sat.solve(&assume) {
+                Answer::Unknown => return Some(CarOutcome::Aborted(self.ctx.stop_reason().into())),
+                Answer::Sat => {
+                    let succ: Vec<bool> = self
+                        .g
+                        .latches
+                        .iter()
+                        .map(|l| self.step_u.sat.value(self.step_u.lit(1, l.lit)))
+                        .collect();
+                    let inp0: Vec<bool> = self
+                        .g
+                        .inputs
+                        .iter()
+                        .map(|&i| self.step_u.sat.value(self.step_u.lit(0, i)))
+                        .collect();
+                    let new_rid = self.r_states.len();
+                    self.r_states.push(RState {
+                        state: succ.clone(),
+                        parent: Some((rid, inp0)),
+                    });
+                    if lvl == 1 {
+                        let inp_bad: Vec<bool> = self
+                            .g
+                            .inputs
+                            .iter()
+                            .map(|&i| self.step_u.sat.value(self.step_u.lit(1, i)))
+                            .collect();
+                        return Some(reconstruct_forward_cex(
+                            self.g,
+                            self.r_states,
+                            new_rid,
+                            inp_bad,
+                        ));
+                    }
+                    // Check if `succ` itself already satisfies `C & Bad` (early DFS bug hit!).
+                    let bad_ass: Vec<i32> = self
+                        .g
+                        .latches
+                        .iter()
+                        .zip(&succ)
+                        .map(|(l, &v)| {
+                            let al = if v { l.lit } else { neg(l.lit) };
+                            self.bad_u.lit(0, al)
+                        })
+                        .collect();
+                    match self.bad_u.sat.solve(&bad_ass) {
+                        Answer::Sat => {
+                            let inp_bad: Vec<bool> = self
+                                .g
+                                .inputs
+                                .iter()
+                                .map(|&i| self.bad_u.sat.value(self.bad_u.lit(0, i)))
+                                .collect();
+                            return Some(reconstruct_forward_cex(
+                                self.g,
+                                self.r_states,
+                                new_rid,
+                                inp_bad,
+                            ));
+                        }
+                        Answer::Unknown => {
+                            return Some(CarOutcome::Aborted(self.ctx.stop_reason().into()));
+                        }
+                        Answer::Unsat => {}
+                    }
+                    stack.push((rid, lvl));
+                    stack.push((new_rid, lvl - 1));
+                }
+                Answer::Unsat => {
+                    let mut cube: ic3::Cube = state_lits
+                        .iter()
+                        .filter(|&&(_, sl)| self.step_u.sat.failed(sl))
+                        .map(|&(al, _)| al)
+                        .collect();
+                    if !ensure_disjoint_from_bad(
+                        self.g,
+                        self.bad_u,
+                        &mut cube,
+                        &self.r_states[rid].state,
+                    ) {
+                        return Some(CarOutcome::Aborted(self.ctx.stop_reason().into()));
+                    }
+                    generalize_safe_cube(
+                        self.bad_u,
+                        self.step_u,
+                        self.act_step,
+                        lvl - 1,
+                        &mut cube,
+                        self.ctx,
+                    );
+                    cube.sort_unstable();
+                    cube.dedup();
+                    add_safe_cube(
+                        self.step_u,
+                        self.init_u,
+                        self.act_step,
+                        self.act_init,
+                        lvl,
+                        &cube,
+                    );
+                    self.frames[lvl].push(cube);
+                }
             }
         }
+        None
     }
-    None
 }
 
 fn frame_assumptions(act_step: &[i32], lvl: usize) -> Vec<i32> {
@@ -309,15 +366,16 @@ fn frame_assumptions(act_step: &[i32], lvl: usize) -> Vec<i32> {
     }
 }
 
-fn is_blocked_at(g: &Aig, frames: &[Vec<ic3::Cube>], lvl: usize, state: &[bool]) -> bool {
-    let mut latch_idx = std::collections::HashMap::with_capacity(g.latches.len());
-    for (i, l) in g.latches.iter().enumerate() {
-        latch_idx.insert(var(l.lit), i);
-    }
+fn is_blocked_at(
+    latch_pos: &[usize],
+    frames: &[Vec<ic3::Cube>],
+    lvl: usize,
+    state: &[bool],
+) -> bool {
     for f in &frames[lvl..] {
         for cube in f {
             if cube.iter().all(|&al| {
-                let i = latch_idx[&var(al)];
+                let i = latch_pos[var(al) as usize];
                 state[i] ^ is_neg(al)
             }) {
                 return true;
@@ -327,11 +385,22 @@ fn is_blocked_at(g: &Aig, frames: &[Vec<ic3::Cube>], lvl: usize, state: &[bool])
     false
 }
 
-fn ensure_disjoint_from_bad(g: &Aig, bad_u: &mut Unroll, cube: &mut ic3::Cube, state: &[bool]) {
+/// Strengthen `cube` with literals from `state` until `C & Bad & cube` is
+/// confirmed `Answer::Unsat`. Returns `false` on `Answer::Unknown` or if
+/// `state` itself intersects `Bad`, preventing unverified cubes from entering
+/// backward `O`-frames.
+fn ensure_disjoint_from_bad(
+    g: &Aig,
+    bad_u: &mut Unroll,
+    cube: &mut ic3::Cube,
+    state: &[bool],
+) -> bool {
     loop {
         let assume: Vec<i32> = cube.iter().map(|&al| bad_u.lit(0, al)).collect();
-        if !matches!(bad_u.sat.solve(&assume), Answer::Sat) {
-            return;
+        match bad_u.sat.solve(&assume) {
+            Answer::Unsat => return true,
+            Answer::Unknown => return false,
+            Answer::Sat => {}
         }
         let mut added = false;
         for (l, &val) in g.latches.iter().zip(state) {
@@ -346,7 +415,7 @@ fn ensure_disjoint_from_bad(g: &Aig, bad_u: &mut Unroll, cube: &mut ic3::Cube, s
             }
         }
         if !added {
-            return;
+            return false;
         }
     }
 }
@@ -567,5 +636,31 @@ fn extract_cubes_from_pair(
                 lemmas.push(cube);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn ensure_disjoint_from_bad_returns_false_on_unknown() {
+        let mut g = Aig::new();
+        let a = g.latch(Init::Zero);
+        g.set_next(a, a);
+        g.bads.push(a);
+
+        let ctx = RunContext::new(Duration::from_secs(5));
+        ctx.cancel.cancel();
+        let mut bad_u = Unroll::new(&g, solver(&ctx), true);
+        bad_u.add_frame();
+        let b0 = bad_u.bad(0);
+        bad_u.sat.add_clause(&[b0]);
+        let mut cube = vec![a];
+        assert!(
+            !ensure_disjoint_from_bad(&g, &mut bad_u, &mut cube, &[false]),
+            "cancelled solver returning Unknown must NOT report cube disjoint from Bad"
+        );
     }
 }

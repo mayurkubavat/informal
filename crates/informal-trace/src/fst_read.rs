@@ -30,24 +30,39 @@ pub struct FstSignalMeta {
     pub clock: bool,
 }
 
+/// Maximum single allocation permitted when decoding an FST block or
+/// decompressed hierarchy/wave payload (256 MiB).
+const MAX_FST_ALLOC: usize = 256 * 1024 * 1024;
+
 /// Lightweight file metadata obtained without reading value-change payloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FstMeta {
+    /// Total number of frames (cycles or model steps) in the trace.
     pub frames: usize,
+    /// True when each frame represents a half-cycle model step rather than a full cycle.
     pub steps: bool,
+    /// FST timescale exponent (power of 10 seconds, e.g. `-9` for `1ns`).
     pub timescale: i8,
+    /// First simulation timestamp recorded in the FST header.
     pub start_time: u64,
+    /// Last simulation timestamp recorded in the FST header.
     pub end_time: u64,
+    /// All signals declared in the FST hierarchy block.
     pub signals: Vec<FstSignalMeta>,
+    /// Auxiliary trace comments (such as liveness lasso annotations).
     pub notes: Vec<String>,
+    /// Number of value-change blocks indexed in the file.
     pub block_count: usize,
 }
 
 /// Decoded signal run-length values within a requested frame window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowSignal {
+    /// Full hierarchical signal path.
     pub name: String,
+    /// Bit width of the signal.
     pub width: usize,
+    /// True for the trace's clock lane.
     pub clock: bool,
     /// `(frame, msb_first_bits)` transitions starting at `first_frame`.
     pub runs: Vec<(usize, String)>,
@@ -56,11 +71,17 @@ pub struct WindowSignal {
 /// Result of a streamed windowed FST read (`[first_frame..=last_frame]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceWindow {
+    /// Total number of frames in the complete trace.
     pub total_frames: usize,
+    /// True when frames represent model steps rather than full clock cycles.
     pub steps: bool,
+    /// Clamped first frame index included in this window.
     pub first_frame: usize,
+    /// Clamped inclusive last frame index included in this window.
     pub last_frame: usize,
+    /// Decoded run-length waveforms for each selected signal.
     pub signals: Vec<WindowSignal>,
+    /// Auxiliary trace comments copied from the file metadata.
     pub notes: Vec<String>,
     /// Number of VC blocks actually read from disk/stream (for diagnostics/tests).
     pub blocks_read: usize,
@@ -122,11 +143,24 @@ impl<R: Read + Seek> FstReader<R> {
             if blen < 8 {
                 bail!("corrupt FST block length {blen} at offset {pos}");
             }
-            let body_len = (blen - 8) as usize;
-            let body_offset = pos + 9;
-            if body_offset + (body_len as u64) > total_len {
+            let body_len_u64 = blen - 8;
+            let body_offset = pos
+                .checked_add(9)
+                .ok_or_else(|| anyhow::anyhow!("FST block offset overflow at {pos}"))?;
+            let block_end = body_offset
+                .checked_add(body_len_u64)
+                .ok_or_else(|| anyhow::anyhow!("FST block length overflow at offset {pos}"))?;
+            if block_end > total_len {
                 bail!("truncated FST block type {btype} at offset {pos}");
             }
+            let body_len = usize::try_from(body_len_u64)
+                .ok()
+                .filter(|&n| n <= MAX_FST_ALLOC)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "FST block length {body_len_u64} exceeds limit ({MAX_FST_ALLOC} bytes)"
+                    )
+                })?;
 
             match btype {
                 FST_BL_HDR => {
@@ -166,14 +200,22 @@ impl<R: Read + Seek> FstReader<R> {
                     if hbuf.len() < 8 {
                         bail!("truncated FST LZ4 hierarchy");
                     }
-                    let uncomp_len = u64::from_be_bytes(hbuf[0..8].try_into().unwrap()) as usize;
+                    let uncomp_u64 = u64::from_be_bytes(hbuf[0..8].try_into().unwrap());
+                    let uncomp_len = usize::try_from(uncomp_u64)
+                        .ok()
+                        .filter(|&n| n <= MAX_FST_ALLOC)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "FST hierarchy uncompressed length {uncomp_u64} exceeds limit ({MAX_FST_ALLOC} bytes)"
+                            )
+                        })?;
                     hier_raw = Some(lz4::decompress(&hbuf[8..], uncomp_len)?);
                 }
                 _ => {
                     // Skip blackout/auxiliary blocks cleanly.
                 }
             }
-            pos = body_offset + (body_len as u64);
+            pos = block_end;
         }
 
         if !saw_header {
@@ -215,6 +257,7 @@ impl<R: Read + Seek> FstReader<R> {
         })
     }
 
+    /// Returns the decoded FST file metadata.
     pub fn meta(&self) -> &FstMeta {
         &self.meta
     }
@@ -405,15 +448,22 @@ fn parse_geometry(body: &[u8]) -> Result<Vec<usize>> {
     if body.len() < 16 {
         bail!("truncated FST geometry block");
     }
-    let uncomp_len = u64::from_be_bytes(body[0..8].try_into().unwrap()) as usize;
-    let count = u64::from_be_bytes(body[8..16].try_into().unwrap()) as usize;
+    let uncomp_len = u64::from_be_bytes(body[0..8].try_into().unwrap());
+    let count_u64 = u64::from_be_bytes(body[8..16].try_into().unwrap());
     let payload = &body[16..];
-    if payload.len() != uncomp_len {
+    if (payload.len() as u64) != uncomp_len {
         bail!(
             "compressed FST geometry ({} != {uncomp_len}) requires uncompressed geometry",
             payload.len()
         );
     }
+    if count_u64 > payload.len() as u64 {
+        bail!(
+            "corrupt FST geometry count {count_u64} exceeds payload length {}",
+            payload.len()
+        );
+    }
+    let count = count_u64 as usize;
     let mut off = 0usize;
     let mut widths = Vec::with_capacity(count);
     for _ in 0..count {
@@ -532,30 +582,42 @@ fn decode_vc_block_window(
 
     // 1. Parse trailer: time table sits at the tail of the block.
     let tail = body.len();
-    let time_uncomp = u64::from_be_bytes(body[tail - 24..tail - 16].try_into().unwrap()) as usize;
-    let time_comp = u64::from_be_bytes(body[tail - 16..tail - 8].try_into().unwrap()) as usize;
-    let time_count = u64::from_be_bytes(body[tail - 8..tail].try_into().unwrap()) as usize;
-    if time_comp + 24 + 8 > tail {
+    let time_uncomp = u64::from_be_bytes(body[tail - 24..tail - 16].try_into().unwrap());
+    let time_comp = u64::from_be_bytes(body[tail - 16..tail - 8].try_into().unwrap());
+    let time_count = u64::from_be_bytes(body[tail - 8..tail].try_into().unwrap());
+    let Some(time_comp_sz) = usize::try_from(time_comp).ok() else {
+        bail!("corrupt FST time table length");
+    };
+    if time_comp_sz.checked_add(32).is_none_or(|n| n > tail) {
         bail!("corrupt FST time table length");
     }
-    let time_start = tail - 24 - time_comp;
+    let time_start = tail - 24 - time_comp_sz;
     if time_comp != time_uncomp {
         bail!("zlib-compressed FST time table is not supported");
     }
+    if time_count > time_comp {
+        bail!("corrupt FST time table count");
+    }
+    let time_count = time_count as usize;
     let mut times = Vec::with_capacity(time_count);
     {
         let mut toff = 0usize;
-        let tslice = &body[time_start..time_start + time_comp];
+        let tslice = &body[time_start..time_start + time_comp_sz];
         let mut acc = 0u64;
         for _ in 0..time_count {
-            acc += read_uleb128(tslice, &mut toff)?;
+            acc = acc
+                .checked_add(read_uleb128(tslice, &mut toff)?)
+                .ok_or_else(|| anyhow::anyhow!("FST timestamp overflow"))?;
             times.push(acc);
         }
     }
 
     // 2. Parse position table immediately preceding the time table.
-    let pos_len = u64::from_be_bytes(body[time_start - 8..time_start].try_into().unwrap()) as usize;
-    if pos_len + 8 > time_start {
+    let pos_len_u64 = u64::from_be_bytes(body[time_start - 8..time_start].try_into().unwrap());
+    let Some(pos_len) = usize::try_from(pos_len_u64).ok() else {
+        bail!("corrupt FST position table length");
+    };
+    if pos_len.checked_add(8).is_none_or(|n| n > time_start) {
         bail!("corrupt FST position table length");
     }
     let pos_start = time_start - 8 - pos_len;
@@ -563,28 +625,37 @@ fn decode_vc_block_window(
 
     // 3. Parse frame initial bits at head of block (after 24-byte header).
     let mut off = 24usize;
-    let bits_uncomp = read_uleb128(body, &mut off)? as usize;
-    let bits_comp = read_uleb128(body, &mut off)? as usize;
+    let bits_uncomp = read_uleb128(body, &mut off)?;
+    let bits_comp = read_uleb128(body, &mut off)?;
     let _bits_count = read_uleb128(body, &mut off)?;
-    if off + bits_comp > pos_start {
+    let Some(bits_comp_sz) = usize::try_from(bits_comp).ok() else {
+        bail!("truncated FST frame bits");
+    };
+    if off.checked_add(bits_comp_sz).is_none_or(|n| n > pos_start) {
         bail!("truncated FST frame bits");
     }
     if bits_comp != bits_uncomp {
         bail!("compressed FST frame bits not supported");
     }
-    let frame_bits = &body[off..off + bits_comp];
-    off += bits_comp;
+    let frame_bits = &body[off..off + bits_comp_sz];
+    off += bits_comp_sz;
 
     // Precompute byte offsets of each handle's initial bits in `frame_bits`.
     let mut bit_offsets = Vec::with_capacity(widths.len());
     let mut boff = 0usize;
     for &w in widths {
         bit_offsets.push(boff);
-        boff += w;
+        boff = boff
+            .checked_add(w)
+            .ok_or_else(|| anyhow::anyhow!("FST bit offset overflow"))?;
     }
 
     // 4. Parse wave section header.
-    let waves_count = read_uleb128(body, &mut off)? as usize;
+    let waves_count_raw = read_uleb128(body, &mut off)?;
+    let waves_count = usize::try_from(waves_count_raw)
+        .ok()
+        .filter(|&n| n <= widths.len())
+        .ok_or_else(|| anyhow::anyhow!("FST wave count {waves_count_raw} > {}", widths.len()))?;
     if off >= pos_start {
         bail!("truncated FST wave header");
     }
@@ -602,20 +673,22 @@ fn decode_vc_block_window(
         if v == 0 {
             offsets.push(None);
         } else if (v & 1) == 1 {
-            let delta = v >> 1;
-            prev_pos += delta;
+            prev_pos = prev_pos
+                .checked_add(v >> 1)
+                .ok_or_else(|| anyhow::anyhow!("FST wave offset overflow"))?;
             if prev_pos <= 0 {
                 bail!("invalid FST wave offset {prev_pos}");
             }
-            offsets.push(Some((prev_pos - 1) as usize));
+            let pos_u = usize::try_from(prev_pos - 1)
+                .ok()
+                .filter(|&p| p <= wave_blob.len())
+                .ok_or_else(|| anyhow::anyhow!("FST wave offset {prev_pos} out of bounds"))?;
+            offsets.push(Some(pos_u));
         } else if v > 0 {
-            let zeros = (v >> 1) as usize;
-            for _ in 0..zeros {
-                offsets.push(None);
-            }
+            let zeros = ((v as u64) >> 1).min((waves_count - offsets.len()) as u64) as usize;
+            offsets.resize(offsets.len() + zeros, None);
         } else {
-            // Dynamic alias pointing to an earlier handle `(-v >> 1) - 1`.
-            let alias_idx = ((-v) >> 1) as usize;
+            let alias_idx = (v.unsigned_abs() >> 1) as usize;
             let aliased = alias_idx
                 .checked_sub(1)
                 .and_then(|i| offsets.get(i).copied().flatten());
@@ -664,7 +737,15 @@ fn decode_vc_block_window(
             let stream = &wave_blob[*start..end];
             if !stream.is_empty() {
                 let mut soff = 0usize;
-                let uncomp = read_uleb128(stream, &mut soff)? as usize;
+                let uncomp_u64 = read_uleb128(stream, &mut soff)?;
+                let uncomp = usize::try_from(uncomp_u64)
+                    .ok()
+                    .filter(|&n| n <= MAX_FST_ALLOC)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "FST wave stream uncompressed length {uncomp_u64} exceeds limit ({MAX_FST_ALLOC} bytes)"
+                        )
+                    })?;
                 let decoded_owned;
                 let raw: &[u8] = if uncomp == 0 {
                     &stream[soff..]

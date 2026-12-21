@@ -137,7 +137,10 @@ endmodule
     .unwrap();
 
     let (st, vac) = prop_result(&sh, "vacuity_multi.a_multi_nonvac");
-    assert!(matches!(st, Status::Proven { .. }), "a_multi_nonvac: {st:?}");
+    assert!(
+        matches!(st, Status::Proven { .. }),
+        "a_multi_nonvac: {st:?}"
+    );
     assert_eq!(vac, Some(Vacuity::NonVacuous));
 
     let (st, vac) = prop_result(&sh, "vacuity_multi.a_overlap_ok");
@@ -163,7 +166,10 @@ endmodule
     assert_eq!(vac, Some(Vacuity::Vacuous));
 
     let (st, vac) = prop_result(&sh, "vacuity_multi.a_abort_nonvac");
-    assert!(matches!(st, Status::Proven { .. }), "a_abort_nonvac: {st:?}");
+    assert!(
+        matches!(st, Status::Proven { .. }),
+        "a_abort_nonvac: {st:?}"
+    );
     assert_eq!(vac, Some(Vacuity::NonVacuous));
 
     let report = sh.eval("report").unwrap();

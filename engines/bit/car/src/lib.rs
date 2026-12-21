@@ -8,6 +8,8 @@
 //!   a persistent forward `U`-sequence of reachable states and backward
 //!   `O`-frames of safe cubes.
 
+#![warn(missing_docs)]
+
 pub mod bcar;
 pub mod fcar;
 
@@ -25,6 +27,8 @@ use std::time::Instant;
 
 /// Complementary Approximate Reachability engine (Forward or Backward mode).
 pub struct CarEngine {
+    /// When `true`, runs Backward CAR (`informal-bcar`); when `false`, runs
+    /// Forward CAR (`informal-car`).
     pub backward: bool,
 }
 

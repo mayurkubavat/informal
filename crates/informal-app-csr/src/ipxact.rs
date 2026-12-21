@@ -43,6 +43,50 @@ fn unescape_xml(s: &str) -> String {
         .replace("&apos;", "'")
 }
 
+fn skip_xml_declaration(input: &str, start: usize) -> Result<usize, String> {
+    let bytes = input.as_bytes();
+    let mut j = start + 2;
+    let mut bracket_depth = 0usize;
+    let mut in_q: Option<u8> = None;
+
+    while j < bytes.len() {
+        let b = bytes[j];
+        if let Some(q) = in_q {
+            if b == q {
+                in_q = None;
+            }
+            j += 1;
+            continue;
+        }
+        if b == b'<' && bracket_depth > 0 {
+            if input[j..].starts_with("<!--") {
+                let end = input[j + 4..]
+                    .find("-->")
+                    .ok_or("IP-XACT XML: unterminated comment in declaration")?;
+                j += 4 + end + 3;
+                continue;
+            }
+            if input[j..].starts_with("<?") {
+                let end = input[j + 2..]
+                    .find("?>")
+                    .ok_or("IP-XACT XML: unterminated processing instruction in declaration")?;
+                j += 2 + end + 2;
+                continue;
+            }
+        }
+        match b {
+            b'"' | b'\'' => in_q = Some(b),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'>' if bracket_depth == 0 => return Ok(j + 1),
+            _ => {}
+        }
+        j += 1;
+    }
+
+    Err("IP-XACT XML: unterminated declaration".to_string())
+}
+
 fn parse_xml_nodes(input: &str) -> Result<Vec<XmlNode>, String> {
     let bytes = input.as_bytes();
     let mut i = 0usize;
@@ -80,11 +124,8 @@ fn parse_xml_nodes(input: &str) -> Result<Vec<XmlNode>, String> {
                 return Err("IP-XACT XML: unterminated processing instruction".to_string());
             }
             if input[i..].starts_with("<!") {
-                if let Some(end) = input[i + 2..].find('>') {
-                    i += 2 + end + 1;
-                    continue;
-                }
-                return Err("IP-XACT XML: unterminated declaration".to_string());
+                i = skip_xml_declaration(input, i)?;
+                continue;
             }
             // Find matching `>` outside quotes
             let mut j = i + 1;
@@ -229,27 +270,42 @@ fn collect_registers(
     let mut cur_width = default_width;
     if node.tag == "addressBlock" {
         if let Some(ba) = node.child_text("baseAddress") {
-            next_base += parse_ipxact_u64(ba)?;
+            let ba_val = parse_ipxact_u64(ba)?;
+            next_base = next_base.checked_add(ba_val).ok_or_else(|| {
+                format!("IP-XACT XML: addressBlock baseAddress `{ba}` overflows u64")
+            })?;
         }
         if let Some(w) = node.child_text("width") {
-            cur_width = parse_ipxact_u64(w)? as u32;
+            let w_val = parse_ipxact_u64(w)?;
+            cur_width = u32::try_from(w_val)
+                .map_err(|_| format!("IP-XACT XML: addressBlock width `{w}` overflows u32"))?;
         }
     } else if node.tag == "registerFile" {
         if let Some(off) = node.child_text("addressOffset") {
-            next_base += parse_ipxact_u64(off)?;
+            let off_val = parse_ipxact_u64(off)?;
+            next_base = next_base.checked_add(off_val).ok_or_else(|| {
+                format!("IP-XACT XML: registerFile addressOffset `{off}` overflows u64")
+            })?;
         }
     } else if node.tag == "register" {
         let name = node
             .child_text("name")
             .ok_or("IP-XACT XML: <register> missing <name>")?
             .to_string();
+        let reg_off = match node.child_text("addressOffset") {
+            Some(o) => parse_ipxact_u64(o)?,
+            None => 0,
+        };
         let offset = next_base
-            + match node.child_text("addressOffset") {
-                Some(o) => parse_ipxact_u64(o)?,
-                None => 0,
-            };
+            .checked_add(reg_off)
+            .ok_or_else(|| format!("IP-XACT XML: register `{name}` addressOffset overflows u64"))?;
         let reg_width = match node.child_text("size") {
-            Some(sz) => parse_ipxact_u64(sz)? as u32,
+            Some(sz) => {
+                let sz_val = parse_ipxact_u64(sz)?;
+                u32::try_from(sz_val).map_err(|_| {
+                    format!("IP-XACT XML: register `{name}` size `{sz}` overflows u32")
+                })?
+            }
             None => cur_width,
         };
         let reg_access = node.child_text("access");
@@ -270,13 +326,28 @@ fn collect_registers(
                 .ok_or_else(|| format!("IP-XACT XML: <field> in `{name}` missing <name>"))?
                 .to_string();
             let lsb = match fnode.child_text("bitOffset") {
-                Some(b) => parse_ipxact_u64(b)? as u32,
+                Some(b) => {
+                    let b_val = parse_ipxact_u64(b)?;
+                    u32::try_from(b_val).map_err(|_| {
+                        format!("IP-XACT XML: field `{fname}` bitOffset `{b}` overflows u32")
+                    })?
+                }
                 None => 0,
             };
             let width = match fnode.child_text("bitWidth") {
-                Some(w) => parse_ipxact_u64(w)? as u32,
+                Some(w) => {
+                    let w_val = parse_ipxact_u64(w)?;
+                    u32::try_from(w_val).map_err(|_| {
+                        format!("IP-XACT XML: field `{fname}` bitWidth `{w}` overflows u32")
+                    })?
+                }
                 None => 1,
             };
+            if lsb.checked_add(width).is_none() {
+                return Err(format!(
+                    "IP-XACT XML: field `{fname}` bit range (bitOffset={lsb}, bitWidth={width}) overflows u32"
+                ));
+            }
             let f_access = map_ipxact_access(
                 fnode.child_text("access").or(reg_access),
                 fnode.child_text("modifiedWriteValue"),
@@ -286,12 +357,8 @@ fn collect_registers(
             let f_reset = match extract_reset_value(fnode)? {
                 Some(v) => Some(v),
                 None => reg_reset.map(|rv| {
-                    let mask = if width >= 64 {
-                        u64::MAX
-                    } else {
-                        (1u64 << width) - 1
-                    };
-                    (rv >> lsb) & mask
+                    let mask = 1u64.checked_shl(width).map_or(u64::MAX, |v| v - 1);
+                    rv.checked_shr(lsb).unwrap_or(0) & mask
                 }),
             };
             fields.push(CsrFieldSpec {
@@ -347,4 +414,178 @@ pub fn parse_ipxact_csr(text: &str) -> Result<Vec<CsrRegSpec>, String> {
         return Err("IP-XACT XML: no <register> elements found in specification".to_string());
     }
     Ok(regs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_reset_shift_guards_lsb_ge_64_and_wide_masks() {
+        let xml = r#"
+<ipxact:component>
+  <ipxact:memoryMaps>
+    <ipxact:memoryMap>
+      <ipxact:addressBlock>
+        <ipxact:baseAddress>0x0</ipxact:baseAddress>
+        <ipxact:width>128</ipxact:width>
+        <ipxact:register>
+          <ipxact:name>WIDE_REG</ipxact:name>
+          <ipxact:addressOffset>0x0</ipxact:addressOffset>
+          <ipxact:size>128</ipxact:size>
+          <ipxact:resets>
+            <ipxact:reset>
+              <ipxact:value>0xDEAD_BEEF_CAFE_BABE</ipxact:value>
+            </ipxact:reset>
+          </ipxact:resets>
+          <ipxact:field>
+            <ipxact:name>lo_word</ipxact:name>
+            <ipxact:bitOffset>0</ipxact:bitOffset>
+            <ipxact:bitWidth>64</ipxact:bitWidth>
+          </ipxact:field>
+          <ipxact:field>
+            <ipxact:name>hi_inherited</ipxact:name>
+            <ipxact:bitOffset>64</ipxact:bitOffset>
+            <ipxact:bitWidth>32</ipxact:bitWidth>
+          </ipxact:field>
+          <ipxact:field>
+            <ipxact:name>hi_explicit</ipxact:name>
+            <ipxact:bitOffset>96</ipxact:bitOffset>
+            <ipxact:bitWidth>32</ipxact:bitWidth>
+            <ipxact:resets>
+              <ipxact:reset>
+                <ipxact:value>0x12345678</ipxact:value>
+              </ipxact:reset>
+            </ipxact:resets>
+          </ipxact:field>
+          <ipxact:field>
+            <ipxact:name>zero_w</ipxact:name>
+            <ipxact:bitOffset>4</ipxact:bitOffset>
+            <ipxact:bitWidth>0</ipxact:bitWidth>
+          </ipxact:field>
+        </ipxact:register>
+      </ipxact:addressBlock>
+    </ipxact:memoryMap>
+  </ipxact:memoryMaps>
+</ipxact:component>
+"#;
+        let regs = parse_ipxact_csr(xml).expect("lsb >= 64 should not overflow or panic");
+        assert_eq!(regs.len(), 1);
+        let fields = &regs[0].fields;
+        assert_eq!(fields[0].name, "lo_word");
+        assert_eq!(fields[0].reset, 0xDEAD_BEEF_CAFE_BABE);
+        assert_eq!(fields[1].name, "hi_inherited");
+        assert_eq!(fields[1].lsb, 64);
+        assert_eq!(fields[1].reset, 0);
+        assert!(fields[1].has_reset);
+        assert_eq!(fields[2].name, "hi_explicit");
+        assert_eq!(fields[2].reset, 0x1234_5678);
+        assert_eq!(fields[3].name, "zero_w");
+        assert_eq!(fields[3].reset, 0);
+    }
+
+    #[test]
+    fn checked_offset_and_width_overflow_returns_err() {
+        let reg_offset_overflow = r#"
+<component>
+  <addressBlock>
+    <baseAddress>0xFFFFFFFFFFFFFFF0</baseAddress>
+    <register>
+      <name>OVER</name>
+      <addressOffset>0x20</addressOffset>
+    </register>
+  </addressBlock>
+</component>
+"#;
+        let err = parse_ipxact_csr(reg_offset_overflow).unwrap_err();
+        assert!(err.contains("overflows u64"), "unexpected error: {err}");
+
+        let regfile_offset_overflow = r#"
+<component>
+  <addressBlock>
+    <baseAddress>0xFFFFFFFFFFFFFFF0</baseAddress>
+    <registerFile>
+      <addressOffset>0x20</addressOffset>
+      <register>
+        <name>NESTED</name>
+        <addressOffset>0x0</addressOffset>
+      </register>
+    </registerFile>
+  </addressBlock>
+</component>
+"#;
+        let err = parse_ipxact_csr(regfile_offset_overflow).unwrap_err();
+        assert!(err.contains("overflows u64"), "unexpected error: {err}");
+
+        let width_truncation = r#"
+<component>
+  <addressBlock>
+    <width>0x100000000</width>
+    <register>
+      <name>BAD_W</name>
+      <addressOffset>0x0</addressOffset>
+    </register>
+  </addressBlock>
+</component>
+"#;
+        let err = parse_ipxact_csr(width_truncation).unwrap_err();
+        assert!(err.contains("overflows u32"), "unexpected error: {err}");
+
+        let bit_range_overflow = r#"
+<component>
+  <addressBlock>
+    <register>
+      <name>BAD_FLD</name>
+      <addressOffset>0x0</addressOffset>
+      <field>
+        <name>huge</name>
+        <bitOffset>0xFFFFFFFF</bitOffset>
+        <bitWidth>2</bitWidth>
+      </field>
+    </register>
+  </addressBlock>
+</component>
+"#;
+        let err = parse_ipxact_csr(bit_range_overflow).unwrap_err();
+        assert!(err.contains("overflows u32"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn doctype_internal_dtd_subset_brackets_are_skipped() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE component [
+  <!ELEMENT component ANY>
+  <!ENTITY tricky "value with > and ] inside quotes">
+  <!-- comment inside DTD with ] and > -->
+  <?pi inside dtd > ] ?>
+]>
+<component>
+  <addressBlock>
+    <baseAddress>0x100</baseAddress>
+    <register>
+      <name>CTRL</name>
+      <addressOffset>0x4</addressOffset>
+      <field>
+        <name>en</name>
+        <bitOffset>0</bitOffset>
+        <bitWidth>1</bitWidth>
+      </field>
+    </register>
+  </addressBlock>
+</component>
+"#;
+        let regs = parse_ipxact_csr(xml).expect("internal DTD subset must not break XML lexer");
+        assert_eq!(regs.len(), 1);
+        assert_eq!(regs[0].name, "CTRL");
+        assert_eq!(regs[0].offset, 0x104);
+        assert_eq!(regs[0].fields.len(), 1);
+        assert_eq!(regs[0].fields[0].name, "en");
+
+        let unterminated = r#"<!DOCTYPE component [ <!ENTITY x "1"> <component/>"#;
+        let err = parse_ipxact_csr(unterminated).unwrap_err();
+        assert!(
+            err.contains("unterminated declaration"),
+            "unexpected error: {err}"
+        );
+    }
 }

@@ -1,6 +1,7 @@
 import { statusKey, statusText, type ViewProp } from "../model";
 
 // Small status glyphs, the only strong colour in the window.
+/** Compact semantic status icon for a property verdict key. */
 export function Glyph({ k }: { k: string }) {
   const c = `glyph st-${k}`;
   const props = { className: c, width: 12, height: 12, viewBox: "0 0 12 12", "aria-hidden": true, fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
@@ -29,6 +30,7 @@ export function Glyph({ k }: { k: string }) {
   }
 }
 
+/** Inline status badge combining [`Glyph`] and human-readable status text. */
 export function Status({ p }: { p: ViewProp }) {
   const k = statusKey(p);
   return (

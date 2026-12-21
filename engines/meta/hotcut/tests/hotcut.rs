@@ -139,3 +139,46 @@ fn diverse_cex_clustering_recovers_missing_handshake_assume_without_auto_apply()
         "noise inputs must not dominate proposals: {top3:?}"
     );
 }
+
+#[test]
+fn diverse_cex_clustering_handles_toggling_handshake_and_free_init_latches() {
+    // 2-cycle bug where `valid` MUST be 0 at cycle 0 and 1 at cycle 1,
+    // and `ready` MUST be 1 at cycle 0 and 0 at cycle 1 (both signals toggle in every CEX!).
+    // Also includes an `Init::Free` latch so free-init blocking is exercised.
+    let mut g = Aig::new();
+    let valid = g.input();
+    let ready = g.input();
+    g.names.insert(var(valid), "bus.valid".into());
+    g.names.insert(var(ready), "bus.ready".into());
+
+    let armed = g.latch(Init::Zero);
+    let err = g.latch(Init::Zero);
+    let free_tag = g.latch(Init::Free);
+    let arm_cond = g.and(valid ^ 1, ready);
+    let armed_n = g.or(armed, arm_cond);
+    let viol = g.and(valid, ready ^ 1);
+    let trigger = g.and(armed, viol);
+    let err_n = g.or(err, trigger);
+    g.set_next(armed, armed_n);
+    g.set_next(err, err_n);
+    g.set_next(free_tag, free_tag);
+    g.bads.push(err);
+
+    let (report, traces) =
+        cluster_diverse_cex(&g, 4, 8, informal_sat::best).expect("toggling CEX clustering");
+    assert_eq!(report.cex_depth, Some(2));
+    assert!(
+        traces.len() >= 2,
+        "free-init latch should yield multiple distinct traces even with fixed handshake inputs, got {}",
+        traces.len()
+    );
+    let exprs: Vec<&str> = report
+        .proposals
+        .iter()
+        .map(|p| p.expression.as_str())
+        .collect();
+    assert!(
+        exprs.contains(&"!(bus.valid && !bus.ready)"),
+        "toggling handshake pair must be proposed, got {exprs:?}"
+    );
+}

@@ -3,7 +3,7 @@
 //! the minimal common interface violation as advisory `assume` proposals.
 
 use anyhow::Result;
-use informal_aig::{var, Aig};
+use informal_aig::{var, Aig, Init};
 use informal_bmc::certify::{self, Trace};
 use informal_bmc::unroll::Unroll;
 use informal_sat::{Answer, Sat};
@@ -28,8 +28,11 @@ pub struct ProposedAssume {
 /// Output of [`cluster_diverse_cex`].
 #[derive(Debug, Clone, Serialize)]
 pub struct CexClusterReport {
+    /// Shortest reachable counterexample depth found within `max_depth`, if any.
     pub cex_depth: Option<usize>,
+    /// Number of distinct replay-verified counterexample traces sampled.
     pub sampled_cex: usize,
+    /// Advisory candidate environment `assume` proposals ranked by support.
     pub proposals: Vec<ProposedAssume>,
     /// Always `false`: proposals require explicit user/policy approval.
     pub auto_applied: bool,
@@ -94,13 +97,19 @@ where
         if u.sat.solve(&[]) != Answer::Sat {
             break;
         }
-        let init: Vec<bool> = g
-            .latches
-            .iter()
-            .map(|l| u.sat.value(u.lit(0, l.lit)))
-            .collect();
-        let mut inputs = Vec::with_capacity(depth + 1);
         let mut block_clause = Vec::new();
+        let mut init = Vec::with_capacity(g.latches.len());
+        for l in &g.latches {
+            let sl = u.lit(0, l.lit);
+            let val = u.sat.value(sl);
+            init.push(val);
+            // Block free initial-state choices alongside primary inputs so designs
+            // with `Init::Free` latches yield genuinely distinct traces.
+            if l.init == Init::Free {
+                block_clause.push(if val { -sl } else { sl });
+            }
+        }
+        let mut inputs = Vec::with_capacity(depth + 1);
         for f in 0..=depth {
             let mut row = Vec::with_capacity(g.inputs.len());
             for &inp in &g.inputs {
@@ -191,9 +200,10 @@ fn extract_common_violations(g: &Aig, traces: &[Trace]) -> Vec<ProposedAssume> {
     }
 
     // 2. Pairwise same-cycle interface violations: `(in[i] == vi && in[j] == vj)`
-    //    occurs in every CEX trace, and both signals individually are active
-    //    (at least one of the remaining 3 polarity combinations is absent in
-    //    some trace, filtering out unconstrained noise inputs).
+    //    occurs in every CEX trace. Include any signal that reaches at least one
+    //    polarity in every trace (`t_sup == total || f_sup == total`), so signals
+    //    that toggle across cycles (`t_sup == total && f_sup == total`) are still
+    //    checked for pairwise handshake violations.
     let active_inputs: Vec<usize> = (0..n_in)
         .filter(|&i| {
             let t_sup = traces
@@ -204,7 +214,7 @@ fn extract_common_violations(g: &Aig, traces: &[Trace]) -> Vec<ProposedAssume> {
                 .iter()
                 .filter(|t| t.inputs.iter().any(|f| !f[i]))
                 .count();
-            (t_sup == total && f_sup < total) || (f_sup == total && t_sup < total)
+            t_sup == total || f_sup == total
         })
         .collect();
 
@@ -218,16 +228,15 @@ fn extract_common_violations(g: &Aig, traces: &[Trace]) -> Vec<ProposedAssume> {
                     .filter(|t| t.inputs.iter().any(|f| f[i] == vi && f[j] == vj))
                     .count();
                 if support == total {
-                    let other_universal =
-                        [(true, true), (true, false), (false, true), (false, false)]
-                            .iter()
-                            .filter(|&&(a, b)| a != vi || b != vj)
-                            .any(|&(a, b)| {
-                                traces
-                                    .iter()
-                                    .all(|t| t.inputs.iter().any(|f| f[i] == a && f[j] == b))
-                            });
-                    if !other_universal {
+                    // Reject pairs where flipping either coordinate alone is also universal
+                    // (indicating one signal is unconstrained noise independent of the other).
+                    let flip_j_universal = traces
+                        .iter()
+                        .all(|t| t.inputs.iter().any(|f| f[i] == vi && f[j] == !vj));
+                    let flip_i_universal = traces
+                        .iter()
+                        .all(|t| t.inputs.iter().any(|f| f[i] == !vi && f[j] == vj));
+                    if !flip_j_universal && !flip_i_universal {
                         let expr = format!(
                             "!({} && {})",
                             fmt_lit(&names[i], vi),

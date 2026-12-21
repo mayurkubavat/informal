@@ -1,3 +1,5 @@
+//! Concrete 4-state Btor2 evaluation and dynamic backward causal slicing.
+
 use super::format::format_bv;
 use super::miter_slice::{is_helper_name, lookup_vcd, msb_str_to_lsb, ParsedVcd};
 use super::{CausalEvent, WhyCexReport};
@@ -5,69 +7,117 @@ use crate::session::Status;
 use informal_ir::{Model, Op};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-pub(super) fn bv_not(a: &[bool]) -> Vec<bool> {
-    a.iter().map(|&b| !b).collect()
+type Bit = Option<bool>;
+type Bv = Vec<Bit>;
+
+fn bit_not(a: Bit) -> Bit {
+    a.map(|b| !b)
 }
 
-fn bv_u128(a: &[bool]) -> u128 {
+fn bit_and(a: Bit, b: Bit) -> Bit {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+fn bit_or(a: Bit, b: Bit) -> Bit {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
+fn bit_xor(a: Bit, b: Bit) -> Bit {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x ^ y),
+        _ => None,
+    }
+}
+
+pub(super) fn bv_not(a: &[Bit]) -> Bv {
+    a.iter().map(|&b| bit_not(b)).collect()
+}
+
+fn bv_u128_opt(a: &[Bit]) -> Option<u128> {
     let mut v = 0u128;
-    for (i, &b) in a.iter().take(128).enumerate() {
-        if b {
+    for (i, &b) in a.iter().enumerate() {
+        let bit = b?;
+        if i < 128 && bit {
             v |= 1u128 << i;
         }
     }
-    v
+    Some(v)
 }
 
-fn bv_i128(a: &[bool]) -> i128 {
+fn bv_i128_opt(a: &[Bit]) -> Option<i128> {
     let w = a.len();
     if w == 0 {
-        return 0;
+        return Some(0);
     }
-    let u = bv_u128(a);
-    if w < 128 && a[w - 1] {
-        (u | (!0u128 << w)) as i128
+    let u = bv_u128_opt(a)?;
+    if w < 128 && a[w - 1] == Some(true) {
+        Some((u | (!0u128 << w)) as i128)
     } else {
-        u as i128
+        Some(u as i128)
     }
 }
 
-fn u128_to_bv(v: u128, width: usize) -> Vec<bool> {
-    (0..width).map(|i| i < 128 && ((v >> i) & 1) != 0).collect()
+fn u128_to_bv(v: u128, width: usize) -> Bv {
+    (0..width)
+        .map(|i| Some(i < 128 && ((v >> i) & 1) != 0))
+        .collect()
 }
 
-fn bv_add(a: &[bool], b: &[bool]) -> Vec<bool> {
+fn bv_add(a: &[Bit], b: &[Bit]) -> Bv {
     let w = a.len().max(b.len());
-    let mut out = vec![false; w];
-    let mut carry = false;
+    let mut out = vec![Some(false); w];
+    let mut carry = Some(false);
     for (i, slot) in out.iter_mut().enumerate() {
-        let ai = a.get(i).copied().unwrap_or(false);
-        let bi = b.get(i).copied().unwrap_or(false);
-        *slot = ai ^ bi ^ carry;
-        carry = (ai && bi) || (ai && carry) || (bi && carry);
+        let ai = a.get(i).copied().unwrap_or(Some(false));
+        let bi = b.get(i).copied().unwrap_or(Some(false));
+        *slot = bit_xor(bit_xor(ai, bi), carry);
+        carry = bit_or(bit_and(ai, bi), bit_and(carry, bit_or(ai, bi)));
     }
     out
 }
 
-fn bv_sub(a: &[bool], b: &[bool]) -> Vec<bool> {
+fn bv_sub(a: &[Bit], b: &[Bit]) -> Bv {
     let nb = bv_not(b);
-    let mut one = vec![false; b.len().max(1)];
-    one[0] = true;
+    let mut one = vec![Some(false); b.len().max(1)];
+    one[0] = Some(true);
     let twos = bv_add(&nb, &one);
     bv_add(a, &twos)
 }
 
-fn parse_const_bits(op: Op, nums: &[String], width: usize) -> Vec<bool> {
+fn eval_eq(a: &[Bit], b: &[Bit]) -> Bit {
+    if a.len() != b.len() {
+        return Some(false);
+    }
+    let mut all_known = true;
+    for (&x, &y) in a.iter().zip(b) {
+        match (x, y) {
+            (Some(xv), Some(yv)) if xv != yv => return Some(false),
+            (Some(_), Some(_)) => {}
+            _ => all_known = false,
+        }
+    }
+    all_known.then_some(true)
+}
+
+fn parse_const_bits(op: Op, nums: &[String], width: usize) -> Bv {
     match op {
-        Op::Zero => vec![false; width],
+        Op::Zero => vec![Some(false); width],
         Op::One => {
-            let mut v = vec![false; width];
+            let mut v = vec![Some(false); width];
             if width > 0 {
-                v[0] = true;
+                v[0] = Some(true);
             }
             v
         }
-        Op::Ones => vec![true; width],
+        Op::Ones => vec![Some(true); width],
         Op::Const => msb_str_to_lsb(nums.first().map_or("0", String::as_str), width),
         Op::Constd => {
             let raw = nums.first().map_or("0", String::as_str);
@@ -79,11 +129,11 @@ fn parse_const_bits(op: Op, nums: &[String], width: usize) -> Vec<bool> {
             let val = u128::from_str_radix(raw, 16).unwrap_or(0);
             u128_to_bv(val, width)
         }
-        _ => vec![false; width],
+        _ => vec![Some(false); width],
     }
 }
 
-fn eval_op(op: Op, width: usize, args: &[Vec<bool>], nums: &[String]) -> Vec<bool> {
+fn eval_op(op: Op, width: usize, args: &[Bv], nums: &[String]) -> Bv {
     match op {
         Op::Zero | Op::One | Op::Ones | Op::Const | Op::Constd | Op::Consth => {
             parse_const_bits(op, nums, width)
@@ -91,31 +141,61 @@ fn eval_op(op: Op, width: usize, args: &[Vec<bool>], nums: &[String]) -> Vec<boo
         Op::Not => bv_not(&args[0]),
         Op::Neg => {
             let inv = bv_not(&args[0]);
-            let mut one = vec![false; width.max(1)];
-            one[0] = true;
+            let mut one = vec![Some(false); width.max(1)];
+            one[0] = Some(true);
             bv_add(&inv, &one)
         }
         Op::Inc => {
-            let mut one = vec![false; width.max(1)];
-            one[0] = true;
+            let mut one = vec![Some(false); width.max(1)];
+            one[0] = Some(true);
             bv_add(&args[0], &one)
         }
         Op::Dec => {
-            let ones = vec![true; width.max(1)];
+            let ones = vec![Some(true); width.max(1)];
             bv_add(&args[0], &ones)
         }
-        Op::Redand => vec![args[0].iter().all(|&b| b)],
-        Op::Redor => vec![args[0].iter().any(|&b| b)],
-        Op::Redxor => vec![args[0].iter().fold(false, |acc, &b| acc ^ b)],
+        Op::Redand => {
+            let mut all_one = true;
+            let mut out = None;
+            for &b in &args[0] {
+                match b {
+                    Some(false) => {
+                        out = Some(false);
+                        all_one = false;
+                        break;
+                    }
+                    Some(true) => {}
+                    None => all_one = false,
+                }
+            }
+            vec![if all_one { Some(true) } else { out }]
+        }
+        Op::Redor => {
+            let mut all_zero = true;
+            let mut out = None;
+            for &b in &args[0] {
+                match b {
+                    Some(true) => {
+                        out = Some(true);
+                        all_zero = false;
+                        break;
+                    }
+                    Some(false) => {}
+                    None => all_zero = false,
+                }
+            }
+            vec![if all_zero { Some(false) } else { out }]
+        }
+        Op::Redxor => vec![args[0].iter().try_fold(false, |acc, &b| b.map(|v| acc ^ v))],
         Op::Uext => {
-            let mut out = vec![false; width];
+            let mut out = vec![Some(false); width];
             for (i, &b) in args[0].iter().take(width).enumerate() {
                 out[i] = b;
             }
             out
         }
         Op::Sext => {
-            let sign = args[0].last().copied().unwrap_or(false);
+            let sign = args[0].last().copied().unwrap_or(Some(false));
             let mut out = vec![sign; width];
             for (i, &b) in args[0].iter().take(width).enumerate() {
                 out[i] = b;
@@ -126,7 +206,7 @@ fn eval_op(op: Op, width: usize, args: &[Vec<bool>], nums: &[String]) -> Vec<boo
             let hi: usize = nums.first().and_then(|s| s.parse().ok()).unwrap_or(0);
             let lo: usize = nums.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
             (lo..=hi)
-                .map(|i| args[0].get(i).copied().unwrap_or(false))
+                .map(|i| args[0].get(i).copied().unwrap_or(Some(false)))
                 .collect()
         }
         Op::Concat => {
@@ -139,86 +219,127 @@ fn eval_op(op: Op, width: usize, args: &[Vec<bool>], nums: &[String]) -> Vec<boo
         Op::And => args[0]
             .iter()
             .zip(&args[1])
-            .map(|(&a, &b)| a && b)
+            .map(|(&a, &b)| bit_and(a, b))
             .collect(),
         Op::Nand => args[0]
             .iter()
             .zip(&args[1])
-            .map(|(&a, &b)| !(a && b))
+            .map(|(&a, &b)| bit_not(bit_and(a, b)))
             .collect(),
         Op::Or => args[0]
             .iter()
             .zip(&args[1])
-            .map(|(&a, &b)| a || b)
+            .map(|(&a, &b)| bit_or(a, b))
             .collect(),
         Op::Nor => args[0]
             .iter()
             .zip(&args[1])
-            .map(|(&a, &b)| !(a || b))
+            .map(|(&a, &b)| bit_not(bit_or(a, b)))
             .collect(),
-        Op::Xor => args[0].iter().zip(&args[1]).map(|(&a, &b)| a ^ b).collect(),
+        Op::Xor => args[0]
+            .iter()
+            .zip(&args[1])
+            .map(|(&a, &b)| bit_xor(a, b))
+            .collect(),
         Op::Xnor | Op::Iff => args[0]
             .iter()
             .zip(&args[1])
-            .map(|(&a, &b)| a == b)
+            .map(|(&a, &b)| bit_not(bit_xor(a, b)))
             .collect(),
         Op::Implies => args[0]
             .iter()
             .zip(&args[1])
-            .map(|(&a, &b)| !a || b)
+            .map(|(&a, &b)| bit_or(bit_not(a), b))
             .collect(),
-        Op::Eq => vec![args[0] == args[1]],
-        Op::Neq => vec![args[0] != args[1]],
-        Op::Ult => vec![bv_u128(&args[0]) < bv_u128(&args[1])],
-        Op::Ulte => vec![bv_u128(&args[0]) <= bv_u128(&args[1])],
-        Op::Ugt => vec![bv_u128(&args[0]) > bv_u128(&args[1])],
-        Op::Ugte => vec![bv_u128(&args[0]) >= bv_u128(&args[1])],
-        Op::Slt => vec![bv_i128(&args[0]) < bv_i128(&args[1])],
-        Op::Slte => vec![bv_i128(&args[0]) <= bv_i128(&args[1])],
-        Op::Sgt => vec![bv_i128(&args[0]) > bv_i128(&args[1])],
-        Op::Sgte => vec![bv_i128(&args[0]) >= bv_i128(&args[1])],
+        Op::Eq => vec![eval_eq(&args[0], &args[1])],
+        Op::Neq => vec![bit_not(eval_eq(&args[0], &args[1]))],
+        Op::Ult => vec![bv_u128_opt(&args[0])
+            .zip(bv_u128_opt(&args[1]))
+            .map(|(a, b)| a < b)],
+        Op::Ulte => vec![bv_u128_opt(&args[0])
+            .zip(bv_u128_opt(&args[1]))
+            .map(|(a, b)| a <= b)],
+        Op::Ugt => vec![bv_u128_opt(&args[0])
+            .zip(bv_u128_opt(&args[1]))
+            .map(|(a, b)| a > b)],
+        Op::Ugte => vec![bv_u128_opt(&args[0])
+            .zip(bv_u128_opt(&args[1]))
+            .map(|(a, b)| a >= b)],
+        Op::Slt => vec![bv_i128_opt(&args[0])
+            .zip(bv_i128_opt(&args[1]))
+            .map(|(a, b)| a < b)],
+        Op::Slte => vec![bv_i128_opt(&args[0])
+            .zip(bv_i128_opt(&args[1]))
+            .map(|(a, b)| a <= b)],
+        Op::Sgt => vec![bv_i128_opt(&args[0])
+            .zip(bv_i128_opt(&args[1]))
+            .map(|(a, b)| a > b)],
+        Op::Sgte => vec![bv_i128_opt(&args[0])
+            .zip(bv_i128_opt(&args[1]))
+            .map(|(a, b)| a >= b)],
         Op::Add => bv_add(&args[0], &args[1]),
         Op::Sub => bv_sub(&args[0], &args[1]),
-        Op::Mul => u128_to_bv(bv_u128(&args[0]).wrapping_mul(bv_u128(&args[1])), width),
-        Op::Udiv => u128_to_bv(
-            bv_u128(&args[0])
-                .checked_div(bv_u128(&args[1]))
-                .unwrap_or(u128::MAX),
-            width,
-        ),
-        Op::Urem => u128_to_bv(
-            bv_u128(&args[0])
-                .checked_rem(bv_u128(&args[1]))
-                .unwrap_or_else(|| bv_u128(&args[0])),
-            width,
-        ),
-        Op::Sll => {
-            let sh = bv_u128(&args[1]) as usize;
-            (0..width)
-                .map(|i| i >= sh && args[0].get(i - sh).copied().unwrap_or(false))
-                .collect()
-        }
-        Op::Srl => {
-            let sh = bv_u128(&args[1]) as usize;
-            (0..width)
-                .map(|i| args[0].get(i.saturating_add(sh)).copied().unwrap_or(false))
-                .collect()
-        }
-        Op::Sra => {
-            let sh = bv_u128(&args[1]) as usize;
-            let sign = args[0].last().copied().unwrap_or(false);
-            (0..width)
-                .map(|i| args[0].get(i.saturating_add(sh)).copied().unwrap_or(sign))
-                .collect()
-        }
-        Op::Ite => {
-            if args[0].first().copied().unwrap_or(false) {
-                args[1].clone()
-            } else {
-                args[2].clone()
+        Op::Mul => match (bv_u128_opt(&args[0]), bv_u128_opt(&args[1])) {
+            (Some(a), Some(b)) => u128_to_bv(a.wrapping_mul(b), width),
+            _ => vec![None; width],
+        },
+        Op::Udiv => match (bv_u128_opt(&args[0]), bv_u128_opt(&args[1])) {
+            (Some(a), Some(b)) => u128_to_bv(a.checked_div(b).unwrap_or(u128::MAX), width),
+            _ => vec![None; width],
+        },
+        Op::Urem => match (bv_u128_opt(&args[0]), bv_u128_opt(&args[1])) {
+            (Some(a), Some(b)) => u128_to_bv(a.checked_rem(b).unwrap_or(a), width),
+            _ => vec![None; width],
+        },
+        Op::Sll => match bv_u128_opt(&args[1]) {
+            Some(sh) => {
+                let sh = sh as usize;
+                (0..width)
+                    .map(|i| {
+                        if i >= sh {
+                            args[0].get(i - sh).copied().unwrap_or(Some(false))
+                        } else {
+                            Some(false)
+                        }
+                    })
+                    .collect()
             }
-        }
-        _ => vec![false; width.max(1)],
+            None => vec![None; width],
+        },
+        Op::Srl => match bv_u128_opt(&args[1]) {
+            Some(sh) => {
+                let sh = sh as usize;
+                (0..width)
+                    .map(|i| {
+                        args[0]
+                            .get(i.saturating_add(sh))
+                            .copied()
+                            .unwrap_or(Some(false))
+                    })
+                    .collect()
+            }
+            None => vec![None; width],
+        },
+        Op::Sra => match bv_u128_opt(&args[1]) {
+            Some(sh) => {
+                let sh = sh as usize;
+                let sign = args[0].last().copied().unwrap_or(Some(false));
+                (0..width)
+                    .map(|i| args[0].get(i.saturating_add(sh)).copied().unwrap_or(sign))
+                    .collect()
+            }
+            None => vec![None; width],
+        },
+        Op::Ite => match args[0].first().copied().flatten() {
+            Some(true) => args[1].clone(),
+            Some(false) => args[2].clone(),
+            None => args[1]
+                .iter()
+                .zip(&args[2])
+                .map(|(&t, &e)| if t == e { t } else { None })
+                .collect(),
+        },
+        _ => vec![Some(false); width.max(1)],
     }
 }
 
@@ -256,10 +377,13 @@ pub(super) fn analyze_model_and_vcd(
 
     // Concrete word-level evaluation across `0..vcd.frames`.
     let n_frames = vcd.frames.max(1);
-    let mut frame_vals: Vec<HashMap<u32, Vec<bool>>> = vec![HashMap::new(); n_frames];
-    let get_arg = |vals: &HashMap<u32, Vec<bool>>, arg: i64| -> Vec<bool> {
+    let mut frame_vals: Vec<HashMap<u32, Bv>> = vec![HashMap::new(); n_frames];
+    let get_arg = |vals: &HashMap<u32, Bv>, arg: i64| -> Bv {
         let nid = arg.unsigned_abs() as u32;
-        let base = vals.get(&nid).cloned().unwrap_or_else(|| vec![false; 1]);
+        let base = vals
+            .get(&nid)
+            .cloned()
+            .unwrap_or_else(|| vec![Some(false); 1]);
         if arg < 0 {
             bv_not(&base)
         } else {
@@ -279,7 +403,7 @@ pub(super) fn analyze_model_and_vcd(
                         .and_then(|sym| lookup_vcd(vcd, sym, top_prefix))
                         .and_then(|hist| hist.get(f))
                         .cloned()
-                        .unwrap_or_else(|| vec![false; w.max(1)]);
+                        .unwrap_or_else(|| vec![Some(false); w.max(1)]);
                     frame_vals[f].insert(l.id, bv);
                 }
                 Op::State => {
@@ -291,7 +415,7 @@ pub(super) fn analyze_model_and_vcd(
                             .and_then(|hist| hist.first())
                             .cloned()
                             .or_else(|| init_map.get(&l.id).map(|&ia| get_arg(&frame_vals[0], ia)))
-                            .unwrap_or_else(|| vec![false; w.max(1)]);
+                            .unwrap_or_else(|| vec![Some(false); w.max(1)]);
                         frame_vals[0].insert(l.id, bv);
                     } else if !frame_vals[f].contains_key(&l.id) {
                         let from_vcd = l
@@ -313,7 +437,7 @@ pub(super) fn analyze_model_and_vcd(
                 | Op::Justice
                 | Op::Output => {}
                 other => {
-                    let arg_bvs: Vec<Vec<bool>> =
+                    let arg_bvs: Vec<Bv> =
                         l.args.iter().map(|&a| get_arg(&frame_vals[f], a)).collect();
                     let res = eval_op(other, w.max(1), &arg_bvs, &l.nums);
                     frame_vals[f].insert(l.id, res);
@@ -345,7 +469,8 @@ pub(super) fn analyze_model_and_vcd(
             get_arg(&frame_vals[f], target_raw)
                 .first()
                 .copied()
-                .unwrap_or(false)
+                .flatten()
+                == Some(true)
         })
         .or_else(|| reported_depth.map(|d| d.min(n_frames - 1)))
         .unwrap_or(n_frames - 1);
@@ -360,7 +485,7 @@ pub(super) fn analyze_model_and_vcd(
     let mut active_signals_set: BTreeMap<String, ()> = BTreeMap::new();
     let mut state_frames: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     let mut input_frames: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-    let mut wire_hits: Vec<(usize, String, u32, Vec<bool>)> = Vec::new();
+    let mut wire_hits: Vec<(usize, String, u32, Bv)> = Vec::new();
 
     while let Some((f, nid)) = queue.pop_front() {
         let Some(line) = m.line(nid) else { continue };
@@ -414,25 +539,34 @@ pub(super) fn analyze_model_and_vcd(
                 }
             }
             Op::Ite if line.args.len() == 3 => {
-                let cond_true = get_arg(&frame_vals[f], line.args[0])
+                push(f, line.args[0]);
+                match get_arg(&frame_vals[f], line.args[0])
                     .first()
                     .copied()
-                    .unwrap_or(false);
-                push(f, line.args[0]);
-                if cond_true {
-                    push(f, line.args[1]);
-                } else {
-                    push(f, line.args[2]);
+                    .flatten()
+                {
+                    Some(true) => push(f, line.args[1]),
+                    Some(false) => push(f, line.args[2]),
+                    None => {
+                        push(f, line.args[1]);
+                        push(f, line.args[2]);
+                    }
                 }
             }
             Op::And if line.args.len() == 2 => {
                 let out_v = frame_vals[f].get(&nid).cloned().unwrap_or_default();
-                if out_v.len() == 1 && !out_v[0] {
-                    let a0 = get_arg(&frame_vals[f], line.args[0])[0];
-                    let a1 = get_arg(&frame_vals[f], line.args[1])[0];
-                    if !a0 && a1 {
+                if out_v.len() == 1 && out_v[0] == Some(false) {
+                    let a0 = get_arg(&frame_vals[f], line.args[0])
+                        .first()
+                        .copied()
+                        .flatten();
+                    let a1 = get_arg(&frame_vals[f], line.args[1])
+                        .first()
+                        .copied()
+                        .flatten();
+                    if a0 == Some(false) && a1 != Some(false) {
                         push(f, line.args[0]);
-                    } else if !a1 && a0 {
+                    } else if a1 == Some(false) && a0 != Some(false) {
                         push(f, line.args[1]);
                     } else {
                         push(f, line.args[0]);
@@ -445,12 +579,18 @@ pub(super) fn analyze_model_and_vcd(
             }
             Op::Or if line.args.len() == 2 => {
                 let out_v = frame_vals[f].get(&nid).cloned().unwrap_or_default();
-                if out_v.len() == 1 && out_v[0] {
-                    let a0 = get_arg(&frame_vals[f], line.args[0])[0];
-                    let a1 = get_arg(&frame_vals[f], line.args[1])[0];
-                    if a0 && !a1 {
+                if out_v.len() == 1 && out_v[0] == Some(true) {
+                    let a0 = get_arg(&frame_vals[f], line.args[0])
+                        .first()
+                        .copied()
+                        .flatten();
+                    let a1 = get_arg(&frame_vals[f], line.args[1])
+                        .first()
+                        .copied()
+                        .flatten();
+                    if a0 == Some(true) && a1 != Some(true) {
                         push(f, line.args[0]);
-                    } else if a1 && !a0 {
+                    } else if a1 == Some(true) && a0 != Some(true) {
                         push(f, line.args[1]);
                     } else {
                         push(f, line.args[0]);
@@ -463,12 +603,18 @@ pub(super) fn analyze_model_and_vcd(
             }
             Op::Implies if line.args.len() == 2 => {
                 let out_v = frame_vals[f].get(&nid).cloned().unwrap_or_default();
-                if out_v.len() == 1 && out_v[0] {
-                    let a0 = get_arg(&frame_vals[f], line.args[0])[0];
-                    let a1 = get_arg(&frame_vals[f], line.args[1])[0];
-                    if !a0 && !a1 {
+                if out_v.len() == 1 && out_v[0] == Some(true) {
+                    let a0 = get_arg(&frame_vals[f], line.args[0])
+                        .first()
+                        .copied()
+                        .flatten();
+                    let a1 = get_arg(&frame_vals[f], line.args[1])
+                        .first()
+                        .copied()
+                        .flatten();
+                    if a0 == Some(false) && a1 != Some(true) {
                         push(f, line.args[0]);
-                    } else if a0 && a1 {
+                    } else if a1 == Some(true) && a0 != Some(false) {
                         push(f, line.args[1]);
                     } else {
                         push(f, line.args[0]);
@@ -542,7 +688,7 @@ pub(super) fn analyze_model_and_vcd(
         let Some(line) = m.line(iid) else { continue };
         let Some(sym) = &line.symbol else { continue };
         let w = line.sort.and_then(|s| m.width(s)).unwrap_or(1);
-        let mut last_bv: Option<Vec<bool>> = None;
+        let mut last_bv: Option<Bv> = None;
         for &f in &frames {
             let cur_bv = frame_vals[f].get(&iid).cloned().unwrap_or_default();
             if last_bv.as_ref() != Some(&cur_bv) || f == fail_frame {

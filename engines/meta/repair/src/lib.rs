@@ -1,5 +1,7 @@
 //! `informal-repair`: Semantic-diff invariant repair across RTL commits (RFC-003).
 
+#![warn(missing_docs)]
+
 pub mod format;
 pub mod repair;
 

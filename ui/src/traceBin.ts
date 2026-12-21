@@ -3,6 +3,7 @@
 // standalone SVG exporter for `gui_capture_view`.
 
 import { resolveSvgPalette } from "./svgTheme";
+import { escapeXml } from "./utils";
 import { formatValue, type Radix, type Signal, type Vcd } from "./vcd";
 
 export interface TraceAnnotation {
@@ -209,14 +210,6 @@ export function generateSyntheticIftr(sigCount: number, frames: number): Uint8Ar
     }
   }
   return new Uint8Array(chunks);
-}
-
-function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 /** Deterministic standalone SVG snapshot of an open trace (with cursor, causal cells, and AI callouts) for `gui_capture_view`. */

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch public JasperGold / VC Formal Tcl scripts and tally what
-`informal shell --check` says about them.
+"""Fetch public JasperGold / VC Formal Tcl scripts and tally `--check` findings.
 
   scripts/vendor_tcl_corpus.py fetch <dir>     download the scripts into <dir>
   scripts/vendor_tcl_corpus.py tally <dir>     run --check on each, print the tally
@@ -11,7 +10,14 @@ each repository's commit in <dir>/SOURCES.txt. The tally ranks unknown
 commands and rejected or ignored options by how many scripts use them: the
 list of what the shell should learn next (docs/fpv-shell.md).
 """
-import collections, json, os, re, subprocess, sys, urllib.request
+
+import collections
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
 
 # Repositories that keep vendor formal flows in the open.
 REPOS = [
@@ -40,12 +46,14 @@ VENDOR = re.compile(
 
 
 def get(url):
+    """Fetch raw bytes from `url` using the corpus User-Agent header."""
     req = urllib.request.Request(url, headers={"User-Agent": "informal-corpus"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return r.read()
 
 
 def fetch(out):
+    """Download public formal Tcl scripts from `REPOS` into `out`."""
     os.makedirs(out, exist_ok=True)
     sources = []
     for repo in REPOS:
@@ -92,6 +100,7 @@ def option(message):
 
 
 def tally(root):
+    """Run `informal shell --check --json` across scripts in `root` and print a tally."""
     exe = os.path.abspath(os.environ.get("INFORMAL", "target/release/informal"))
     scripts = sorted(
         os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.endswith(".tcl")

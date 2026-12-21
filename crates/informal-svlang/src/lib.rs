@@ -7,6 +7,8 @@
 //! command and the reset are bound and compiled here too, so no source file
 //! is copied or edited.
 
+#![warn(missing_docs)]
+
 pub mod assist;
 pub mod cache;
 mod compile_lower;

@@ -6,6 +6,7 @@
 import {
   bound,
   isVacuousProof,
+  memText,
   taskOf,
   time,
   traceOf,
@@ -15,10 +16,7 @@ import {
 } from "../model";
 import { Status } from "./Glyph";
 
-function memText(kb: number): string {
-  return kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
-}
-
+/** Editorial proof signoff dossier card for the currently selected property. */
 export function ProofDossier({
   prop,
   fileName,

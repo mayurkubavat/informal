@@ -40,6 +40,7 @@ pub(crate) fn merge_power_domains(intent: &mut PowerIntent) {
     intent.domains = merged;
 }
 
+/// Returns true if `target` matches any element pattern in `patterns` relative to `scope`.
 pub fn matches_any_element_in_scope(patterns: &[String], scope: &str, target: &str) -> bool {
     let norm_target = target.trim_start_matches('/');
     let norm_scope = scope.trim_matches('/');

@@ -1,6 +1,7 @@
 // Shared active theme palette resolver for deterministic SVG exports (`gui_capture_view`)
 // and canvas overlays across light, dark, and MCP App host-themed surfaces.
 
+/** Resolved color tokens used by standalone SVG and canvas renderers. */
 export interface SvgPalette {
   dark: boolean;
   surface: string;
@@ -25,7 +26,7 @@ export interface SvgPalette {
   hotspotFill: string;
 }
 
-export function detectDarkTheme(): boolean {
+function detectDarkTheme(): boolean {
   if (typeof document === "undefined") return false;
   const pinned = document.documentElement.dataset.theme;
   if (pinned === "dark") return true;
@@ -33,6 +34,7 @@ export function detectDarkTheme(): boolean {
   return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
 }
 
+/** Resolve the active light or dark [`SvgPalette`] from the DOM theme or an explicit override. */
 export function resolveSvgPalette(darkOverride?: boolean): SvgPalette {
   const domDark = detectDarkTheme();
   const dark = darkOverride ?? domDark;

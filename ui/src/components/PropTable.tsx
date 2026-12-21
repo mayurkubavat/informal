@@ -4,35 +4,31 @@ import { Status } from "./Glyph";
 import { WaveIcon } from "./icons";
 
 type Col = { key: SortKey; label: string; cls?: string; title?: string; opt?: ColKey };
-// Every column in order; the optional ones show unless hidden.
-export const COLS: Col[] = [
+const COLS: Col[] = [
   { key: "kind", label: "", cls: "c-kind", title: "Type: A assert, C cover, M assume" },
   { key: "name", label: "Name" },
   { key: "status", label: "Status" },
   ...OPTIONAL_COLS.map((c) => ({ key: c.key as SortKey, label: c.label, cls: c.num ? "num" : undefined, title: c.title, opt: c.key })),
 ];
-export const shownCols = (hidden: readonly ColKey[] = []) => COLS.filter((c) => !c.opt || !hidden.includes(c.opt));
+const shownCols = (hidden: readonly ColKey[] = []) => COLS.filter((c) => !c.opt || !hidden.includes(c.opt));
 
-// Fixed row height (px, border included; styles.css .grid td) and the header
-// height above the rows. Only the rows in view, plus OVERSCAN above and
-// below, are in the DOM; spacer rows keep the scrollbar the full height.
+/** Fixed virtualized property row height in pixels. */
 export const ROW_H = 22;
-export const HEAD_H = 23;
+const HEAD_H = 23;
+/** Number of extra rows rendered above and below the viewport. */
 export const OVERSCAN = 8;
 // Rows assumed visible before the pane has been measured (and in jsdom,
 // which has no layout).
 const FALLBACK_ROWS = 40;
 
-// The slice of `n` rows to render for a pane scrolled to `top` showing
-// `height` px of rows.
+/** Compute the virtualized `[start, end)` row index slice for a scroll offset and viewport height. */
 export function visibleRange(n: number, top: number, height: number): { start: number; end: number } {
   const shown = height > 0 ? Math.ceil(height / ROW_H) + 1 : FALLBACK_ROWS;
   const first = Math.floor(Math.max(0, top) / ROW_H);
   return { start: Math.max(0, first - OVERSCAN), end: Math.min(n, first + shown + OVERSCAN) };
 }
 
-// The scrollTop that brings row `i` fully into view with the least movement
-// (unchanged when it already is).
+/** Compute the minimal `scrollTop` that brings row `i` fully into view. */
 export function scrollFor(i: number, top: number, height: number): number {
   const y = i * ROW_H;
   if (y < top) return y;
@@ -40,6 +36,7 @@ export function scrollFor(i: number, top: number, height: number): number {
   return top;
 }
 
+/** Virtualized, sortable formal property table with keyboard navigation and column toggles. */
 export function PropTable({
   props,
   total,

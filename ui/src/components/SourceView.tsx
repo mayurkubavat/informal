@@ -114,6 +114,7 @@ function buildSvSyntaxPlugin() {
   );
 }
 
+/** CodeMirror 6 RTL and Tcl source viewer with live trace overlays, lint fixes, and signal navigation. */
 export function SourceView({
   text,
   file,
@@ -144,6 +145,8 @@ export function SourceView({
   const hostRef = useRef<HTMLPreElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const overlayComp = useRef(new Compartment());
+  const contentAttrComp = useRef(new Compartment());
+  const navReqId = useRef(0);
 
   const activeTraceCycle = useWorkbenchStore((st) => st.activeTraceCycle);
   const activeTraceValues = useWorkbenchStore((st) => st.activeTraceValues);
@@ -283,7 +286,9 @@ export function SourceView({
         extensions: [
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
-          EditorView.contentAttributes.of({ tabindex: "0", "aria-label": file ? `Source of ${file}` : "Source view" }),
+          contentAttrComp.current.of(
+            EditorView.contentAttributes.of({ tabindex: "0", "aria-label": file ? `Source of ${file}` : "Source view" }),
+          ),
           lineNumbers(),
           buildSvSyntaxPlugin(),
           overlayComp.current.of(buildOverlayExtension),
@@ -306,15 +311,19 @@ export function SourceView({
       viewRef.current = v;
     } else {
       const curDoc = existing.state.doc.toString();
+      const effects = [
+        overlayComp.current.reconfigure(buildOverlayExtension),
+        contentAttrComp.current.reconfigure(
+          EditorView.contentAttributes.of({ tabindex: "0", "aria-label": file ? `Source of ${file}` : "Source view" }),
+        ),
+      ];
       if (curDoc !== text) {
         existing.dispatch({
           changes: { from: 0, to: curDoc.length, insert: text },
-          effects: overlayComp.current.reconfigure(buildOverlayExtension),
+          effects,
         });
       } else {
-        existing.dispatch({
-          effects: overlayComp.current.reconfigure(buildOverlayExtension),
-        });
+        existing.dispatch({ effects });
       }
     }
   }, [text, file, buildOverlayExtension]);
@@ -349,13 +358,20 @@ export function SourceView({
   }, [focus, text]);
 
   const inspectSignal = (sig: string) => {
+    const req = ++navReqId.current;
     setSelectedWord(sig);
     setNavLoading(true);
     backend
       .signalNav(sig)
-      .then((res) => setNavResult(res))
-      .catch(() => setNavResult(null))
-      .finally(() => setNavLoading(false));
+      .then((res) => {
+        if (navReqId.current === req) setNavResult(res);
+      })
+      .catch(() => {
+        if (navReqId.current === req) setNavResult(null);
+      })
+      .finally(() => {
+        if (navReqId.current === req) setNavLoading(false);
+      });
   };
 
   if (!text) return <p className="empty">No source loaded.</p>;

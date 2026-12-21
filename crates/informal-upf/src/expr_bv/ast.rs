@@ -11,55 +11,91 @@ use super::lexer::{resolve_ident_segments, tokenize_expr, ExprTok};
 /// Maximum supported SV literal / signal bit width in `-logic_expr`.
 pub const MAX_LITERAL_WIDTH: u32 = 65_536;
 
+/// Unsigned bit-vector relational comparison operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CmpOp {
+    /// Less than (`<`).
     Lt,
+    /// Less than or equal (`<=`).
     Le,
+    /// Greater than (`>`).
     Gt,
+    /// Greater than or equal (`>=`).
     Ge,
 }
 
 /// Pure-data boolean / bit-vector AST exported for downstream formal LPV (`pa_model.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LogicConstraintAst {
+    /// Constant boolean literal (`true` / `false`).
     LitBool(bool),
+    /// Sized or unsized bit-vector constant (LSB-first `bits`).
     BitConst {
+        /// Bit width of the constant.
         width: u32,
+        /// LSB-first bit values.
         bits: Vec<bool>,
     },
     /// Unsized fill literal (`'0` / `'1`) that expands to all-0s or all-1s across the context width.
     FillBit(bool),
+    /// Reference to an RTL signal with optional bit-select or part-select `[msb:lsb]`.
     Signal {
+        /// Normalized hierarchical signal path.
         name: String,
+        /// Optional MSB or single-bit index.
         msb: Option<u32>,
+        /// Optional LSB index for a range select.
         lsb: Option<u32>,
     },
+    /// Logical negation (`!x`).
     Not(Box<LogicConstraintAst>),
+    /// Bitwise inversion (`~x`).
     BitNot(Box<LogicConstraintAst>),
+    /// Reduction AND (`&x`).
     RedAnd(Box<LogicConstraintAst>),
+    /// Reduction OR (`|x`).
     RedOr(Box<LogicConstraintAst>),
+    /// Reduction XOR (`^x`).
     RedXor(Box<LogicConstraintAst>),
+    /// Logical conjunction (`&&`).
     And(Vec<LogicConstraintAst>),
+    /// Logical disjunction (`||`).
     Or(Vec<LogicConstraintAst>),
+    /// Bitwise AND (`&`).
     BitAnd(Box<LogicConstraintAst>, Box<LogicConstraintAst>),
+    /// Bitwise OR (`|`).
     BitOr(Box<LogicConstraintAst>, Box<LogicConstraintAst>),
+    /// Bitwise XOR (`^`).
     BitXor(Box<LogicConstraintAst>, Box<LogicConstraintAst>),
+    /// Bit-vector equality (`==`).
     Eq(Box<LogicConstraintAst>, Box<LogicConstraintAst>),
+    /// Bit-vector inequality (`!=`).
     Neq(Box<LogicConstraintAst>, Box<LogicConstraintAst>),
+    /// Unsigned relational comparison (`<`, `<=`, `>`, `>=`).
     Cmp {
+        /// Comparison operator.
         op: CmpOp,
+        /// Left-hand operand.
         lhs: Box<LogicConstraintAst>,
+        /// Right-hand operand.
         rhs: Box<LogicConstraintAst>,
     },
+    /// Left shift by a constant bit count (`<<`).
     Shl(Box<LogicConstraintAst>, u32),
+    /// Logical right shift by a constant bit count (`>>`).
     Shr(Box<LogicConstraintAst>, u32),
+    /// Ternary conditional (`cond ? then_br : else_br`).
     Ite {
+        /// Condition expression.
         cond: Box<LogicConstraintAst>,
+        /// True-branch expression.
         then_br: Box<LogicConstraintAst>,
+        /// False-branch expression.
         else_br: Box<LogicConstraintAst>,
     },
 }
 
+/// Collects all unique signal names referenced inside `ast`.
 pub fn collect_logic_expr_signals(ast: &LogicConstraintAst) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     collect_signals_into(ast, &mut out);
@@ -162,10 +198,12 @@ pub(crate) fn collect_signals_into(ast: &LogicConstraintAst, out: &mut BTreeSet<
     }
 }
 
+/// Parses a SystemVerilog `-logic_expr` string in the root scope.
 pub fn parse_logic_expr(expr: &str) -> Result<LogicConstraintAst, String> {
     parse_logic_expr_in_scope(expr, "")
 }
 
+/// Parses a SystemVerilog `-logic_expr` string, resolving relative signal references against `scope`.
 pub fn parse_logic_expr_in_scope(expr: &str, scope: &str) -> Result<LogicConstraintAst, String> {
     let tokens = tokenize_expr(expr)?;
     if tokens.is_empty() {

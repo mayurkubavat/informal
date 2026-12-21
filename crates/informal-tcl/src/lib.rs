@@ -6,8 +6,11 @@
 //! commands. Commands are Rust closures that take their words as strings
 //! and return a string result or an error message.
 
+#![warn(missing_docs)]
+
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
+use std::rc::Rc;
 
 #[allow(non_camel_case_types)]
 mod ffi {
@@ -80,6 +83,7 @@ mod ffi {
 /// What a command returns to Tcl.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    /// A plain string result.
     Str(String),
     /// A proper Tcl list, so scripts can `foreach` over it.
     List(Vec<String>),
@@ -112,7 +116,9 @@ pub type Command = Box<dyn FnMut(&[String]) -> Result<Value, String>>;
 /// A Tcl error from `eval`, with Tcl's `errorInfo` stack trace.
 #[derive(Debug, Clone)]
 pub struct TclError {
+    /// Short error message returned by Tcl.
     pub message: String,
+    /// Full Tcl `errorInfo` stack trace.
     pub info: String,
 }
 
@@ -229,18 +235,27 @@ fn list_words(s: &str) -> Vec<String> {
         if c == '{' {
             chars.next();
             let mut depth = 1;
-            for c in chars.by_ref() {
+            while let Some(c) = chars.next() {
                 match c {
-                    '{' => depth += 1,
+                    '\\' => {
+                        w.push('\\');
+                        if let Some(next) = chars.next() {
+                            w.push(next);
+                        }
+                    }
+                    '{' => {
+                        depth += 1;
+                        w.push(c);
+                    }
                     '}' => {
                         depth -= 1;
                         if depth == 0 {
                             break;
                         }
+                        w.push(c);
                     }
-                    _ => {}
+                    _ => w.push(c),
                 }
-                w.push(c);
             }
         } else {
             while let Some(&c) = chars.peek() {
@@ -274,7 +289,13 @@ unsafe extern "C" fn trampoline(
     objc: c_int,
     objv: *const *mut ffi::Tcl_Obj,
 ) -> c_int {
-    let slot = &*(data as *const Slot);
+    let raw = data as *const Slot;
+    // Hold our own strong reference for the duration of the call so that a
+    // command deleting or re-registering itself (which invokes `drop_command`
+    // synchronously) cannot free `Slot` while `cmd(&args)` or `slot.busy` is
+    // still in use.
+    Rc::increment_strong_count(raw);
+    let slot = Rc::from_raw(raw);
     let args: Vec<String> = (0..objc as usize)
         .map(|i| obj_string(*objv.add(i)))
         .collect();
@@ -285,14 +306,17 @@ unsafe extern "C" fn trampoline(
         );
         return ffi::TCL_ERROR;
     }
-    // SAFETY: `busy` was clear, so this is the only reference to the closure.
-    let cmd = &mut *slot.cmd.get();
     let prev = CURRENT.with(|c| c.replace(interp));
     // A panic must not unwind into C.
-    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cmd(&args)))
-        .unwrap_or_else(|_| Err(format!("internal error in command {}", args[0])));
+    let out = {
+        // SAFETY: `busy` was clear, so this is the only reference to the closure.
+        let cmd = &mut *slot.cmd.get();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cmd(&args)))
+            .unwrap_or_else(|_| Err(format!("internal error in command {}", args[0])))
+    };
     slot.busy.set(false);
     CURRENT.with(|c| c.set(prev));
+    drop(slot);
     match out {
         Ok(Value::Str(s)) => {
             ffi::Tcl_SetObjResult(interp, new_obj(&s));
@@ -314,7 +338,7 @@ unsafe extern "C" fn trampoline(
 }
 
 unsafe extern "C" fn drop_command(data: *mut c_void) {
-    drop(Box::from_raw(data as *mut Slot));
+    drop(Rc::from_raw(data as *const Slot));
 }
 
 impl Interp {
@@ -332,13 +356,15 @@ impl Interp {
         let raw = unsafe { ffi::Tcl_CreateInterp() };
         assert!(!raw.is_null(), "Tcl_CreateInterp failed");
         // A missing init.tcl only loses library procs, not the core language.
-        unsafe { ffi::Tcl_Init(raw) };
+        if unsafe { ffi::Tcl_Init(raw) } != ffi::TCL_OK {
+            unsafe { ffi::Tcl_ResetResult(raw) };
+        }
         Interp { raw }
     }
 
     /// Define (or replace) a command.
     pub fn register(&self, name: &str, cmd: Command) {
-        let data = Box::into_raw(Box::new(Slot {
+        let data = Rc::into_raw(Rc::new(Slot {
             busy: std::cell::Cell::new(false),
             cmd: std::cell::UnsafeCell::new(cmd),
         })) as *mut c_void;
@@ -390,6 +416,7 @@ impl Interp {
         self.finish(code)
     }
 
+    /// Read a global Tcl variable, returning `None` if it is unset.
     pub fn get_var(&self, name: &str) -> Option<String> {
         let n = cstr(name);
         let p = unsafe {
@@ -398,6 +425,7 @@ impl Interp {
         (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
     }
 
+    /// Set a global Tcl variable to `value`.
     pub fn set_var(&self, name: &str, value: &str) {
         let (n, v) = (cstr(name), cstr(value));
         unsafe {
@@ -549,5 +577,58 @@ mod tests {
     fn completeness() {
         assert!(Interp::is_complete("set a {b c}"));
         assert!(!Interp::is_complete("proc f {} {"));
+    }
+
+    #[test]
+    fn self_deleting_and_reregistering_command_is_safe() {
+        // Self-deletion via `rename self_del {}` inside the running callback.
+        let i = Interp::new();
+        i.register(
+            "self_del",
+            Box::new(|_| {
+                let interp = CURRENT.with(|c| c.get());
+                let script = "rename self_del {}";
+                let code = unsafe {
+                    ffi::Tcl_EvalEx(
+                        interp,
+                        script.as_ptr() as *const c_char,
+                        script.len() as c_int,
+                        0,
+                    )
+                };
+                assert_eq!(code, ffi::TCL_OK);
+                Ok(Value::Str("deleted".into()))
+            }),
+        );
+        assert_eq!(i.eval("self_del").unwrap(), "deleted");
+        assert!(i.eval("self_del").is_err());
+
+        // Self-replacement via re-registering the same command name mid-call.
+        let i = Rc::new(Interp::new());
+        let i_clone = Rc::clone(&i);
+        i.register(
+            "self_swap",
+            Box::new(move |_| {
+                i_clone.register("self_swap", Box::new(|_| Ok(Value::Str("v2".into()))));
+                Ok(Value::Str("v1".into()))
+            }),
+        );
+        assert_eq!(i.eval("self_swap").unwrap(), "v1");
+        assert_eq!(i.eval("self_swap").unwrap(), "v2");
+    }
+
+    #[test]
+    fn list_words_handles_escaped_braces_and_backslashes() {
+        assert_eq!(list_words(r"{a \{ b} c"), vec![r"a \{ b", "c"]);
+        assert_eq!(list_words(r"{a \} b} c"), vec![r"a \} b", "c"]);
+        assert_eq!(list_words(r"{foo\\} bar"), vec![r"foo\\", "bar"]);
+        assert_eq!(
+            list_words(r"{outer {inner \} mid} end} tail"),
+            vec![r"outer {inner \} mid} end", "tail"]
+        );
+        assert_eq!(
+            list_words(r"file {/tmp/a\{b\}/s.tcl} line 42"),
+            vec!["file", r"/tmp/a\{b\}/s.tcl", "line", "42"]
+        );
     }
 }

@@ -4,6 +4,7 @@
 
 import { useId } from "react";
 
+/** InFormal geometric vector mark. */
 export function Logo({ size = 18, className = "" }: { size?: number; className?: string }) {
   const uid = useId().replace(/:/g, "");
   const clipId = `informal-d3-clip-${uid}`;

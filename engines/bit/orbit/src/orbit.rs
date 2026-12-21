@@ -12,6 +12,8 @@ pub struct OrbitProjector {
 }
 
 impl OrbitProjector {
+    /// Construct an orbit projector over verified `generators`, capping each
+    /// single cube's expanded orbit at `max_orbit_size.max(1)`.
     pub fn new(generators: Vec<AigPermutation>, max_orbit_size: usize) -> Self {
         Self {
             generators,
@@ -19,10 +21,12 @@ impl OrbitProjector {
         }
     }
 
+    /// Return the verified automorphism generators held by this projector.
     pub fn generators(&self) -> &[AigPermutation] {
         &self.generators
     }
 
+    /// Returns `true` when no non-trivial symmetry generators were verified.
     pub fn is_trivial(&self) -> bool {
         self.generators.is_empty()
     }

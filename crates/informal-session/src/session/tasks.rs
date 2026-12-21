@@ -1,3 +1,6 @@
+//! Task and property database management (`add_property`, task creation/copying,
+//! enabling/disabling, `stopat` cuts, and snapshot publishing) for [`Session`].
+
 use super::types::*;
 use super::{check_operators, glob, qualify, target_name};
 

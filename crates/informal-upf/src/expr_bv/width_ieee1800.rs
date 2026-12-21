@@ -6,49 +6,87 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::ast::{collect_signals_into, CmpOp, LogicConstraintAst, MAX_LITERAL_WIDTH};
 use super::{query_provider_width, SignalWidthProvider};
 
+/// Expression AST node annotated with IEEE 1800-2023 §11.6 self-determined and
+/// context-determined bit widths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedExpr {
+    /// Bottom-up self-determined width in bits.
     pub self_w: u32,
+    /// Top-down context-determined evaluation width in bits.
     pub ctx_w: u32,
+    /// Typed expression variant.
     pub kind: TypedExprKind,
 }
 
+/// Variant payload of a width-annotated [`TypedExpr`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypedExprKind {
+    /// Constant 1-bit boolean literal.
     LitBool(bool),
+    /// Bit-vector literal constant (LSB-first `bits`).
     BitConst {
+        /// Declared width of the literal.
         width: u32,
+        /// LSB-first bit values.
         bits: Vec<bool>,
     },
+    /// Unsized fill literal (`'0` / `'1`) expanded to `ctx_w`.
     FillBit(bool),
+    /// Signal reference with resolved full signal width and optional slice bounds.
     Signal {
+        /// Normalized hierarchical signal path.
         name: String,
+        /// Resolved total bit width of the signal.
         sig_width: u32,
+        /// Optional MSB or single-bit index.
         msb: Option<u32>,
+        /// Optional LSB index for a range select.
         lsb: Option<u32>,
     },
+    /// Logical negation (`!x`).
     Not(Box<TypedExpr>),
+    /// Bitwise inversion (`~x`).
     BitNot(Box<TypedExpr>),
+    /// Reduction AND (`&x`).
     RedAnd(Box<TypedExpr>),
+    /// Reduction OR (`|x`).
     RedOr(Box<TypedExpr>),
+    /// Reduction XOR (`^x`).
     RedXor(Box<TypedExpr>),
+    /// Logical conjunction (`&&`).
     And(Vec<TypedExpr>),
+    /// Logical disjunction (`||`).
     Or(Vec<TypedExpr>),
+    /// Bitwise AND (`&`).
     BitAnd(Box<TypedExpr>, Box<TypedExpr>),
+    /// Bitwise OR (`|`).
     BitOr(Box<TypedExpr>, Box<TypedExpr>),
+    /// Bitwise XOR (`^`).
     BitXor(Box<TypedExpr>, Box<TypedExpr>),
+    /// Bit-vector equality (`==`).
     Eq(Box<TypedExpr>, Box<TypedExpr>),
+    /// Bit-vector inequality (`!=`).
     Neq(Box<TypedExpr>, Box<TypedExpr>),
+    /// Unsigned relational comparison (`<`, `<=`, `>`, `>=`).
     Cmp {
+        /// Comparison operator.
         op: CmpOp,
+        /// Left-hand typed operand.
         lhs: Box<TypedExpr>,
+        /// Right-hand typed operand.
         rhs: Box<TypedExpr>,
     },
+    /// Left shift by a constant bit count (`<<`).
     Shl(Box<TypedExpr>, u32),
+    /// Logical right shift by a constant bit count (`>>`).
     Shr(Box<TypedExpr>, u32),
+    /// Ternary conditional (`cond ? then_br : else_br`).
     Ite {
+        /// Condition operand.
         cond: Box<TypedExpr>,
+        /// True-branch operand.
         then_br: Box<TypedExpr>,
+        /// False-branch operand.
         else_br: Box<TypedExpr>,
     },
 }
@@ -102,11 +140,13 @@ pub fn derive_standalone_signal_widths(
     widths
 }
 
+/// Derives standalone signal widths and runs 2-pass IEEE 1800-2023 §11.6 typing on a single AST.
 pub fn typecheck_ast(ast: &LogicConstraintAst, provider: &dyn SignalWidthProvider) -> TypedExpr {
     let widths = derive_standalone_signal_widths(&[ast], provider);
     typecheck_ast_with_widths(ast, &widths)
 }
 
+/// Derives shared signal widths across `asts` and type-checks each AST consistently.
 pub fn typecheck_asts(
     asts: &[&LogicConstraintAst],
     provider: &dyn SignalWidthProvider,

@@ -12,28 +12,42 @@ pub(super) fn read_sdc(s: &mut Session, a: &[String]) -> Result<Value, String> {
     let mut mode: Option<String> = None;
     let mut apply = false;
     let mut file: Option<String> = None;
+    let mut after_sep = false;
     let mut i = 1;
     while i < a.len() {
-        match a[i].as_str() {
-            "-mode" => {
-                i += 1;
-                mode = Some(
-                    a.get(i)
-                        .ok_or("read_sdc: -mode requires a mode name (e.g. func, scan, mbist)")?
-                        .clone(),
-                );
-            }
-            "-apply" => apply = true,
-            other if other.starts_with('-') => {
-                return Err(format!("read_sdc: unknown option `{other}`"));
-            }
-            other => {
-                if file.is_some() {
-                    return Err(format!("read_sdc: unexpected extra argument `{other}`"));
+        if !after_sep {
+            match a[i].as_str() {
+                "--" => {
+                    after_sep = true;
+                    i += 1;
+                    continue;
                 }
-                file = Some(other.to_string());
+                "-mode" => {
+                    i += 1;
+                    mode = Some(
+                        a.get(i)
+                            .ok_or("read_sdc: -mode requires a mode name (e.g. func, scan, mbist)")?
+                            .clone(),
+                    );
+                    i += 1;
+                    continue;
+                }
+                "-apply" => {
+                    apply = true;
+                    i += 1;
+                    continue;
+                }
+                other if other.starts_with('-') => {
+                    return Err(format!("read_sdc: unknown option `{other}`"));
+                }
+                _ => {}
             }
         }
+        let other = &a[i];
+        if file.is_some() {
+            return Err(format!("read_sdc: unexpected extra argument `{other}`"));
+        }
+        file = Some(other.clone());
         i += 1;
     }
     let path = file.ok_or("read_sdc: missing SDC file path")?;
@@ -53,21 +67,37 @@ pub(super) fn read_sdc(s: &mut Session, a: &[String]) -> Result<Value, String> {
 pub(super) fn set_sdc_mode(s: &mut Session, a: &[String]) -> Result<Value, String> {
     let mut apply = true;
     let mut mode: Option<String> = None;
+    let mut after_sep = false;
     let mut i = 1;
     while i < a.len() {
-        match a[i].as_str() {
-            "-no_apply" => apply = false,
-            "-apply" => apply = true,
-            other if other.starts_with('-') => {
-                return Err(format!("set_sdc_mode: unknown option `{other}`"));
-            }
-            other => {
-                if mode.is_some() {
-                    return Err(format!("set_sdc_mode: unexpected extra argument `{other}`"));
+        if !after_sep {
+            match a[i].as_str() {
+                "--" => {
+                    after_sep = true;
+                    i += 1;
+                    continue;
                 }
-                mode = Some(other.to_string());
+                "-no_apply" => {
+                    apply = false;
+                    i += 1;
+                    continue;
+                }
+                "-apply" => {
+                    apply = true;
+                    i += 1;
+                    continue;
+                }
+                other if other.starts_with('-') => {
+                    return Err(format!("set_sdc_mode: unknown option `{other}`"));
+                }
+                _ => {}
             }
         }
+        let other = &a[i];
+        if mode.is_some() {
+            return Err(format!("set_sdc_mode: unexpected extra argument `{other}`"));
+        }
+        mode = Some(other.clone());
         i += 1;
     }
     let Some(m) = mode else {

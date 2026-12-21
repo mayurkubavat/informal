@@ -46,7 +46,7 @@ impl Window {
 
     /// The views report what they show.
     pub fn set_state(&self, state: Value) {
-        *self.state.lock().unwrap() = state;
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
     }
 
     /// The views report how an action ended.
@@ -54,7 +54,12 @@ impl Window {
         if let Ok(state) = &result {
             self.set_state(state.clone());
         }
-        if let Some(tx) = self.waiting.lock().unwrap().remove(&id) {
+        if let Some(tx) = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id)
+        {
             let _ = tx.send(result);
         }
     }
@@ -62,7 +67,7 @@ impl Window {
 
 impl Gui for Window {
     fn state(&self) -> Result<Value, String> {
-        match self.state.lock().unwrap().clone() {
+        match self.state.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             Value::Null => Err("the window is not up yet".into()),
             s => Ok(s),
         }
@@ -71,10 +76,16 @@ impl Gui for Window {
     fn act(&self, action: &Value) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
-        self.waiting.lock().unwrap().insert(id, tx);
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, tx);
         (self.send)(id, action);
         let r = rx.recv_timeout(WINDOW_WAIT);
-        self.waiting.lock().unwrap().remove(&id);
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         r.unwrap_or_else(|_| Err("the window did not answer".into()))
     }
 }

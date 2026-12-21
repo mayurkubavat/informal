@@ -1,3 +1,6 @@
+//! Formal App MCP tool definitions and schemas (`check_cov`, `check_conn`,
+//! `check_xprop`, `check_spv`, `check_sec`, `check_csr`, and `check_protocol`).
+
 use super::{b, list, n, obj, one_of, property, proposal, s, Tool};
 
 pub(super) fn all() -> Vec<Tool> {

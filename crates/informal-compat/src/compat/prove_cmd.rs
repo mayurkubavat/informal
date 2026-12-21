@@ -1,3 +1,16 @@
+//! Proof execution and solver configuration Tcl commands (`prove`, `check_fv`,
+//! `set_prove_time_limit`, `set_prove_per_property_time_limit`,
+//! `set_prove_total_time_limit`, `set_prove_effort`, `set_prove_orchestration`,
+//! `set_max_trace_length`, and `set_fml_var`).
+//!
+//! # Invariants
+//!
+//! - Per-invocation overrides (`-effort`, `-orchestration`, `-bound`,
+//!   `-per_property_time_limit`, `-total_time_limit`) are scoped to that single
+//!   `prove` / `check_fv` call and restore session defaults after completion.
+//! - Unrecognized vendor tuning flags are dropped with a diagnostic note while
+//!   semantically meaningful unsupported flags fail with an explicit error.
+
 use super::props::{prove_and_report, select, select_in};
 use super::{note, Args};
 use crate::session::{parse_duration, Effort, Kind, Orchestration, Session};

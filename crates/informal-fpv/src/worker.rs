@@ -36,8 +36,11 @@ pub enum Request {
 /// Reply to one request: the Tcl result or error, plus the session after it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Reply {
+    /// Whether the request completed without a Tcl or execution error.
     pub ok: bool,
+    /// The Tcl return value when `ok` is `true`, or the error message otherwise.
     pub result: String,
+    /// JSON snapshot of the session state after the request completed.
     pub session: serde_json::Value,
 }
 

@@ -1,3 +1,6 @@
+//! Spec discovery, wildcard matching, property lookup, and primary-input
+//! assumption boundary auditing (`SVA-FPV-001`) for `spec_audit`.
+
 use super::schema::{FvpSpec, SignoffGates};
 use crate::diagnose;
 use informal_fpv::{Kind, Property, Session, Status, EMBEDDED};

@@ -1,6 +1,6 @@
 //! `informal_engine::Engine` adapter for `PolySEC` (`polysec`).
 
-use crate::sec::{check_btor2_miter, PolySecConfig, PolySecVerdict};
+use crate::sec::{check_btor2_miter_until, PolySecConfig, PolySecVerdict};
 use informal_engine::{
     Capabilities, CheckRequest, Effort, Engine, EngineDomain, EngineKind, EngineResult,
     ModelFormat, RunContext, Verdict,
@@ -30,7 +30,7 @@ impl Engine for PolySecEngine {
         }
     }
 
-    fn check(&self, req: &CheckRequest, _ctx: &RunContext) -> anyhow::Result<EngineResult> {
+    fn check(&self, req: &CheckRequest, ctx: &RunContext) -> anyhow::Result<EngineResult> {
         let t0 = Instant::now();
         let make_res = |verdict: Verdict, witness: Option<String>| EngineResult {
             engine: self.name().into(),
@@ -39,6 +39,14 @@ impl Engine for PolySecEngine {
             witness,
             certificate: None,
         };
+        if ctx.should_stop() {
+            return Ok(make_res(
+                Verdict::Unknown {
+                    reason: ctx.stop_reason().into(),
+                },
+                None,
+            ));
+        }
         let text = match std::fs::read_to_string(&req.model) {
             Ok(t) => t,
             Err(e) => {
@@ -50,6 +58,14 @@ impl Engine for PolySecEngine {
                 ))
             }
         };
+        if ctx.should_stop() {
+            return Ok(make_res(
+                Verdict::Unknown {
+                    reason: ctx.stop_reason().into(),
+                },
+                None,
+            ));
+        }
         let model = match informal_ir::parse(&text) {
             Ok(m) => m,
             Err(e) => {
@@ -61,7 +77,7 @@ impl Engine for PolySecEngine {
                 ))
             }
         };
-        match check_btor2_miter(&model, &PolySecConfig::default()) {
+        match check_btor2_miter_until(&model, &PolySecConfig::default(), &|| ctx.should_stop()) {
             Ok(res) => match res.verdict {
                 PolySecVerdict::Equivalent if res.certificate.is_some_and(|c| c.verified) => {
                     Ok(make_res(Verdict::Safe, None))
@@ -86,6 +102,11 @@ impl Engine for PolySecEngine {
                     None,
                 )),
                 PolySecVerdict::FallbackNeeded { reason } => {
+                    let reason = if ctx.should_stop() {
+                        ctx.stop_reason().into()
+                    } else {
+                        reason
+                    };
                     Ok(make_res(Verdict::Unknown { reason }, None))
                 }
             },

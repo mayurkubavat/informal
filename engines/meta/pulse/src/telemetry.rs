@@ -35,19 +35,31 @@ impl EngineRole {
 /// Live progress and memory telemetry tracked for one portfolio worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerTelemetry {
+    /// Engine name or unique worker identifier.
     pub engine: String,
+    /// Scheduling role assigned to this engine.
     pub role: EngineRole,
+    /// CPU slot count reserved by this worker (always `>= 1`).
     pub slots: usize,
+    /// Portfolio timestamp in milliseconds when the worker started.
     pub started_ms: u64,
+    /// Portfolio timestamp in milliseconds of the last monotonic bound advance.
     pub last_progress_ms: u64,
+    /// Highest reported verification bound (IC3 frame or BMC depth).
     pub bound: u32,
+    /// Whether this worker has reported at least one bound update.
     pub progressed: bool,
+    /// Most recently reported active proof-obligation count.
     pub obligations: u32,
+    /// Most recently observed resident set size in MB (always finite and non-negative).
     pub rss_mb: f64,
+    /// Portfolio timestamp in milliseconds of the latest accepted RSS sample.
     pub last_rss_ms: u64,
     /// Exponentially smoothed memory growth rate (MB/s).
     pub rss_slope_mb_per_sec: f64,
+    /// Whether the worker is still running (cleared by `mark_finished`).
     pub active: bool,
+    /// Whether the controller has issued a suspension action for this worker.
     pub suspended: bool,
 }
 
@@ -88,16 +100,24 @@ impl WorkerTelemetry {
     }
 
     /// Record a new RSS sample (in MB) and update the smoothed growth slope.
+    ///
+    /// Ignores non-finite (`NaN`/infinity) or negative RSS values and out-of-order
+    /// timestamps (`now_ms < self.last_rss_ms`).
     pub fn record_rss(&mut self, now_ms: u64, rss_mb: f64) {
+        if !rss_mb.is_finite() || rss_mb < 0.0 || now_ms < self.last_rss_ms {
+            return;
+        }
         if now_ms > self.last_rss_ms && self.rss_mb > 0.0 {
             let dt_secs = (now_ms - self.last_rss_ms) as f64 / 1000.0;
             let inst_slope = (rss_mb - self.rss_mb) / dt_secs;
-            // Smooth with alpha = 0.5 to avoid single-tick GC/allocation jitter.
-            self.rss_slope_mb_per_sec = if self.rss_slope_mb_per_sec == 0.0 {
-                inst_slope
-            } else {
-                0.5 * inst_slope + 0.5 * self.rss_slope_mb_per_sec
-            };
+            if inst_slope.is_finite() {
+                // Smooth with alpha = 0.5 to avoid single-tick GC/allocation jitter.
+                self.rss_slope_mb_per_sec = if self.rss_slope_mb_per_sec == 0.0 {
+                    inst_slope
+                } else {
+                    0.5 * inst_slope + 0.5 * self.rss_slope_mb_per_sec
+                };
+            }
         }
         self.rss_mb = rss_mb;
         self.last_rss_ms = now_ms;
@@ -110,6 +130,16 @@ impl WorkerTelemetry {
 
     /// Projected RSS (in MB) `horizon_secs` from now using non-negative growth slope.
     pub fn projected_rss_mb(&self, horizon_secs: f64) -> f64 {
-        self.rss_mb + self.rss_slope_mb_per_sec.max(0.0) * horizon_secs.max(0.0)
+        let horizon = if horizon_secs.is_finite() {
+            horizon_secs.max(0.0)
+        } else {
+            0.0
+        };
+        let slope = if self.rss_slope_mb_per_sec.is_finite() {
+            self.rss_slope_mb_per_sec.max(0.0)
+        } else {
+            0.0
+        };
+        self.rss_mb + slope * horizon
     }
 }

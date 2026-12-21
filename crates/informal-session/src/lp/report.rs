@@ -6,14 +6,19 @@ use serde::Serialize;
 
 use super::{LpBenchStats, LpSeverity, LpState, LpStatus, LpViolation, LpWaiver};
 
+/// Filter criteria for selecting low-power violations in `report_lp`.
 #[derive(Debug, Clone, Default)]
 pub struct ReportFilter<'a> {
+    /// Optional glob matched against violation rule IDs.
     pub rule_glob: Option<&'a str>,
+    /// Optional exact violation status filter.
     pub status: Option<LpStatus>,
+    /// Optional stage name filter (`"upf"`, `"rtl"`, `"netlist"`, `"pg"`, `"formal"`).
     pub stage: Option<&'a str>,
 }
 
 impl<'a> ReportFilter<'a> {
+    /// Returns true if violation `v` satisfies every active filter criterion.
     pub fn matches(&self, v: &LpViolation) -> bool {
         if let Some(pat) = self.rule_glob {
             if !informal_upf::glob(pat, &v.rule_id) {
@@ -34,44 +39,71 @@ impl<'a> ReportFilter<'a> {
     }
 }
 
+/// Per-rule violation breakdown in [`LpReportSummary`].
 #[derive(Debug, Serialize)]
 pub struct LpRuleCount {
+    /// Rule identifier.
     pub rule_id: String,
+    /// Verification stage of the rule.
     pub stage: String,
+    /// Rule severity.
     pub severity: LpSeverity,
+    /// Count of open violations.
     pub open: usize,
+    /// Count of manually waived violations.
     pub waived: usize,
+    /// Count of formally certified auto-waived violations.
     pub formally_waived: usize,
+    /// Count of formal counterexample violations.
     pub cex: usize,
 }
 
+/// Aggregate low-power signoff counts across filtered violations.
 #[derive(Debug, Serialize)]
 pub struct LpReportSummary {
+    /// Total filtered violation count.
     pub total: usize,
+    /// Count of error-severity violations.
     pub errors: usize,
+    /// Count of warning-severity violations.
     pub warnings: usize,
+    /// Count of note-severity findings.
     pub notes: usize,
+    /// Count of open violations.
     pub open: usize,
+    /// Count of manually waived violations.
     pub waived: usize,
+    /// Count of formally waived violations.
     pub formally_waived: usize,
+    /// Count of formal counterexample violations.
     pub cex: usize,
+    /// Per-rule violation counts sorted by rule ID.
     pub by_rule: Vec<LpRuleCount>,
 }
 
+/// Serializable JSON payload emitted by [`format_json`].
 #[derive(Debug, Serialize)]
 pub struct LpReportJson<'a> {
+    /// JSON schema identifier string.
     pub schema: &'static str,
+    /// Verification stages that have run in the session.
     pub stages_run: &'a [String],
+    /// Aggregate summary counts.
     pub summary: LpReportSummary,
+    /// Optional performance benchmark statistics.
     pub stats: Option<&'a LpBenchStats>,
+    /// Filtered violation records.
     pub violations: Vec<&'a LpViolation>,
+    /// Active waiver entries.
     pub waivers: &'a [LpWaiver],
 }
 
+/// Returns all violations in `lp` matching `filter`.
 pub fn filtered_violations<'a>(lp: &'a LpState, filter: &ReportFilter<'_>) -> Vec<&'a LpViolation> {
     lp.violations.iter().filter(|v| filter.matches(v)).collect()
 }
 
+/// Aggregates severity, status, and per-rule counts across `violations`.
 pub fn build_summary(violations: &[&LpViolation]) -> LpReportSummary {
     let mut by_rule_map: BTreeMap<String, LpRuleCount> = BTreeMap::new();
     let (mut errors, mut warnings, mut notes) = (0, 0, 0);
@@ -121,6 +153,7 @@ pub fn build_summary(violations: &[&LpViolation]) -> LpReportSummary {
     }
 }
 
+/// Formats a concise per-rule summary table of low-power findings.
 pub fn format_summary(lp: &LpState, filter: &ReportFilter<'_>) -> String {
     let list = filtered_violations(lp, filter);
     let sum = build_summary(&list);
@@ -180,6 +213,7 @@ pub fn format_summary(lp: &LpState, filter: &ReportFilter<'_>) -> String {
     out
 }
 
+/// Formats a detailed per-violation report of low-power findings.
 pub fn format_verbose(lp: &LpState, filter: &ReportFilter<'_>) -> String {
     let mut out = format_summary(lp, filter);
     let list = filtered_violations(lp, filter);
@@ -228,6 +262,7 @@ pub fn format_verbose(lp: &LpState, filter: &ReportFilter<'_>) -> String {
     out
 }
 
+/// Formats the filtered low-power report as pretty-printed JSON.
 pub fn format_json(lp: &LpState, filter: &ReportFilter<'_>) -> Result<String, String> {
     let list = filtered_violations(lp, filter);
     let summary = build_summary(&list);

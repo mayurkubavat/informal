@@ -17,10 +17,15 @@ use super::{ResolvedPowerIntent, StrategyMatch};
 /// Bit-slice-aware endpoint descriptor for crossing strategy matching.
 #[derive(Debug, Clone)]
 pub struct SignalEndpoint<'a> {
+    /// Canonical UPF hierarchical path (slash-separated, relative to top).
     pub upf_path: &'a str,
+    /// Full hierarchical path including top-module prefix.
     pub full_path: &'a str,
+    /// Optional SystemVerilog-escaped variant of `upf_path`.
     pub esc_upf_path: Option<&'a str>,
+    /// Total bit width of the signal.
     pub width: u32,
+    /// Optional declared SystemVerilog packed bounds `(msb, lsb)`.
     pub packed_bounds: Option<(i128, i128)>,
     /// Inclusive 0-based physical LSB-0 bit ranges `(lo, hi)`.
     pub ranges: &'a [(u32, u32)],
@@ -409,6 +414,7 @@ impl ResolvedPowerIntent {
         }
     }
 
+    /// Returns true if a `-source` or `-sink` domain/supply filter matches `domain`.
     pub fn filter_matches_domain(
         &self,
         filter: &str,

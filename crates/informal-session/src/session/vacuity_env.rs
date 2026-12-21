@@ -1,3 +1,6 @@
+//! Environment consistency checks, assertion precondition vacuity checks,
+//! witness cover synthesis, and counterexample VCD trace writing for [`Session`].
+
 use super::types::*;
 use super::{has_target, only_target, trace_model};
 use anyhow::anyhow;
@@ -331,8 +334,12 @@ impl Session {
                 continue;
             }
             match (&f.unsupported, &f.error) {
-                (Some(why), _) => broken.push(format!("assume `{}` is not supported yet: {why}", f.name)),
-                (None, Some(e)) => broken.push(format!("assume `{}` failed to compile: {e}", f.name)),
+                (Some(why), _) => {
+                    broken.push(format!("assume `{}` is not supported yet: {why}", f.name))
+                }
+                (None, Some(e)) => {
+                    broken.push(format!("assume `{}` failed to compile: {e}", f.name))
+                }
                 (None, None) => {}
             }
         }

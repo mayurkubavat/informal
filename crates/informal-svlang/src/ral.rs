@@ -6,35 +6,56 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use svlang::syntax::{NodeId, SyntaxKind, Tree};
 
+/// Extracted specification of a single `uvm_reg_field` inside a register.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RalFieldSpec {
+    /// Field member name inside its owning `uvm_reg` class.
     pub name: String,
+    /// 0-based least-significant bit position within the register.
     pub lsb: u32,
+    /// Bit width of the field.
     pub width: u32,
+    /// Uppercase UVM access policy string (e.g. `"RW"`, `"RO"`, `"W1C"`).
     pub access: String,
+    /// `true` if the field was configured as hardware-volatile.
     pub volatile: bool,
+    /// Hardware reset value of the field.
     pub reset: u64,
+    /// `true` if the field has a defined reset value.
     pub has_reset: bool,
 }
 
+/// Extracted specification of a `uvm_reg` mapped into a register block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RalRegSpec {
+    /// Register instance name within the owning `uvm_reg_block`.
     pub name: String,
+    /// SystemVerilog class name extending `uvm_reg`.
     pub class_name: String,
+    /// Address offset passed to `add_reg`.
     pub offset: u64,
+    /// Total register bit width passed to `super.new` (or inferred from fields).
     pub n_bits: u32,
+    /// Map access rights passed to `add_reg` (e.g. `"RW"`, `"RO"`).
     pub rights: String,
+    /// Register bit fields sorted by ascending [`RalFieldSpec::lsb`].
     pub fields: Vec<RalFieldSpec>,
 }
 
+/// Extracted specification of a `uvm_reg_block` and its address map.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RalBlockSpec {
+    /// SystemVerilog class name extending `uvm_reg_block`.
     pub name: String,
+    /// Base address passed to `create_map`.
     pub base_addr: u64,
+    /// Address granularity in bytes passed to `create_map` (defaults to `4`).
     pub addr_unit_bytes: u32,
+    /// Mapped registers sorted by ascending [`RalRegSpec::offset`].
     pub registers: Vec<RalRegSpec>,
 }
 
+/// Parses a SystemVerilog integer literal (`32'h1A`, `'0`, `'1`, `0x10`, decimal) into `u64`.
 pub fn parse_sv_u64(raw: &str) -> Option<u64> {
     let s = raw.trim().replace('_', "");
     if s.is_empty() {
@@ -163,6 +184,7 @@ pub fn extract_ral_from_files(files: &[PathBuf]) -> Result<Vec<RalBlockSpec>, St
     Ok(extract_ral_blocks(&trees))
 }
 
+/// Walks parsed `svlang` syntax `trees` to extract all `uvm_reg_block` and `uvm_reg` specifications.
 pub fn extract_ral_blocks(trees: &[Tree]) -> Vec<RalBlockSpec> {
     let mut reg_classes: HashMap<String, ParsedRegClass> = HashMap::new();
     let mut raw_blocks: Vec<(&Tree, NodeId, String)> = Vec::new();

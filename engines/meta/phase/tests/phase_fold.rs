@@ -103,3 +103,79 @@ fn period3_folding_catches_substep_bug_and_replays_exact_depth() {
     let out = solve_period_p(&g, 3, sat, &ctx);
     assert_eq!(out.verdict, Verdict::Unsafe { depth: Some(2) });
 }
+
+#[test]
+fn period_fold_does_not_mask_dead_end_bug_with_future_constraints() {
+    // Substep 0: `bad` is immediately reachable when `in0 == 1`, and constraint C(0) holds.
+    // Substep 1: latch `dead` becomes 1 when `in0 == 1`, violating constraint `!dead` at t=1!
+    // Future constraint C(1) must NOT mask the real bug at substep 0.
+    let mut g = Aig::new();
+    let trigger = g.input();
+    let dead = g.latch(Init::Zero);
+    g.set_next(dead, trigger);
+    g.constraints.push(neg(dead));
+    g.bads.push(trigger);
+
+    let sat = || Box::new(Mini::default()) as Box<dyn Sat>;
+    let ctx = RunContext::new(Duration::from_secs(15));
+
+    // Both `verify_p_step_invariant` (with empty invariant) and `solve_period_p` must catch it.
+    assert!(
+        informal_phase::verify_p_step_invariant(&g, 2, &[], &sat).is_err(),
+        "verify_p_step_invariant must not assert future constraints when checking substep 0"
+    );
+    let out = solve_period_p(&g, 2, sat, &ctx);
+    assert_eq!(out.verdict, Verdict::Unsafe { depth: Some(0) });
+}
+
+#[test]
+fn fold_p_steps_remaps_init_expr_literals() {
+    // Latch `x` has `Init::Free`, latch `y` has `Init::Expr(x)` (so `y == x` at t=0),
+    // and an input precedes latches so literal IDs in `folded` differ from `g`.
+    let mut g = Aig::new();
+    let _in0 = g.input();
+    let x = g.latch(Init::Free);
+    let y = g.latch(Init::Expr(x));
+    g.set_next(x, x);
+    g.set_next(y, y);
+    let diff = g.xor(x, y);
+    g.bads.push(diff);
+
+    let folded = informal_phase::fold_p_steps(&g, 2);
+    // In `folded`, `y`'s Init::Expr must refer to `folded`'s `x` latch, not `g`'s old literal!
+    assert_eq!(folded.latches[1].init, Init::Expr(folded.latches[0].lit));
+
+    let sat = || Box::new(Mini::default()) as Box<dyn Sat>;
+    assert!(
+        informal_bmc::certify::find_unsafe(&folded, 1, &sat, &|| false).is_err(),
+        "remapped Init::Expr(x) must preserve x == y invariant in folded AIG"
+    );
+}
+
+#[test]
+fn phase_split_bails_unknown_if_phase0_sat_returns_unknown() {
+    struct AlwaysUnknownSat;
+    impl Sat for AlwaysUnknownSat {
+        fn add_clause(&mut self, _: &[i32]) {}
+        fn solve(&mut self, _: &[i32]) -> informal_sat::Answer {
+            informal_sat::Answer::Unknown
+        }
+        fn value(&self, _: i32) -> bool {
+            false
+        }
+        fn set_terminate(&mut self, _: Box<dyn Fn() -> bool + Send + 'static>) {}
+        fn name(&self) -> &'static str {
+            "always-unknown"
+        }
+    }
+    let g = build_boot_init_design();
+    let ctx = RunContext::new(Duration::from_secs(1));
+    ctx.cancel.cancel();
+    let out = solve_phase_split(
+        &g,
+        &PhaseSplitConfig::default(),
+        || Box::new(AlwaysUnknownSat),
+        &ctx,
+    );
+    assert!(matches!(out.verdict, Verdict::Unknown { .. }));
+}

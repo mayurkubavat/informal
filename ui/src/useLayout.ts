@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { DEFAULT_HIDDEN, OPTIONAL_COLS, type BottomTab, type Center, type ColKey, type LeftTab } from "./model";
 
-// Dock sizes and open tabs, kept across sessions in localStorage.
+/** localStorage key for persisted workbench dock layout. */
 export const LAYOUT_KEY = "informal-layout";
+/** Minimum allowed left sidebar width in pixels. */
 export const LEFT_MIN = 160;
+/** Maximum allowed left sidebar width in pixels. */
 export const LEFT_MAX = 480;
-export const BOTTOM_MIN = 120;
+const BOTTOM_MIN = 120;
+/** Default bottom dock height in pixels. */
 export const BOTTOM_DEFAULT = 250;
 
+/** Persisted workbench dock dimensions, active tabs, and hidden table columns. */
 export type Layout = {
   /** null = CSS default (236px, 200px on narrow windows) until the user drags. */
   leftW: number | null;
@@ -22,16 +26,18 @@ export type Layout = {
   hidden: ColKey[];
 };
 
+/** Default workbench layout used when no valid layout is persisted. */
 export const DEFAULT_LAYOUT: Layout = { leftW: null, bottomH: BOTTOM_DEFAULT, leftOpen: true, left: "tasks", center: "table", bottom: "console", profiler: false, hidden: DEFAULT_HIDDEN };
 
+/** Clamp a proposed left sidebar width into `[LEFT_MIN, LEFT_MAX]`. */
 export const clampLeft = (w: number) => Math.round(Math.max(LEFT_MIN, Math.min(LEFT_MAX, w)));
+/** Clamp a proposed bottom dock height to `[120, 65% of viewport]`. */
 export const clampBottom = (h: number, viewH: number) => Math.round(Math.max(BOTTOM_MIN, Math.min(viewH * 0.65, h)));
 
 const pick = <T extends string>(v: unknown, ok: readonly T[], d: T): T => (ok.includes(v as T) ? (v as T) : d);
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
 
-// Tolerates missing, stale or hand-edited values: anything invalid falls
-// back to the default for that field.
+/** Parse a persisted JSON layout string, falling back field-by-field to [`DEFAULT_LAYOUT`]. */
 export function parseLayout(raw: string | null, viewH: number): Layout {
   let o: Record<string, unknown> = {};
   try {
@@ -55,6 +61,7 @@ export function parseLayout(raw: string | null, viewH: number): Layout {
 
 type Update<T> = T | ((prev: T) => T);
 
+/** React hook managing persisted workbench dock layout state in `localStorage`. */
 export function useLayout() {
   const [layout, setLayout] = useState<Layout>(() => {
     try {

@@ -12,13 +12,18 @@ use serde::{Deserialize, Serialize};
 /// A clause over AIGER literals of the loaded model's latches.
 pub type Clause = Vec<u32>;
 
+/// Machine-checkable proof or counterexample witness emitted alongside a
+/// definitive verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Certificate {
     /// SAFE: the conjunction of the clauses holds in every initial state,
     /// is kept by every step, and excludes every bad state (states and
     /// steps that meet the constraints).
-    Invariant { clauses: Vec<Clause> },
+    Invariant {
+        /// Clauses over loaded-model latch literals forming an inductive invariant.
+        clauses: Vec<Clause>,
+    },
     /// SAFE by k-induction: `clauses` is an inductive invariant as above
     /// (but need not exclude the bad states); no bad state is reachable in
     /// fewer than `k` steps; and after `k` consecutive good states that
@@ -26,15 +31,21 @@ pub enum Certificate {
     /// last part only holds for paths without a repeated state: such a
     /// proof has no witness circuit yet.
     KInduction {
+        /// Induction depth `k`.
         k: u32,
+        /// Optional strengthening inductive invariant clauses.
         clauses: Vec<Clause>,
+        /// Whether the induction step relies on simple-path uniqueness constraints.
         simple_path: bool,
     },
     /// SAFE, proved on a clock-folded model (one step is two of the loaded
     /// model): the clauses hold in every initial state and again after
     /// every two steps; such a state is not bad and neither is the one
     /// after it.
-    TwoStep { clauses: Vec<Clause> },
+    TwoStep {
+        /// Clauses holding on every even (initial-clock-phase) reachable state.
+        clauses: Vec<Clause>,
+    },
     /// SAFE by k-induction on a clock-folded model (one folded step is two
     /// loaded steps; folded states are the loaded states of the clock's
     /// initial phase): `clauses` is a two-step invariant as in
@@ -46,8 +57,11 @@ pub enum Certificate {
     /// meets the constraints). `simple_path` as for
     /// [`Certificate::KInduction`].
     TwoStepKInduction {
+        /// Folded induction depth `k` (corresponding to `2k` loaded steps).
         k: u32,
+        /// Optional two-step strengthening invariant clauses.
         clauses: Vec<Clause>,
+        /// Whether the induction step relies on simple-path uniqueness constraints.
         simple_path: bool,
     },
     /// SAFE: an inductive invariant (or two-step invariant when `two_step`)
@@ -57,15 +71,23 @@ pub enum Certificate {
     /// IC3 with internal signals (`informal-ic3-inn`) for zero-extra-latch
     /// Certifaiger witness circuits.
     CircuitInvariant {
+        /// Pure-state auxiliary AND gates `(lhs, rhs)` appended after `orig.nodes`.
         aux_ands: Vec<(u32, u32)>,
+        /// Inductive clauses referencing loaded latches and `aux_ands`.
         clauses: Vec<Clause>,
+        /// Whether the invariant holds on every two-step clock-folded phase.
         two_step: bool,
     },
     /// UNSAFE: a path to a bad state. `init` has one character (`0` or
     /// `1`) per latch, used for the latches without a constant initial
     /// value; `inputs` has one string per step, one character per input.
     /// The bad state is in the last step.
-    Trace { init: String, inputs: Vec<String> },
+    Trace {
+        /// Initial latch assignment string (`0`/`1`, one char per loaded latch).
+        init: String,
+        /// Per-cycle primary input assignment strings (`0`/`1`, one char per loaded input).
+        inputs: Vec<String>,
+    },
 }
 
 impl Certificate {

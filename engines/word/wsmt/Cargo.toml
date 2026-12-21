@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 informal-ir.workspace = true
 informal-engine.workspace = true
+# Required by `build.rs` for `DEP_CADICAL_BITWUZLA_ROOT` (links Bitwuzla).
 informal-sat.workspace = true
 
 [build-dependencies]

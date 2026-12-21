@@ -10,6 +10,7 @@ use super::{PstId, UV_PER_VOLT};
 /// IEEE-754 floating-point drift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VoltageSpec {
+    /// Powered off (`OFF`).
     Off,
     /// Single nominal voltage in microvolts (`1 V = 1_000_000 uV`).
     Nominal(i64),
@@ -29,10 +30,12 @@ impl VoltageSpec {
         }
     }
 
+    /// Returns true when the supply specification is `Off`.
     pub fn is_off(self) -> bool {
         matches!(self, Self::Off)
     }
 
+    /// Returns true when the supply is powered on with known nominal or range bounds.
     pub fn is_on_known(self) -> bool {
         matches!(self, Self::Nominal(_) | Self::Range(_, _))
     }
@@ -259,16 +262,24 @@ pub fn parse_uv_scalar(raw: &str) -> Result<i64, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SimState {
+    /// Normal operational state (`NORMAL`).
     Normal,
+    /// Corrupts both combinational and sequential logic (`CORRUPT`).
     Corrupt,
+    /// Corrupts logic when input activity occurs (`CORRUPT_ON_ACTIVITY`).
     CorruptOnActivity,
+    /// Corrupts sequential state on supply transition (`CORRUPT_STATE_ON_CHANGE`).
     CorruptStateOnChange,
+    /// Corrupts sequential state upon clock/input activity (`CORRUPT_STATE_ON_ACTIVITY`).
     CorruptStateOnActivity,
+    /// Any non-normal operating state (`NOT_NORMAL`).
     NotNormal,
+    /// Fully powered-off state (`OFF`).
     Off,
 }
 
 impl SimState {
+    /// Parses a UPF `-simstate` token.
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_uppercase().as_str() {
             "NORMAL" => Ok(Self::Normal),
@@ -282,6 +293,7 @@ impl SimState {
         }
     }
 
+    /// Returns true if `self` is [`SimState::Normal`].
     pub fn is_normal(self) -> bool {
         matches!(self, Self::Normal)
     }
@@ -300,19 +312,29 @@ impl SimState {
     }
 }
 
+/// Declared IEEE 1801 UPF or Cadence CPF specification version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UpfVersion {
+    /// UPF 1.0 (`1801-2009_1.0`).
     V1_0,
+    /// UPF 2.0 (`1801-2009`).
     V2_0,
+    /// UPF 2.1 (`1801-2013`).
     V2_1,
+    /// UPF 3.0 (`1801-2015`).
     V3_0,
+    /// UPF 3.1 (`1801-2018`).
     V3_1,
+    /// UPF 4.0 (`1801-2024`).
     V4_0,
+    /// Cadence CPF 1.1 (`1.0`/`1.1`).
     Cpf1_1,
+    /// Cadence CPF 2.0.
     Cpf2_0,
 }
 
 impl UpfVersion {
+    /// Parses a UPF `upf_version` string.
     pub fn parse_upf(s: &str) -> Result<Self, String> {
         match s.trim() {
             "1.0" | "1801-2009_1.0" => Ok(Self::V1_0),
@@ -325,6 +347,7 @@ impl UpfVersion {
         }
     }
 
+    /// Parses a CPF `set_cpf_version` string.
     pub fn parse_cpf(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "1.0" | "1.1" | "cpf1.0" | "cpf1.1" | "cpf-1.0" | "cpf-1.1" => Ok(Self::Cpf1_1),
@@ -333,10 +356,12 @@ impl UpfVersion {
         }
     }
 
+    /// Returns true if this version is a CPF dialect (`Cpf1_1` or `Cpf2_0`).
     pub fn is_cpf(self) -> bool {
         matches!(self, Self::Cpf1_1 | Self::Cpf2_0)
     }
 
+    /// Returns the canonical version string (e.g. `"2.1"`, `"cpf-2.0"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::V1_0 => "1.0",
@@ -351,66 +376,104 @@ impl UpfVersion {
     }
 }
 
+/// Voltage/power state of a single supply-set rail function inside a [`PowerStateDef`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupplyRailState {
+    /// Supply function name (e.g. `power`, `ground`, `nwell`).
     pub function: String,
+    /// True if this rail is off in the enclosing state.
     pub is_off: bool,
+    /// Voltage specification for this rail.
     pub voltage: VoltageSpec,
 }
 
+/// Named power state attached to a supply set or power domain (`add_power_state`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PowerStateDef {
+    /// Target supply set or power domain name.
     pub target: String,
+    /// Enclosing UPF scope path.
     pub scope: String,
+    /// Power state name.
     pub state_name: String,
+    /// Simulation corruption semantics (`-simstate`), if declared.
     pub simstate: Option<SimState>,
+    /// Raw `-supply_expr` string, if provided.
     pub supply_expr: Option<String>,
+    /// Raw `-logic_expr` control predicate, if provided.
     pub logic_expr: Option<String>,
+    /// Parsed per-rail voltage states derived from `supply_expr`.
     pub rail_states: Vec<SupplyRailState>,
+    /// True if marked `-illegal`.
     pub illegal: bool,
+    /// Explicit illegality override from `-update` commands (`Some(false)` clears `-illegal`).
     #[serde(default)]
     pub illegal_override: Option<bool>,
+    /// True if `-complete` was specified.
     pub complete: bool,
+    /// True if declared with `-update`.
     pub update: bool,
+    /// Source location of the command.
     pub loc: Option<UpfLoc>,
 }
 
+/// Forbidden combination of supply-set states (e.g. from `-illegal` PST rows or CPF modes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IllegalStateCombination {
+    /// Mode or rule name identifying the illegal combination.
     pub mode_name: String,
+    /// Scope where the combination applies.
     pub scope: String,
+    /// Original scope where the command was evaluated.
     #[serde(default)]
     pub source_scope: String,
+    /// Enclosing design top name, if any.
     #[serde(default)]
     pub design_top: Option<String>,
     /// Pairs of `(supply_set_name, state_name)` that must not hold simultaneously.
     pub domain_states: Vec<(String, String)>,
+    /// Optional logic condition under which the combination is illegal.
     pub logic_expr: Option<String>,
+    /// Fallback logic expression used when `logic_expr` is absent.
     pub fallback_logic_expr: Option<String>,
+    /// Source location of the declaration.
     pub loc: Option<UpfLoc>,
 }
 
+/// One row of a UPF 1.0/2.0 Power State Table (`add_pst_state`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PstRow {
+    /// Row / system power mode name.
     pub state_name: String,
     /// Aligned 1:1 with `PstTable::supplies`. `"*"` denotes wildcard (from heterogeneous CPF modes).
     pub states: Vec<String>,
+    /// Optional logic condition gating this PST row.
     #[serde(default)]
     pub logic_expr: Option<String>,
+    /// Scope of the PST row.
     #[serde(default)]
     pub scope: String,
+    /// Original source scope for logic expression signal qualification.
     #[serde(default)]
     pub source_scope: Option<String>,
+    /// Source location of the command.
     pub loc: Option<UpfLoc>,
 }
 
+/// UPF Power State Table (`create_pst` + `add_pst_state` rows).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PstTable {
+    /// Unique identifier within [`super::PowerIntent::pst_tables`].
     pub id: PstId,
+    /// Scope-qualified PST name.
     pub name: String,
+    /// Enclosing UPF scope path.
     pub scope: String,
+    /// Ordered column supply net/port/set names (`-supplies`).
     pub supplies: Vec<String>,
+    /// Legal state combinations (`add_pst_state` rows).
     pub rows: Vec<PstRow>,
+    /// Source location of `create_pst`.
     pub loc: Option<UpfLoc>,
 }
 

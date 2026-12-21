@@ -7,6 +7,8 @@
 //! `Safe` proof via Minato–Morreale ISOP + [`informal_bmc::certify_lemmas`]
 //! and every `Unsafe` trace via [`informal_bmc::unsafe_certified_at`].
 
+#![warn(missing_docs)]
+
 pub mod bdd;
 pub mod reach;
 
@@ -27,7 +29,9 @@ pub const MAX_STATE_BITS: u64 = 200;
 
 /// Exact symbolic ROBDD reachability engine.
 pub struct BddEngine {
+    /// Maximum ROBDD node count allocated before aborting gracefully.
     pub max_nodes: usize,
+    /// Maximum ISOP blocked cubes exported for safe invariant certification.
     pub max_isop_cubes: usize,
 }
 
@@ -415,5 +419,55 @@ mod tests {
             "folded model must not attach a half-depth witness: {:?}",
             r_folded.witness
         );
+    }
+
+    #[test]
+    fn bdd_detects_depth1_and_depth2_cex_with_input_dependent_init_expr() {
+        if informal_sat::Cadical::signature().is_none() {
+            return;
+        }
+        // Depth-1 case: `init s = i; next s = s; bad = s & !i`.
+        // At depth 0, `s == i` forbids `s & !i`; at depth 1, fresh `i_1 = 0`
+        // with `s_1 = 1` hits `bad` even though `s = 1` was already in `r0`.
+        let depth1_bug = "\
+1 sort bitvec 1
+2 input 1 i
+3 state 1 s
+4 init 1 3 2
+5 next 1 3 3
+6 not 1 2
+7 and 1 3 6
+8 bad 7
+";
+        let r1 = run_btor2("init-expr-d1", depth1_bug);
+        assert_eq!(r1.verdict, Verdict::Unsafe { depth: Some(1) });
+        assert!(matches!(r1.certificate, Some(Certificate::Trace { .. })));
+
+        // Depth-2 case: 2-bit state `s` with `init s = {0, i}` (`r0 = {0, 1}`),
+        // transitions `0 -> 2`, `1 -> 2`, `2 -> 1`, `3 -> 0`, and
+        // `bad = (s == 1) & !i`. Safe at depth 0 (`s=1 => i=1`) and depth 1
+        // (`s=2`), then hits `s=1` with `i=0` at depth 2!
+        let depth2_bug = "\
+1 sort bitvec 2
+2 sort bitvec 1
+3 zero 2
+4 input 2 i
+5 concat 1 3 4
+6 state 1 s
+7 init 1 6 5
+8 constd 1 0
+9 constd 1 1
+10 constd 1 2
+11 eq 2 6 10
+12 ite 1 11 9 10
+13 next 1 6 12
+14 eq 2 6 9
+15 not 2 4
+16 and 2 14 15
+17 bad 16
+";
+        let r2 = run_btor2("init-expr-d2", depth2_bug);
+        assert_eq!(r2.verdict, Verdict::Unsafe { depth: Some(2) });
+        assert!(matches!(r2.certificate, Some(Certificate::Trace { .. })));
     }
 }

@@ -20,26 +20,31 @@ pub fn mod_mask(width: u32) -> u128 {
 /// Empty `factors` represents the constant monomial `1`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Monomial {
+    /// Strictly ascending `(var_id, exponent)` pairs with non-zero exponents.
     pub factors: Vec<(u32, u32)>,
 }
 
 impl Monomial {
+    /// Construct the unit constant monomial `1`.
     pub fn one() -> Self {
         Self {
             factors: Vec::new(),
         }
     }
 
+    /// Construct the degree-1 monomial `x_id`.
     pub fn var(id: u32) -> Self {
         Self {
             factors: vec![(id, 1)],
         }
     }
 
+    /// Total degree of this monomial (sum of variable exponents).
     pub fn degree(&self) -> u32 {
         self.factors.iter().map(|&(_, e)| e).sum()
     }
 
+    /// Return the exponent of `id` in this monomial (`0` if absent).
     pub fn exponent_of(&self, id: u32) -> u32 {
         self.factors
             .binary_search_by_key(&id, |&(v, _)| v)
@@ -90,11 +95,14 @@ impl Monomial {
 /// Sparse polynomial over `Z_{2^w}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Poly {
+    /// Bit-width `w` defining modulus `2^w` (`1 <= w <= 128`).
     pub width: u32,
+    /// Non-zero `(monomial, coefficient mod 2^w)` terms in canonical order.
     pub terms: BTreeMap<Monomial, u128>,
 }
 
 impl Poly {
+    /// Construct the zero polynomial in `Z_{2^width}`.
     pub fn zero(width: u32) -> Self {
         let _ = mod_mask(width);
         Self {
@@ -103,6 +111,7 @@ impl Poly {
         }
     }
 
+    /// Construct the constant polynomial `c mod 2^width`.
     pub fn constant(width: u32, c: u128) -> Self {
         let mask = mod_mask(width);
         let v = c & mask;
@@ -113,20 +122,24 @@ impl Poly {
         p
     }
 
+    /// Construct the single-variable polynomial `x_id` in `Z_{2^width}`.
     pub fn var(width: u32, id: u32) -> Self {
         let mut p = Self::zero(width);
         p.terms.insert(Monomial::var(id), 1);
         p
     }
 
+    /// Return `true` iff this polynomial has no non-zero terms.
     pub fn is_zero(&self) -> bool {
         self.terms.is_empty()
     }
 
+    /// Return the number of non-zero monomial terms in `self`.
     pub fn num_terms(&self) -> usize {
         self.terms.len()
     }
 
+    /// Accumulate `coeff * m (mod 2^width)` into `self`, pruning zero cancellations.
     pub fn add_term(&mut self, m: Monomial, coeff: u128) {
         let mask = mod_mask(self.width);
         let c = coeff & mask;
@@ -141,6 +154,7 @@ impl Poly {
         }
     }
 
+    /// Return `self + other (mod 2^width)`.
     pub fn add(&self, other: &Poly) -> Poly {
         assert_eq!(self.width, other.width);
         let mut out = self.clone();
@@ -150,6 +164,7 @@ impl Poly {
         out
     }
 
+    /// Return `-self (mod 2^width)`.
     pub fn neg(&self) -> Poly {
         let mask = mod_mask(self.width);
         let mut out = Poly::zero(self.width);
@@ -162,6 +177,7 @@ impl Poly {
         out
     }
 
+    /// Return `self - other (mod 2^width)`.
     pub fn sub(&self, other: &Poly) -> Poly {
         assert_eq!(self.width, other.width);
         let mask = mod_mask(self.width);
@@ -172,6 +188,7 @@ impl Poly {
         out
     }
 
+    /// Return `factor * self (mod 2^width)`.
     pub fn scale(&self, factor: u128) -> Poly {
         let mask = mod_mask(self.width);
         let f = factor & mask;
@@ -188,6 +205,8 @@ impl Poly {
         out
     }
 
+    /// Multiply `self * other (mod 2^width)` with boolean idempotence (`x^2 = x`)
+    /// for variables in `bool_vars`, failing if terms exceed `max_terms`.
     pub fn mul(&self, other: &Poly, bool_vars: &HashSet<u32>, max_terms: usize) -> Result<Poly> {
         assert_eq!(self.width, other.width);
         let mask = mod_mask(self.width);
@@ -206,6 +225,7 @@ impl Poly {
         Ok(out)
     }
 
+    /// Raise `self` to power `exp` modulo `2^width` via binary exponentiation.
     pub fn pow(&self, exp: u32, bool_vars: &HashSet<u32>, max_terms: usize) -> Result<Poly> {
         if exp == 0 {
             return Ok(Poly::constant(self.width, 1));

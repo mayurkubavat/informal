@@ -46,6 +46,7 @@ impl PortfolioProfile {
         }
     }
 
+    /// Canonical lowercase name for this portfolio profile.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
@@ -168,7 +169,9 @@ pub fn apply_profile(
 /// plus the host- and model-size-aware concurrency cap.
 #[derive(Clone)]
 pub struct PortfolioPlan {
+    /// Ordered list of immediate (Wave 0) and delayed (Wave 1+) engines.
     pub schedule: Vec<ScheduledEngine>,
+    /// Concurrency slot cap and certification policy for this plan.
     pub config: ScheduleConfig,
 }
 
@@ -317,17 +320,24 @@ fn plan_sequential_safety_default(
     PortfolioPlan { schedule, config }
 }
 
+/// Number of scale-invariant structural features consumed by [`SelectorModel`].
 pub const NUM_FEATURES: usize = 10;
 
+/// Owned list of boxed/shared engine handles.
 pub type EngineList = Vec<Arc<dyn Engine>>;
 
 /// Serialized Ridge utility ranker (compatible with `scripts/train_selector.py`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelectorModel {
+    /// Model format version tag.
     pub version: u32,
+    /// Per-feature training means used for z-score standardization.
     pub means: [f64; NUM_FEATURES],
+    /// Per-feature training standard deviations used for z-score standardization.
     pub stds: [f64; NUM_FEATURES],
+    /// Diversity penalty subtracted per already-picked sibling in the same bucket.
     pub redundancy_penalty: f64,
+    /// Per-engine linear utility weights keyed by `Engine::name`.
     pub weights: HashMap<String, [f64; NUM_FEATURES]>,
 }
 

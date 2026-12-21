@@ -1,3 +1,17 @@
+//! Property declaration, querying, engine selection, verdict reporting, and
+//! waveform launch Tcl commands (`assert`, `assume`, `cover`, `fvassert`,
+//! `fvassume`, `fvcover`, `fvdisable`, `fvenable`, `get_property_list`,
+//! `get_props`, `get_status`, `get_property_info`, `get_stats`, `report`,
+//! `report_fv`, `set_engines`, `set_engine_mode`, and `visualize`).
+//!
+//! # Invariants
+//!
+//! - Short RTL property suffixes (`a_never`, `u.a_x`) resolve uniquely against
+//!   the elaborated hierarchy; ambiguous short names return an explicit error
+//!   rather than selecting arbitrarily.
+//! - Adding or toggling assumptions invalidates cached formal LP waivers so
+//!   downstream low-power proofs remain sound.
+
 use super::{note, Args};
 use crate::session::{glob, qualify, Kind, Session, SourceLoc, EMBEDDED};
 use informal_tcl::Value;

@@ -1,3 +1,16 @@
+//! Formal Apps and complexity/abstraction Tcl command dispatchers.
+//!
+//! Re-exports the turnkey formal verification app handlers from [`cov_conn`],
+//! [`xprop_spv`], and [`sec_csr_proto`], and implements session-level debug
+//! and complexity commands (`get_fv_complexity`, `blackbox_assistant`,
+//! `check_fv_setup`, `get_reset_info`, `abstract`, `report_abstractions`, and
+//! `set_abstractions`).
+//!
+//! # Invariants
+//!
+//! - All app commands honour `Session::dry_run` (`informal shell --check`) by
+//!   validating options without executing solver runs or writing files.
+
 mod cov_conn;
 mod sec_csr_proto;
 mod xprop_spv;
@@ -142,18 +155,15 @@ pub(in crate::compat) fn abstract_cmd(s: &mut Session, a: &[String]) -> Result<V
         return Ok(Value::List(list));
     }
     if let Some(sig) = a.val("-memory") {
-        let slots = match a.val("-slots") {
-            Some(v) => v.parse::<usize>().ok().filter(|&k| k >= 1).ok_or_else(|| {
-                format!("abstract -slots: positive integer expected, not `{v}`")
-            })?,
-            None => 1,
-        };
+        let slots =
+            match a.val("-slots") {
+                Some(v) => v.parse::<usize>().ok().filter(|&k| k >= 1).ok_or_else(|| {
+                    format!("abstract -slots: positive integer expected, not `{v}`")
+                })?,
+                None => 1,
+            };
         let clean = sig.trim().to_string();
-        if let Some(existing) = s
-            .memory_abstractions
-            .iter_mut()
-            .find(|m| m.signal == clean)
-        {
+        if let Some(existing) = s.memory_abstractions.iter_mut().find(|m| m.signal == clean) {
             existing.tracked_slots = slots;
         } else {
             s.memory_abstractions

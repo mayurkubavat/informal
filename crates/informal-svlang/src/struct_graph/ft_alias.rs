@@ -131,16 +131,27 @@ pub(super) fn net_has_local_non_childpin_driver(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Input query for tracing pure-wire / alias reachability across a parent cell net.
+pub(super) struct ParentAliasQuery {
+    pub(super) src_cell: CellId,
+    pub(super) parent_cell: CellId,
+    pub(super) pnet: NetSegId,
+    pub(super) prange: BitRange,
+    pub(super) src_range: BitRange,
+}
+
 pub(super) fn collect_parent_alias_reach(
     graph: &StructuralGraph,
-    src_cell: CellId,
-    parent_cell: CellId,
-    pnet: NetSegId,
-    prange: BitRange,
-    src_range: BitRange,
+    q: &ParentAliasQuery,
     op_is_inv: &dyn Fn(&ExprOpSummary) -> bool,
 ) -> ParentAliasReach {
+    let ParentAliasQuery {
+        src_cell,
+        parent_cell,
+        pnet,
+        prange,
+        src_range,
+    } = *q;
     let mut parent_loads: Vec<(NetSegId, BitRange, BitRange, bool)> = Vec::new();
     let mut sibling_loads: Vec<ParentSiblingHit> = Vec::new();
     let mut all_mid_nets: Vec<(NetSegId, BitRange)> = Vec::new();

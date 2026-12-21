@@ -1,7 +1,7 @@
 //! Word-level bounded model checking (`informal-wbmc`) on Bitwuzla.
 
 #[cfg(informal_bitwuzla)]
-use crate::ffi::{build_sorts, unroll_step, with_cancel, Bz, T};
+use crate::ffi::{build_sorts, collect_state_map, unroll_step, with_cancel, Bz, UnrollCtx, T};
 #[cfg(informal_bitwuzla)]
 use informal_engine::Progress;
 use informal_engine::{
@@ -17,6 +17,7 @@ use std::time::Instant;
 
 /// Word-level BMC on Bitwuzla.
 pub struct WordBmc {
+    /// Optional fixed depth ceiling overriding `CheckRequest::max_depth`.
     pub max_depth: Option<usize>,
 }
 
@@ -74,7 +75,7 @@ fn run(m: &Model, ctx: &RunContext, max: Option<usize>, name: &str) -> anyhow::R
         });
     }
     with_cancel(ctx, |left, cancel| {
-        let bz = Bz::new(left, cancel);
+        let bz = Bz::new(left, cancel)?;
         unroll(m, &bz, ctx, max, name)
     })
 }
@@ -88,14 +89,15 @@ fn unroll(
     name: &str,
 ) -> anyhow::Result<Verdict> {
     let sorts = build_sorts(m, bz)?;
-    let next: HashMap<u32, i64> = m
-        .with_op(Op::Next)
-        .map(|l| (l.args[0] as u32, l.args[1]))
-        .collect();
-    let init: HashMap<u32, i64> = m
-        .with_op(Op::Init)
-        .map(|l| (l.args[0] as u32, l.args[1]))
-        .collect();
+    let next = collect_state_map(m, Op::Next)?;
+    let init = collect_state_map(m, Op::Init)?;
+    let uctx = UnrollCtx {
+        model: m,
+        bz,
+        sorts: &sorts,
+        init: &init,
+        next: &next,
+    };
     let mut prev: HashMap<u32, T> = HashMap::new();
     let mut k = 0usize;
     loop {
@@ -109,7 +111,7 @@ fn unroll(
                 reason: format!("bound {} reached", k - 1),
             });
         }
-        let (f, any) = unroll_step(m, bz, &sorts, &init, &next, &prev, k, true)?;
+        let (f, any) = unroll_step(&uctx, &prev, k, true)?;
         match bz.solve(&[any])? {
             10 => {
                 return Ok(Verdict::Unsafe {

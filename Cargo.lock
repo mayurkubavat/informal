@@ -772,6 +772,7 @@ dependencies = [
  "informal-ir",
  "informal-session",
  "informal-svlang",
+ "informal-trace",
  "serde",
 ]
 
@@ -1105,7 +1106,6 @@ dependencies = [
  "informal-tcl",
  "regex",
  "serde",
- "serde_json",
  "thiserror 1.0.69",
 ]
 

@@ -20,6 +20,7 @@ pub(crate) fn parse_lhs_ref(s: &str) -> (String, Option<(u32, u32)>) {
     }
 }
 
+/// Parses a structural Verilog port-connection or assignment RHS expression string.
 pub fn parse_expr_str(raw: &str) -> ParsedExpr {
     let s = raw.trim();
     if s.is_empty() {

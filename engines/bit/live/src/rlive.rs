@@ -32,6 +32,8 @@ use informal_engine::{
 };
 use std::time::{Duration, Instant};
 
+/// SCC-guided IC3 liveness engine (`informal-rlive`) using certified
+/// fairness-free trap peeling and `O(log N)` SCC half-space bisection.
 pub struct RLive;
 
 /// Certified result of running IC3 on a safety AIG.
@@ -253,22 +255,27 @@ enum RegionResult {
     Unknown,
 }
 
+struct RegionCtx<'a> {
+    req: &'a CheckRequest,
+    raw_g: &'a Aig,
+    orig: &'a Aig,
+    prop_idx: usize,
+    conds: &'a [Lit],
+    ctx: &'a RunContext,
+}
+
 /// Core recursive SCC-guided liveness solver.
 /// - `is_root`: true when `work_g.latches[i].init` is the true initial state of `raw_g`.
 ///   False when checking a forward-invariant half-space `P` (where latches start free
 ///   inside `work_g.constraints`, which already includes `P`).
-#[allow(clippy::too_many_arguments)]
 fn check_region(
-    req: &CheckRequest,
-    raw_g: &Aig,
-    orig: &Aig,
-    prop_idx: usize,
-    conds: &[Lit],
+    rc: &RegionCtx<'_>,
     work_g: &mut Aig,
     is_root: bool,
     depth_limit: usize,
-    ctx: &RunContext,
 ) -> RegionResult {
+    let (req, raw_g, orig, prop_idx, conds, ctx) =
+        (rc.req, rc.raw_g, rc.orig, rc.prop_idx, rc.conds, rc.ctx);
     if conds.is_empty() {
         return RegionResult::Unknown;
     }
@@ -430,17 +437,7 @@ fn check_region(
                     return RegionResult::Unknown;
                 }
                 sub_g.constraints.push(p_sub);
-                match check_region(
-                    req,
-                    raw_g,
-                    orig,
-                    prop_idx,
-                    conds,
-                    &mut sub_g,
-                    false,
-                    depth_limit - 1,
-                    ctx,
-                ) {
+                match check_region(rc, &mut sub_g, false, depth_limit - 1) {
                     RegionResult::NoFairCycle => {
                         // Entire forward-invariant half-space `P` and its 1-step basin `U` are dead!
                         let p_lit = clauses_to_aig(work_g, &p_clauses);
@@ -506,7 +503,10 @@ fn check_region(
                     .map(|r| r[..raw_g.inputs.len().min(r.len())].to_vec())
                     .collect();
                 if loop_in.is_empty() {
-                    loop_in.push(ret_tr.inputs[0][..raw_g.inputs.len()].to_vec());
+                    let Some(first) = ret_tr.inputs.first() else {
+                        return RegionResult::Unknown;
+                    };
+                    loop_in.push(first[..raw_g.inputs.len().min(first.len())].to_vec());
                 }
                 let mut st = candidate.clone();
                 let mut saw = vec![false; conds.len()];
@@ -623,17 +623,15 @@ impl Engine for RLive {
             work_g.bads.clear();
             work_g.justice.clear();
             work_g.fairness.clear();
-            match check_region(
+            let rc = RegionCtx {
                 req,
-                &raw_g,
-                &orig,
+                raw_g: &raw_g,
+                orig: &orig,
                 prop_idx,
-                &conds,
-                &mut work_g,
-                true,
-                16,
+                conds: &conds,
                 ctx,
-            ) {
+            };
+            match check_region(&rc, &mut work_g, true, 16) {
                 RegionResult::NoFairCycle => continue,
                 RegionResult::Lasso(verdict, cert, witness) => {
                     return Ok(EngineResult {

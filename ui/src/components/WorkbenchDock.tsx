@@ -10,6 +10,7 @@ import { createDockview, type DockviewApi, type GroupPanelPartInitParameters, ty
 import "dockview/dist/styles/dockview.css";
 import type { LayoutPreset } from "../store/workbenchStore";
 
+/** React node slots injected into each Dockview workbench panel. */
 export interface DockSlots {
   table: React.ReactNode;
   source: React.ReactNode;
@@ -156,6 +157,7 @@ function applyPresetLayout(api: DockviewApi, preset: Exclude<LayoutPreset, "tria
   }
 }
 
+/** Multi-pane Dockview layout container for `cex-debug`, `signoff`, `split`, `engines`, and `certs` presets. */
 export function WorkbenchDock({
   preset,
   slots,

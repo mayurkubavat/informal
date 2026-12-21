@@ -1,6 +1,7 @@
 import type { LogEvent } from "../model";
 import { Glyph } from "./Glyph";
 
+/** Chronological audit log of Tcl commands, copies, and AI window actions. */
 export function Messages({ events }: { events: LogEvent[] }) {
   if (!events.length) return <p className="empty">No messages.</p>;
   return (

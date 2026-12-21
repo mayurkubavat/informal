@@ -17,6 +17,8 @@ use informal_sat::{Answer, Sat};
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
+/// Witness of a reachable environment dead-end (trap state) where every
+/// primary input assignment violates at least one design constraint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeadEnd {
     /// Step `k` at which the environment becomes trapped (`0` = initial state).
@@ -56,9 +58,9 @@ fn encode_frame(
     fixed_inputs: Option<&[bool]>,
 ) -> (Vec<i32>, Vec<i32>, Vec<i32>) {
     let n = g.nodes.len();
-    // Reserve enough variables up front for Const + Inputs + And gates.
+    // Reserve only the incremental variables added by this frame (not cumulative).
     let needed = (n as i32) + 4;
-    sat.reserve(*next_var + needed);
+    sat.reserve(needed);
 
     let mut vmap = vec![0i32; n];
     let false_v = *next_var;
@@ -177,8 +179,12 @@ pub fn find_dead_end(
             Init::Expr(_) => has_expr_init = true,
         }
     }
+    let mut frame0_step: Option<(Vec<i32>, Vec<i32>)> = None;
     if has_expr_init {
-        let (init_vmap, _, _) =
+        // Encode frame 0 once and reuse its transition/constraint outputs when
+        // advancing from `k = 0` to `k = 1`, so `Init::Expr` shares the exact
+        // cycle-0 primary input variables with step `0 -> 1`.
+        let (init_vmap, init_nexts, init_constrs) =
             encode_frame(&g, e_sat.as_mut(), &mut e_next_var, &cur_latches, None);
         for (li, l) in g.latches.iter().enumerate() {
             if let Init::Expr(e) = l.init {
@@ -188,6 +194,7 @@ pub fn find_dead_end(
                 e_sat.add_clause(&[lv, -le]);
             }
         }
+        frame0_step = Some((init_nexts, init_constrs));
     }
 
     for k in 0..=max_depth {
@@ -198,7 +205,7 @@ pub fn find_dead_end(
         // only constrain step `k`'s dead-end query and do not restrict step `k+1`!
         let act_k = e_next_var;
         e_next_var += 1;
-        e_sat.reserve(e_next_var + 2);
+        e_sat.reserve(1);
 
         loop {
             match e_sat.solve(&[act_k]) {
@@ -258,8 +265,13 @@ pub fn find_dead_end(
         e_sat.add_clause(&[-act_k]);
 
         if k < max_depth {
-            let (_, nexts, step_constrs) =
-                encode_frame(&g, e_sat.as_mut(), &mut e_next_var, &cur_latches, None);
+            let (nexts, step_constrs) = if let Some(step0) = frame0_step.take() {
+                step0
+            } else {
+                let (_, n, c) =
+                    encode_frame(&g, e_sat.as_mut(), &mut e_next_var, &cur_latches, None);
+                (n, c)
+            };
             for c in step_constrs {
                 e_sat.add_clause(&[c]);
             }
@@ -322,5 +334,37 @@ mod tests {
 ";
         let ok = find_dead_end(live, 6, Duration::from_secs(10)).unwrap();
         assert_eq!(ok, None);
+    }
+
+    #[test]
+    fn init_expr_shares_cycle_zero_input_with_step_zero_transition() {
+        // `s` initializes to primary input `inp` and transitions via `s' = s ^ inp`.
+        // Because cycle-0 `inp` is shared between `Init::Expr` and step `0 -> 1`,
+        // `s_1 = inp_0 ^ inp_0 = 0` always. At `step == 1 && s == 1` both values
+        // of `inp` are forbidden (a trap), so a false dead-end at depth 1 occurs
+        // iff `Init::Expr` uses a decoupled cycle-0 input variable.
+        let btor = "\
+1 sort bitvec 1
+2 zero 1
+3 one 1
+4 input 1 inp
+5 state 1 s
+6 init 1 5 4
+7 xor 1 5 4
+8 next 1 5 7
+9 state 1 step
+10 init 1 9 2
+11 next 1 9 3
+12 and 1 9 5
+13 and 1 12 4
+14 not 1 13
+15 not 1 4
+16 and 1 12 15
+17 not 1 16
+18 constraint 14
+19 constraint 17
+";
+        let res = find_dead_end(btor, 1, Duration::from_secs(10)).unwrap();
+        assert_eq!(res, None);
     }
 }

@@ -4,7 +4,7 @@
 //! - `-sec`: instruments `imp` (power-aware RTL + UPF) in `PaMode::SingleCopySec`
 //!   (UPF isolation clamping, retention shadow flops, and power-off corruption of
 //!   non-retained flops) and proves equivalence against golden non-PG `spec` via
-//!   [`crate::sec::prove_sec_from_btor`].
+//!   `crate::sec::prove_sec_from_btor`.
 //! - `-lec`: instruments `spec` (RTL + UPF) in `PaMode::IsoClampOnly` (UPF
 //!   isolation clamping) and proves 1-cycle combinational equivalence against
 //!   synthesized gate-level `imp` (with physical stdcell ISO/LS cells).

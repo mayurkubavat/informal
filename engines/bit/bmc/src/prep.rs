@@ -7,12 +7,12 @@
 //! certification.
 //!
 //! Preparation is two-stage:
-//! 1. [`BaseLoaded`] parses the model from disk, hashes it, runs initial COI +
+//! 1. `BaseLoaded` parses the model from disk, hashes it, runs initial COI +
 //!    constant-latch + strash simplification (`simplify_maps`), optional AIG
 //!    passes (`tier >= 2`), and latch correspondence (`scorr`, `tier >= 1`)
 //!    **once** per `(path, size, mtime, tier)`.
 //! 2. Clock folding (`fold_clock`) runs on the already COI-reduced and
-//!    `scorr`-merged [`BaseLoaded`] AIG rather than the full unsimplified chip,
+//!    `scorr`-merged `BaseLoaded` AIG rather than the full unsimplified chip,
 //!    inheriting `scorr`'s 1-step (hence also 2-step) latch equalities without
 //!    running `scorr` a second time. When no free-running toggle clock survives
 //!    in the COI, `fold = true` aliases the `fold = false` [`Prepared`] slot
@@ -38,8 +38,11 @@ pub const FORMATS: [ModelFormat; 2] = [ModelFormat::Aiger, ModelFormat::Btor2];
 /// prepared model's literal for the fold's `ok` latch.
 #[derive(Debug, Clone, Copy)]
 pub struct Folded {
+    /// Index of the folded free-running toggle clock latch in the loaded model.
     pub clock: usize,
+    /// Initial phase of the clock latch (`false` = 0, `true` = 1).
     pub phase: bool,
+    /// Literal of the synthetic `ok` latch in the prepared model (if any).
     pub ok: Option<informal_aig::Lit>,
 }
 
@@ -125,8 +128,9 @@ fn load_base(req: &CheckRequest, ctx: &RunContext, tier: u8) -> Result<BaseLoade
         };
         let budget = std::env::var("INFORMAL_SCORR_TL")
             .ok()
-            .and_then(|x| x.parse().ok())
-            .map(Duration::from_secs_f64)
+            .and_then(|x| x.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .and_then(|v| Duration::try_from_secs_f64(v).ok())
             .unwrap_or(default_budget);
         c.deadline = now + budget;
         match scorr::latch_correspondence(&g, solver(&c), &c) {
@@ -502,11 +506,15 @@ pub fn unknown(reason: impl Into<String>) -> Verdict {
 /// A verdict after its independent check, with what an outside checker
 /// needs to confirm it (only kept with a definitive verdict).
 pub struct Checked {
+    /// Certified (or downgraded `Unknown`) verdict.
     pub verdict: Verdict,
+    /// Independent proof/trace certificate attached when `verdict` is definitive.
     pub certificate: Option<Certificate>,
 }
 
 impl Checked {
+    /// Construct a [`Checked`] outcome, dropping `certificate` if `verdict` is
+    /// not definitive.
     pub fn new(verdict: Verdict, certificate: Option<Certificate>) -> Self {
         let certificate = certificate.filter(|_| verdict.is_definitive());
         Checked {

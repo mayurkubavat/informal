@@ -84,3 +84,56 @@ fn escalates_immediately_on_obligation_blowup() {
         }]
     );
 }
+
+#[test]
+fn escalation_cooldown_prevents_draining_all_reserves_on_consecutive_ticks() {
+    let mut pulse = PulseController::new(PulsePolicy {
+        mem_budget_mb: None,
+        tick_ms: 500,
+        primary_stall_ms: 10_000,
+        ..PulsePolicy::default()
+    });
+    pulse.register_active("informal-ic3-mt", 4, 0);
+    pulse.register_reserve("informal-gla", 1);
+    pulse.register_reserve("informal-imc", 1);
+
+    // At 10 s: first reserve promoted.
+    let a1 = pulse.tick(10_000, 8);
+    assert_eq!(a1.len(), 1);
+    // At 10.5 s and 11 s: cooldown prevents draining the second reserve immediately.
+    assert!(pulse.tick(10_500, 8).is_empty());
+    assert!(pulse.tick(11_000, 8).is_empty());
+    // Keep `informal-gla` progressing so only reserve promotion fires at t = 20 s.
+    pulse.record_progress("informal-gla", 12_000, Some(1), None);
+    // After full cooldown (20 s): second reserve can be promoted if primary is still stalled.
+    let a2 = pulse.tick(20_000, 8);
+    assert_eq!(
+        a2,
+        vec![PulseAction::PromoteReserve {
+            engine: "informal-imc".into(),
+            reason: PulseReason::PrimaryStalled,
+        }]
+    );
+}
+
+#[test]
+fn register_active_dedups_reserve_and_telemetry_ignores_nan_and_out_of_order() {
+    let mut pulse = PulseController::new(PulsePolicy {
+        mem_budget_mb: Some(f64::NAN),
+        primary_stall_ms: 1_000,
+        ..PulsePolicy::default()
+    });
+    pulse.register_reserve("informal-gla", 1);
+    // Normal launch registers it active -> must remove from reserves so it is never promoted twice.
+    pulse.register_active("informal-gla", 1, 0);
+    pulse.register_active("informal-ic3-mt", 4, 0);
+
+    // Record valid RSS, then NaN, then out-of-order timestamp: state must remain clean.
+    pulse.record_rss("informal-ic3-mt", 1_000, 128.0);
+    pulse.record_rss("informal-ic3-mt", 2_000, f64::NAN);
+    pulse.record_rss("informal-ic3-mt", 500, 999.0);
+    assert_eq!(pulse.total_rss_mb(), 128.0);
+
+    // Stalled primary tick must NOT re-promote `informal-gla` (already active).
+    assert!(pulse.tick(2_000, 8).is_empty());
+}

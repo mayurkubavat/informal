@@ -11,9 +11,12 @@
 //! slang lowering's combinational nets, in `prop_N.trace.btor2`) are
 //! replayed and written too.
 
+#![warn(missing_docs)]
+
 pub mod fst_read;
 pub mod fst_write;
 mod lz4;
+pub mod vcd;
 
 use anyhow::{bail, Context, Result};
 use informal_aig::{is_neg, var, Aig, Init, Lit, Node};
@@ -24,8 +27,11 @@ use std::path::{Path, PathBuf};
 /// A parsed `informalw 1` witness.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Witness {
+    /// Zero-based cycle/step index where the bad or cover target is reached.
     pub depth: usize,
+    /// Initial values assigned to free latches at frame 0, keyed by signal name.
     pub init: HashMap<String, bool>,
+    /// Per-frame primary input assignments (`frames.len() == depth + 1`).
     pub frames: Vec<HashMap<String, bool>>,
 }
 
@@ -67,18 +73,26 @@ pub fn parse_witness(text: &str) -> Option<Witness> {
 /// (LSB first).
 #[derive(Debug, Clone)]
 pub struct TraceVar {
+    /// Hierarchical scope path enclosing this signal (e.g. `["top", "u_sub"]`).
     pub scope: Vec<String>,
+    /// Unqualified leaf signal name.
     pub name: String,
+    /// Per-frame bit vectors (LSB first, `None` representing `x`).
     pub bits: Vec<Vec<Option<bool>>>,
 }
 
 /// Complete replayed trace ready to emit as VCD and/or chunked FST.
 #[derive(Debug, Clone)]
 pub struct TraceData {
+    /// Name of the counterexample or cover property.
     pub prop: String,
+    /// Total number of replayed frames.
     pub frames: usize,
+    /// True when each frame represents a half-cycle model step.
     pub half_cycle: bool,
+    /// Ordered trace variables (`vars[0]` is always the clock lane).
     pub vars: Vec<TraceVar>,
+    /// Optional human-readable notes emitted as `$comment` records.
     pub notes: Vec<String>,
 }
 
@@ -302,44 +316,107 @@ fn simulate(g: &Aig, w: &Witness) -> Result<Vec<Vec<bool>>> {
             _ => named(&w.init, var(l.lit)),
         })
         .collect();
+    let has_expr_init = g.latches.iter().any(|l| matches!(l.init, Init::Expr(_)));
     let mut out = Vec::with_capacity(w.depth + 1);
     for (f, frame) in w.frames[..=w.depth].iter().enumerate() {
         let mut val = vec![false; g.nodes.len()];
-        let mut li = 0;
-        for v in 0..g.nodes.len() {
-            val[v] = match g.nodes[v] {
-                Node::Const => false,
-                Node::Input => named(frame, v as u32),
-                Node::Latch => {
-                    li += 1;
-                    state[li - 1]
-                }
-                Node::And(a, b) => lit(&val, a) && lit(&val, b),
-            };
-        }
-        if f == 0 {
-            // Initial values given by an expression of other signals.
-            let mut fixed = false;
+        if f == 0 && has_expr_init {
+            // Evaluate frame 0 in topological order over latch `Init::Expr`
+            // dependencies so chained initializers (even forward references)
+            // resolve to their exact cycle-0 values in O(|nodes|).
+            let mut latch_of = vec![None; g.nodes.len()];
             for (i, l) in g.latches.iter().enumerate() {
-                if let Init::Expr(e) = l.init {
-                    let want = lit(&val, e);
-                    if state[i] != want {
-                        state[i] = want;
-                        fixed = true;
+                let v = var(l.lit) as usize;
+                latch_of[v] = Some(i);
+                val[v] = state[i];
+            }
+            let mut visit = vec![0u8; g.nodes.len()]; // 0=unvisited, 1=visiting, 2=done
+            let mut stack: Vec<(usize, bool)> = Vec::new();
+            for root in 0..g.nodes.len() {
+                if visit[root] == 2 {
+                    continue;
+                }
+                stack.push((root, false));
+                while let Some((u, post)) = stack.pop() {
+                    if visit[u] == 2 {
+                        continue;
+                    }
+                    if post {
+                        match g.nodes[u] {
+                            Node::Latch => {
+                                if let Some(i) = latch_of[u] {
+                                    if let Init::Expr(e) = g.latches[i].init {
+                                        let b = lit(&val, e);
+                                        val[u] = b;
+                                        state[i] = b;
+                                    }
+                                }
+                            }
+                            Node::And(a, b) => {
+                                val[u] = lit(&val, a) && lit(&val, b);
+                            }
+                            _ => {}
+                        }
+                        visit[u] = 2;
+                        continue;
+                    }
+                    if visit[u] == 1 {
+                        // Cyclic `Init::Expr` guard: keep witness/default seed.
+                        continue;
+                    }
+                    match g.nodes[u] {
+                        Node::Const => {
+                            val[u] = false;
+                            visit[u] = 2;
+                        }
+                        Node::Input => {
+                            val[u] = named(frame, u as u32);
+                            visit[u] = 2;
+                        }
+                        Node::Latch => {
+                            if let Some(i) = latch_of[u] {
+                                match g.latches[i].init {
+                                    Init::Expr(e) => {
+                                        visit[u] = 1;
+                                        stack.push((u, true));
+                                        let dep = var(e) as usize;
+                                        if visit[dep] == 0 {
+                                            stack.push((dep, false));
+                                        }
+                                    }
+                                    _ => {
+                                        val[u] = state[i];
+                                        visit[u] = 2;
+                                    }
+                                }
+                            } else {
+                                visit[u] = 2;
+                            }
+                        }
+                        Node::And(a, b) => {
+                            visit[u] = 1;
+                            stack.push((u, true));
+                            for dep in [var(a) as usize, var(b) as usize] {
+                                if visit[dep] == 0 {
+                                    stack.push((dep, false));
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if fixed {
-                // Recompute frame 0 with the corrected initial state.
-                let mut li = 0;
-                for v in 0..g.nodes.len() {
-                    if let Node::Latch = g.nodes[v] {
+        } else {
+            let mut li = 0;
+            for v in 0..g.nodes.len() {
+                val[v] = match g.nodes[v] {
+                    Node::Const => false,
+                    Node::Input => named(frame, v as u32),
+                    Node::Latch => {
                         li += 1;
-                        val[v] = state[li - 1];
-                    } else if let Node::And(a, b) = g.nodes[v] {
-                        val[v] = lit(&val, a) && lit(&val, b);
+                        state[li - 1]
                     }
-                }
+                    Node::And(a, b) => lit(&val, a) && lit(&val, b),
+                };
             }
         }
         if let Some(c) = g.constraints.iter().position(|&c| !lit(&val, c)) {
@@ -681,5 +758,46 @@ mod tests {
                 assert!(vcd_out.contains("#9990"), "missing #9990 in fst2vcd output");
             }
         }
+    }
+
+    #[test]
+    fn chained_init_expr_latches_resolve_in_topological_order() {
+        // Latch A (defined first) initializes from Latch B, which initializes
+        // from Latch C (Init::One), negated through an inverted literal:
+        //   C = 1, B = !C = 0, A = !B = 1.
+        // Without topological/fixpoint evaluation, A would see stale B=0 or
+        // inverted chains would fail to propagate.
+        let mut g = Aig::new();
+        let l_a = g.latch(Init::Zero);
+        let l_b = g.latch(Init::Zero);
+        let l_c = g.latch(Init::One);
+        // Also chain through an AND gate: D = A & C (defined before A's init!).
+        let a_and_c = g.and(l_a, l_c);
+        let l_d = g.latch(Init::Expr(a_and_c));
+        // Wire forward-referencing chained Init::Expr:
+        // A depends on !B, B depends on !C, C = 1 => C=1, B=0, A=1, D=1.
+        g.latches[0].init = Init::Expr(informal_aig::neg(l_b));
+        g.latches[1].init = Init::Expr(informal_aig::neg(l_c));
+        // Also test a 3-hop positive chain: E -> F -> G -> One (all defined in reverse order).
+        let l_e = g.latch(Init::Zero);
+        let l_f = g.latch(Init::Zero);
+        let l_g = g.latch(Init::One);
+        g.latches[4].init = Init::Expr(l_f);
+        g.latches[5].init = Init::Expr(l_g);
+        g.bads.push(l_e);
+
+        let w = Witness {
+            depth: 0,
+            init: HashMap::new(),
+            frames: vec![HashMap::new()],
+        };
+        let frames = simulate(&g, &w).expect("simulate");
+        assert!(lit(&frames[0], l_c), "C should be 1");
+        assert!(!lit(&frames[0], l_b), "B = !C should be 0");
+        assert!(lit(&frames[0], l_a), "A = !B should be 1");
+        assert!(lit(&frames[0], l_d), "D = A & C should be 1");
+        assert!(lit(&frames[0], l_g), "G should be 1");
+        assert!(lit(&frames[0], l_f), "F = G should be 1");
+        assert!(lit(&frames[0], l_e), "E = F should be 1");
     }
 }

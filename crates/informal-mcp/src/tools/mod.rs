@@ -10,11 +10,17 @@ mod diagnose;
 mod gui;
 mod lp;
 
+/// Metadata and JSON Schemas describing one MCP tool exposed by the server.
 pub struct Tool {
+    /// Machine-readable tool identifier used in `tools/call`.
     pub name: &'static str,
+    /// Human-readable short title displayed in client tool lists.
     pub title: &'static str,
+    /// Detailed guidance explaining what the tool does and when to call it.
     pub description: &'static str,
+    /// JSON Schema for the tool's `arguments` object.
     pub input: Value,
+    /// JSON Schema for the tool's structured reply object.
     pub output: Value,
     /// Adds to or changes the session (left out of a read-only server).
     pub changes: bool,
@@ -315,4 +321,20 @@ pub fn for_mode(mode: Mode, with_gui: bool) -> Vec<Tool> {
         t.extend(gui());
     }
     t
+}
+
+/// True when a normally state-changing Formal App tool is invoked with its
+/// non-mutating `action: "list"` query, which is permitted even in
+/// [`Mode::ReadOnly`].
+pub fn allows_readonly_call(name: &str, args: &Value) -> bool {
+    matches!(
+        name,
+        "check_cov"
+            | "check_conn"
+            | "check_xprop"
+            | "check_spv"
+            | "check_sec"
+            | "check_csr"
+            | "check_protocol"
+    ) && args.get("action").and_then(Value::as_str) == Some("list")
 }

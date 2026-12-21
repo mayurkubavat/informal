@@ -21,23 +21,32 @@ use crate::types::Design;
 /// Cached fast-path structural gate/PG elaboration result.
 #[derive(Debug)]
 pub struct FastGateDesign {
+    /// Canonicalized structural Verilog / PG netlist source files.
     pub files: Vec<PathBuf>,
+    /// On-disk byte-length and SHA-256 digests used for freshness checks.
     pub file_digests: Vec<FileDigest>,
+    /// Resolved top-level module name.
     pub top: String,
+    /// Arena-backed hierarchical structural graph built without full behavioral lowering.
     pub struct_graph: Arc<StructuralGraph>,
+    /// Lightweight [`Design`] summary (top, instances, signals, hierarchy).
     pub design: Design,
+    /// Wall-clock elaboration time in milliseconds.
     pub build_ms: f64,
 }
 
 impl FastGateDesign {
+    /// Returns `true` if every source file in `file_digests` still matches its on-disk SHA-256 digest.
     pub fn is_fresh(&self) -> bool {
         self.file_digests.iter().all(FileDigest::is_fresh)
     }
 
+    /// Borrows the elaborated [`StructuralGraph`].
     pub fn struct_graph(&self) -> &StructuralGraph {
         &self.struct_graph
     }
 
+    /// Returns a cloned [`Arc`] handle to the elaborated [`StructuralGraph`].
     pub fn struct_graph_arc(&self) -> Arc<StructuralGraph> {
         Arc::clone(&self.struct_graph)
     }

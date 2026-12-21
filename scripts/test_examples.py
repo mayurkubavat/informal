@@ -23,6 +23,8 @@ REPO = Path(__file__).resolve().parent.parent
 
 @dataclass(frozen=True)
 class LabCase:
+    """One hands-on lab script and the substrings expected in its output."""
+
     script: str
     expect_substrings: tuple[str, ...]
 
@@ -85,6 +87,7 @@ LABS: tuple[LabCase, ...] = (
 
 
 def main() -> int:
+    """Validate and execute all example labs under `examples/`."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--bin",
@@ -120,8 +123,9 @@ def main() -> int:
     for spec_path in sorted((REPO / "examples").rglob("fvp.spec.json")):
         data = json.loads(spec_path.read_text(encoding="utf-8"))
         if data.get("schema") != "informal.spec/1":
+            rel = spec_path.relative_to(REPO)
             print(
-                f"test_examples: {spec_path.relative_to(REPO)} has unexpected schema {data.get('schema')!r}",
+                f"test_examples: {rel} has unexpected schema {data.get('schema')!r}",
                 file=sys.stderr,
             )
             return 1
@@ -140,9 +144,8 @@ def main() -> int:
                 text=True,
             )
             if chk.returncode != 0:
-                failures.append(
-                    f"{case.script} (--check failed, rc={chk.returncode}):\n{chk.stdout}{chk.stderr}"
-                )
+                out = f"{chk.stdout}{chk.stderr}"
+                failures.append(f"{case.script} (--check failed, rc={chk.returncode}):\n{out}")
                 continue
 
             if args.check_only:

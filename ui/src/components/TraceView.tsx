@@ -13,8 +13,8 @@ import { decodeIftr, renderTraceSvg, type TraceAnnotation } from "../traceBin";
 import { resolveSvgPalette } from "../svgTheme";
 import { cycleTimes, formatValue, parseVcd, type Radix, type Signal, type Vcd } from "../vcd";
 
-export const ZOOM = [40, 60, 80, 120, 160];
-export const ZOOM_DEFAULT = 60;
+const ZOOM = [40, 60, 80, 120, 160];
+const ZOOM_DEFAULT = 60;
 const LANE = 26;
 const HEAD = 22;
 const NAME_W = 200;
@@ -77,6 +77,7 @@ function matchesCausalPath(vcdPath: string, causalSig: string): boolean {
   return vcdPath.endsWith(`.${causalSig}`) || causalSig.endsWith(`.${vcdPath}`);
 }
 
+/** Interactive HiDPI canvas waveform viewer supporting binary IFTR streams, causal overlays, and SVG capture. */
 export function TraceView({
   tabs,
   prop,
@@ -408,16 +409,26 @@ export function TraceView({
     setPx(Math.max(1, Math.min(160, avail / n)));
   };
 
+  const driverReqId = useRef(0);
   const inspectDrivers = useCallback((sigPath: string) => {
+    const req = ++driverReqId.current;
     setSelectedSig(sigPath);
     setDriverSig(sigPath);
     setDriverLoading(true);
     const leaf = sigPath.split(".").pop() ?? sigPath;
     backend
       .signalNav(leaf)
-      .then((res) => setDriverNav(res))
-      .catch(() => setDriverNav({ signal: sigPath, leaf, declarations: [], drivers: [], loads: [] }))
-      .finally(() => setDriverLoading(false));
+      .then((res) => {
+        if (driverReqId.current === req) setDriverNav(res);
+      })
+      .catch(() => {
+        if (driverReqId.current === req) {
+          setDriverNav({ signal: sigPath, leaf, declarations: [], drivers: [], loads: [] });
+        }
+      })
+      .finally(() => {
+        if (driverReqId.current === req) setDriverLoading(false);
+      });
   }, []);
 
   const exportVcd = () => {

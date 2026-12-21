@@ -1,3 +1,6 @@
+//! Unit tests for `fvp.spec.json` wildcard matching, schema validation,
+//! boundary over-constraint checks, and low-power signoff gates.
+
 use super::{audit_session, wildcard_match, AuditRuntime, FvpSpec};
 use informal_fpv::{Kind, Property, Session, Status, EMBEDDED};
 use serde_json::json;

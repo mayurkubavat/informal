@@ -1,3 +1,6 @@
+//! Counterexample, convergence, schematic, RTL navigation/lint, complexity,
+//! and specification-audit MCP tool definitions and schemas.
+
 use super::{
     b, list, macro_call_schema, n, obj, one_of, property, proposal, s, schema, source_span_schema,
     Tool,

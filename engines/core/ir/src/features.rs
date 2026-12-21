@@ -5,26 +5,40 @@ use crate::{Model, Op, Sort};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+/// Structural summary features extracted from a [`Model`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Features {
+    /// Total number of non-sort operator lines.
     pub nodes: usize,
+    /// Number of primary inputs (`Op::Input`).
     pub inputs: usize,
+    /// Number of state variables (`Op::State`).
     pub states: usize,
+    /// Total width in bits across all bit-vector state variables.
     pub state_bits: u64,
+    /// Number of array-sorted state variables.
     pub array_states: usize,
+    /// Number of safety properties (`Op::Bad`).
     pub bad: usize,
+    /// Number of invariant constraints (`Op::Constraint`).
     pub constraints: usize,
+    /// Number of fairness constraints (`Op::Fair`).
     pub fair: usize,
+    /// Number of justice properties (`Op::Justice`).
     pub justice: usize,
+    /// Widest declared bit-vector sort in bits.
     pub max_width: u32,
+    /// Whether the model declares any array sort.
     pub has_arrays: bool,
     /// Count of arithmetic operators (add, mul, div, rem, ...), a
     /// proxy for how much bit-blasting would cost.
     pub arith_ops: usize,
+    /// Histogram of operator occurrences keyed by canonical Btor2 name.
     pub op_counts: BTreeMap<&'static str, usize>,
 }
 
 impl Features {
+    /// Compute structural [`Features`] by scanning `model` in a single pass.
     pub fn of(model: &Model) -> Features {
         let mut f = Features::default();
         for e in model.entries() {

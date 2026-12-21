@@ -156,13 +156,8 @@ pub fn candidates(g: &Aig, k: usize, cap: usize, sat_budget: std::time::Duration
 /// fail, so that constrained models keep live runs. Per latch and step
 /// its value word, and per step the mask of runs still alive.
 fn simulate_constrained(g: &Aig, steps: usize, seed: u64) -> (Vec<Vec<u64>>, Vec<u64>) {
-    let mut rng = seed | 1;
-    let mut rnd = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
+    let mut rng = informal_aig::XorShift64::new(seed);
+    let mut rnd = move || rng.next_u64();
     let n = g.nodes.len();
     let w = |vals: &[u64], l: Lit| -> u64 {
         let x = vals[var(l) as usize];
@@ -244,19 +239,25 @@ fn sat_traces(g: &Aig, lat: &[usize], budget: std::time::Duration) -> (Vec<Vec<u
     const D: usize = 16;
     const T: usize = 64;
     let t0 = std::time::Instant::now();
+    let deadline = t0 + budget;
     let mut words = vec![vec![0u64; T * D / 64]; lat.len()];
     let mut live = vec![0u64; T * D / 64];
-    let mut u = crate::unroll::Unroll::new(g, informal_sat::best(), false);
+    let mut sat = informal_sat::best();
+    sat.set_terminate(Box::new(move || {
+        std::time::Instant::now() >= deadline || informal_engine::memory::exceeded()
+    }));
+    let mut u = crate::unroll::Unroll::new(g, sat, false);
     for _ in 0..D {
-        u.add_frame();
+        if u.add_frame_until(true, &|| {
+            std::time::Instant::now() >= deadline || informal_engine::memory::exceeded()
+        })
+        .is_none()
+        {
+            return (words, live);
+        }
     }
-    let mut rng = 0x2545_f491_4f6c_dd1du64;
-    let mut rnd = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
+    let mut rng = informal_aig::XorShift64::new(0x2545_f491_4f6c_dd1du64);
+    let mut rnd = move || rng.next_u64();
     for tr in 0..T {
         if t0.elapsed() > budget {
             break;

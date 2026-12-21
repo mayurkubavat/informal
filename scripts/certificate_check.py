@@ -24,16 +24,18 @@ it says nothing about the certificate, and it does not fail the run unless
 
 The second form is the gate's step: it runs every in-house engine that
 proves on each AIGER model in the directory, and BMC on those named
-`*_unsafe`, with certificates, and checks them all. `--expect invariant,k-induction,two-step,trace` (the
-gate's setting) fails the run when a kind was never confirmed, so the step
-cannot pass by checking nothing.
+`*_unsafe`, with certificates, and checks them all.
+`--expect invariant,k-induction,two-step,trace` (the gate's setting) fails
+the run when a kind was never confirmed, so the step cannot pass by checking
+nothing.
 
 Tools: Certifaiger (github.com/Froleyks/certifaiger, MIT), the AIGER tools
 aigsim, aigsplit and aigtocnf (github.com/arminbiere/aiger, MIT), and
 Kissat (github.com/arminbiere/kissat, MIT), the SAT solver Certifaiger's
-own scripts use, found in $INFORMAL_TOOLS_DIR (default ~/Silicon/DV/tools)
-as certifaiger/bin/certifaiger, aiger/<tool> and kissat/build/kissat, or by
-the variables CERTIFAIGER, AIGSIM, AIGSPLIT, AIGTOCNF and KISSAT.
+own scripts use, found in $INFORMAL_TOOLS_DIR (default ./tools or
+~/.local/share/informal/tools) as certifaiger/bin/certifaiger,
+aiger/<tool> and kissat/build/kissat, or by the variables CERTIFAIGER,
+AIGSIM, AIGSPLIT, AIGTOCNF and KISSAT.
 
 Exit status: 0 every certificate checked is valid (and every expected kind
 was seen), 1 one is not, 2 not checked (a tool is missing). The --models
@@ -47,13 +49,20 @@ import subprocess
 import sys
 import tempfile
 
-ENGINES = ["informal-bmc", "informal-kind", "informal-ic3", "informal-kind-ic3", "informal-ic3-mt"]
+ENGINES = [
+    "informal-bmc",
+    "informal-kind",
+    "informal-ic3",
+    "informal-kind-ic3",
+    "informal-ic3-mt",
+]
 
 
 def tools():
-    """{name: path}, and the names that are missing."""
+    """Return `({name: path}, missing_names)` for external certificate checkers."""
     repo_tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
-    default_tools = repo_tools if os.path.isdir(repo_tools) else os.path.expanduser("~/Silicon/DV/tools")
+    fallback_tools = os.path.expanduser("~/.local/share/informal/tools")
+    default_tools = repo_tools if os.path.isdir(repo_tools) else fallback_tools
     base = os.environ.get("INFORMAL_TOOLS_DIR") or default_tools
     places = {
         "certifaiger": "certifaiger/bin/certifaiger",
@@ -73,36 +82,47 @@ def tools():
 
 
 def run(cmd, timeout, cwd=None):
-    """(exit status or None on a timeout, stdout + stderr)."""
+    """Run `cmd` with a timeout and return `(returncode_or_none, combined_output)`."""
     try:
-        p = subprocess.run(cmd, cwd=cwd, timeout=timeout, capture_output=True, text=True, errors="replace")
+        p = subprocess.run(
+            cmd,
+            cwd=cwd,
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
     except subprocess.TimeoutExpired:
         return None, "timed out"
     return p.returncode, p.stdout + p.stderr
 
 
 def check_trace(t, model, trace, timeout):
-    """None when aigsim confirms the trace, else what went wrong."""
+    """Return None when `aigsim` confirms the trace, else an error message."""
     with open(model, "rb") as f:
         head = f.readline().split()
     # AIGER 1.0 models give the property as an output: aigsim -m reads it as bad.
     old_style = len(head) < 7 or int(head[6]) == 0
-    code, out = run([t["aigsim"]] + (["-m"] if old_style else []) + ["-w", "-2", model, trace], timeout)
+    cmd = [t["aigsim"]] + (["-m"] if old_style else []) + ["-w", "-2", model, trace]
+    code, out = run(cmd, timeout)
     if code is None:
         return "timeout: aigsim"
     if code != 0 or not re.search(r"Trace is a witness for: \{ b[0-9]+( |\})", out):
-        return "aigsim does not confirm the trace: " + (out.strip().splitlines() or ["no output"])[-1]
+        tail = (out.strip().splitlines() or ["no output"])[-1]
+        return "aigsim does not confirm the trace: " + tail
     return None
 
 
 def check_circuit(t, model, witness, timeout):
-    """None when every condition of Certifaiger is unsatisfiable, else what went wrong."""
+    """Return None when every Certifaiger check condition is UNSAT, else an error."""
     with tempfile.TemporaryDirectory(prefix="informal-cert-") as tmp:
-        code, out = run([t["certifaiger"], os.path.abspath(model), os.path.abspath(witness), "check.aig"], timeout, tmp)
+        cert_cmd = [t["certifaiger"], os.path.abspath(model), os.path.abspath(witness), "check.aig"]
+        code, out = run(cert_cmd, timeout, tmp)
         if code is None:
             return "timeout: certifaiger"
         if code != 0:
-            return "certifaiger refuses the witness circuit: " + (out.strip().splitlines() or ["no output"])[-1]
+            tail = (out.strip().splitlines() or ["no output"])[-1]
+            return "certifaiger refuses the witness circuit: " + tail
         code, out = run([t["aigsplit"], "-n", "check.aig", "split_"], timeout, tmp)
         if code != 0:
             return "aigsplit failed: " + out.strip()
@@ -123,12 +143,12 @@ def check_circuit(t, model, witness, timeout):
 
 
 def check_dir(t, d, timeout, log):
-    """One record per summary in `d`: (summary, 'valid' | 'invalid' | 'timeout' | 'none', detail)."""
+    """Check every `.cert.json` summary in `d` and return status records."""
     out = []
     for name in sorted(os.listdir(d)):
         if not name.endswith(".cert.json"):
             continue
-        with open(os.path.join(d, name)) as f:
+        with open(os.path.join(d, name), encoding="utf-8") as f:
             s = json.load(f)
         if not s.get("file"):
             out.append((s, "none", s.get("note", "no reason given")))
@@ -136,7 +156,8 @@ def check_dir(t, d, timeout, log):
         model = os.path.join(d, s["bit_level_model"]) if s.get("bit_level_model") else s["model"]
         cert = os.path.join(d, s["file"])
         if not os.path.isfile(model) or not os.path.isfile(cert):
-            out.append((s, "invalid", f"missing file: {model if not os.path.isfile(model) else cert}"))
+            missing_path = model if not os.path.isfile(model) else cert
+            out.append((s, "invalid", f"missing file: {missing_path}"))
             continue
         if s.get("checker") == "aigsim" and s["verdict"] == "unsafe":
             err = check_trace(t, model, cert, timeout)
@@ -146,13 +167,17 @@ def check_dir(t, d, timeout, log):
             err = f"checker {s.get('checker')} does not fit verdict {s['verdict']}"
         state = "valid" if not err else "timeout" if err.startswith("timeout: ") else "invalid"
         out.append((s, state, err or ""))
-        log(f"  {'INVALID' if state == 'invalid' else state:<8} {s['verdict']:<7} {s['evidence']:<12} {s['engine']:<18} {s['model']}"
-            + (f": {err}" if err else ""))
+        tag = "INVALID" if state == "invalid" else state
+        suffix = f": {err}" if err else ""
+        log(
+            f"  {tag:<8} {s['verdict']:<7} {s['evidence']:<12} "
+            f"{s['engine']:<18} {s['model']}{suffix}"
+        )
     return out
 
 
 def generate(informal, models, out, timeout, log):
-    """Run every engine on every AIGER model of `models`, certificates into `out`/<engine>."""
+    """Run every engine on every AIGER model in `models` and emit certificates."""
     dirs = []
     files = sorted(f for f in os.listdir(models) if f.endswith((".aag", ".aig")))
     for e in ENGINES:
@@ -162,18 +187,31 @@ def generate(informal, models, out, timeout, log):
             # BMC never proves: on a safe model it would only use up its time.
             if e == "informal-bmc" and "_unsafe." not in f:
                 continue
-            p = subprocess.run(
-                [informal, "check", os.path.join(models, f), "--only", e, "--timeout", str(timeout), "--certificate", d],
-                capture_output=True, text=True)
+            cmd = [
+                informal,
+                "check",
+                os.path.join(models, f),
+                "--only",
+                e,
+                "--timeout",
+                str(timeout),
+                "--certificate",
+                d,
+            ]
+            p = subprocess.run(cmd, capture_output=True, text=True)
             # 10 unsafe, 20 safe: these models are small, so no verdict is an error too.
             if p.returncode not in (10, 20):
-                log(f"  informal check failed on {f} with {e} (exit {p.returncode}): {p.stderr.strip()[-300:]}")
+                tail = p.stderr.strip()[-300:]
+                log(f"  informal check failed on {f} with {e} (exit {p.returncode}): {tail}")
                 return None
     return [d for d in dirs if os.path.isdir(d)]
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    """CLI entrypoint for independent proof and counterexample certificate checks."""
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("dirs", nargs="*")
     ap.add_argument("--models")
     ap.add_argument("--informal", default="target/debug/informal")
@@ -181,7 +219,9 @@ def main():
     ap.add_argument("--expect", default="")
     ap.add_argument("--report")
     ap.add_argument("--timeout", type=float, default=600.0, help="seconds per checker call")
-    ap.add_argument("--strict", action="store_true", help="a check that ran out of time fails the run")
+    ap.add_argument(
+        "--strict", action="store_true", help="a check that ran out of time fails the run"
+    )
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
     if bool(a.dirs) == bool(a.models):
@@ -218,11 +258,17 @@ def main():
     for s, state, _ in records:
         k = (s["verdict"], s["evidence"])
         by.setdefault(k, {"valid": 0, "invalid": 0, "timeout": 0, "none": 0})[state] += 1
-    print(f"certificates: {len(records)} verdicts, {len(valid)} confirmed outside, "
-          f"{len(none)} not checkable outside, {len(late)} not decided in time, {len(invalid)} INVALID")
+    print(
+        f"certificates: {len(records)} verdicts, {len(valid)} confirmed outside, "
+        f"{len(none)} not checkable outside, {len(late)} not decided in time, "
+        f"{len(invalid)} INVALID"
+    )
     for (verdict, evidence), c in sorted(by.items()):
-        print(f"  {verdict:<7} {evidence:<12} confirmed {c['valid']:>4}  not checkable {c['none']:>4}"
-              f"  out of time {c['timeout']:>4}  invalid {c['invalid']:>4}")
+        print(
+            f"  {verdict:<7} {evidence:<12} confirmed {c['valid']:>4}  "
+            f"not checkable {c['none']:>4}  out of time {c['timeout']:>4}  "
+            f"invalid {c['invalid']:>4}"
+        )
     for s, _, why in late:
         print(f"  out of time: {s['model']} ({s['verdict']} by {s['engine']}): {why}")
     reasons = {}

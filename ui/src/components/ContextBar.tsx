@@ -2,6 +2,7 @@ import type { LayoutPreset } from "../store/workbenchStore";
 import { anyTraceOf, isVacuousProof, traceOf, vacuityTooltip, witnessTraceOf, type Center, type ViewProp } from "../model";
 import { Status } from "./Glyph";
 
+/** Top context strip displaying pinned `@context` chips and active filter pills. */
 export function ContextBar({
   prop,
   center,

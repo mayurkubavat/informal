@@ -588,10 +588,12 @@ pub(crate) fn tokenize_expr(input: &str) -> Result<Vec<ExprTok>, String> {
     tokenize_expr_with_spans(input, '/').map(|v| v.into_iter().map(|(tok, _)| tok).collect())
 }
 
+/// Rewrites relative signal identifiers in `expr` to root-anchored paths using `scope`.
 pub fn qualify_logic_expr_to_root(expr: &str, scope: &str) -> String {
     qualify_logic_expr_impl(expr, scope, '/', true)
 }
 
+/// Rewrites relative signal identifiers in `expr` against `scope` using hierarchy separator `sep`.
 pub fn qualify_logic_expr_in_scope(expr: &str, scope: &str, sep: char) -> String {
     qualify_logic_expr_impl(expr, scope, sep, false)
 }

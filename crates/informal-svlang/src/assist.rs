@@ -5,8 +5,10 @@ use crate::types::Request;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Byte-addressed source edit suggested as a 1-click quick-fix for a lint finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormalQuickFix {
+    /// Path to the file modified by this edit.
     pub file: String,
     /// 0-based UTF-8 byte offset start in `file`.
     pub start: u32,
@@ -14,44 +16,66 @@ pub struct FormalQuickFix {
     pub end: u32,
     /// 1-based line of edit start.
     pub line: u32,
+    /// Replacement text inserted over `[start, end)`.
     pub replacement: String,
+    /// Human-readable summary of what applying the fix does.
     pub description: String,
     /// `"safe"` or `"unsafe"` (e.g. `assume` -> `assert` changes proof role).
     pub safety: String,
 }
 
+/// Formal-readiness lint diagnostic emitted by `svlang-lint` with optional quick-fixes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormalLintFinding {
+    /// Rule identifier (e.g. `"SVA-FPV-001"`).
     pub rule: String,
+    /// Short rule name or title.
     pub name: String,
     /// `"error"`, `"warning"`, `"info"`, or `"style"`.
     pub severity: String,
+    /// Detailed explanation of the finding.
     pub message: String,
+    /// Source file path containing the finding.
     pub file: String,
+    /// 1-based line number of the finding.
     pub line: u32,
+    /// 1-based column number of the finding.
     pub column: u32,
+    /// Suggested 1-click source rewrites for this finding.
     pub fixes: Vec<FormalQuickFix>,
 }
 
+/// Single declaration, driver, or load occurrence of a signal in RTL source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignalRef {
+    /// Source file containing the reference.
     pub file: String,
+    /// 1-based line number of the reference.
     pub line: u32,
+    /// 1-based column number of the reference.
     pub column: u32,
     /// `"declaration"`, `"driver"`, or `"load"`.
     pub role: String,
     /// `"input"`, `"output"`, `"reg"`, `"always_ff"`, `"always_comb"`, `"assign"`, `"property"`, `"expr"`.
     pub kind: String,
+    /// Enclosing module or hierarchical scope name.
     pub scope: String,
+    /// Trimmed single-line source excerpt at `(file, line)`.
     pub snippet: String,
 }
 
+/// Aggregated RTL Go-to-Declaration / Go-to-Driver / Go-to-Load navigation result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignalNav {
+    /// Full hierarchical or unqualified signal query string.
     pub signal: String,
+    /// Leaf signal identifier matched in RTL declarations and expressions.
     pub leaf: String,
+    /// Declaration sites found for `signal`.
     pub declarations: Vec<SignalRef>,
+    /// Assignment and procedural driver sites found for `signal`.
     pub drivers: Vec<SignalRef>,
+    /// Consumer and property load sites found for `signal`.
     pub loads: Vec<SignalRef>,
 }
 

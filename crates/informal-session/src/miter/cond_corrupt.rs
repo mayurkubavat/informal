@@ -1,3 +1,8 @@
+//! Conditional divergence and state-corruption emission helpers for [`super::builder`].
+//!
+//! Validates acyclicity of conditional corruption dependencies and emits
+//! per-copy muxed fresh inputs for combinational and sequential divergence hooks.
+
 use super::{is_valued_op, sanitize_btor_sym, CondDivergence, MiterSpec};
 use informal_ir::{Line, Model, Op, Sort};
 use std::collections::{HashMap, HashSet};

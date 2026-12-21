@@ -66,3 +66,70 @@ fn selective_two_copy_matches_full_two_copy_and_cuts_state_bits() {
         "selective and full 2-copy must agree on exact shortest leak depth"
     );
 }
+
+#[test]
+fn array_element_width_is_resolved_not_sort_id() {
+    // Sort 1 = bitvec 1, sort 2 = bitvec 8, sort 3 = bitvec 64, sort 4 = array 2 3.
+    // The array state's element width is 64 bits (NOT sort ID 3!).
+    let btor = "\
+1 sort bitvec 1
+2 sort bitvec 8
+3 sort bitvec 64
+4 sort array 2 3
+5 state 4 mem
+6 state 2 idx
+";
+    let model = parse(btor).expect("valid btor2");
+    let cone = informal_taint::analyze_taint_cone(&model, &TaintSpec::default());
+    // 64 (array element width) + 8 (idx) = 72 bits total, not 3 + 8 = 11.
+    assert_eq!(cone.report.total_state_bits, 72);
+}
+
+#[test]
+fn symmetric_secret_init_and_uninit_non_root_equivalence() {
+    // `uninit_shared` (state 10) has NO init and is NOT a taint root -> Copy A and Copy B
+    // must start equal (`r_A(0) == r_B(0)`), so observing state 10 is safe in BOTH
+    // selective and full two-copy miters.
+    // `secret_reg` (state 20) HAS an `Op::Init` to 0 AND is listed in `secret_ids` ->
+    // its `Op::Init` must be dropped in BOTH Copy A and Copy B symmetrically so
+    // `secret_reg` can diverge freely at cycle 0.
+    let btor = "\
+1 sort bitvec 1
+2 sort bitvec 4
+3 zero 2
+10 state 2 uninit_shared
+11 next 2 10 10
+20 state 2 secret_reg
+21 init 2 20 3
+22 next 2 20 20
+";
+    let model = parse(btor).expect("valid btor2");
+    let spec = TaintSpec {
+        x_source_states: BTreeSet::new(),
+        secret_ids: BTreeSet::from([20]),
+    };
+    let sat = || Box::new(informal_sat::Mini::default()) as Box<dyn informal_sat::Sat>;
+
+    // 1. Observing uninit non-root state 10: safe in BOTH selective and full two-copy!
+    let sel_safe = build_selective_two_copy(&model, &spec, &[10]).expect("sel");
+    let full_safe = build_full_two_copy(&model, &spec, &[10]).expect("full");
+    assert_eq!(sel_safe.statically_safe_observes, vec![10]);
+    let aig_full_safe = informal_aig::btor::from_btor2(&full_safe.model).expect("aig full safe");
+    assert!(
+        informal_bmc::certify::find_unsafe(&aig_full_safe, 2, &sat, &|| false).is_err(),
+        "full two-copy must equate uninitialized non-root states at cycle 0"
+    );
+
+    // 2. Observing secret state 20: Copy A must NOT remain pinned to 0 while Copy B is free.
+    let sel_sec = build_selective_two_copy(&model, &spec, &[20]).expect("sel sec");
+    assert!(
+        !sel_sec.btor2.contains("init 2 20 3"),
+        "root state init must be dropped symmetrically in Copy A:\n{}",
+        sel_sec.btor2
+    );
+    let aig_sec = informal_aig::btor::from_btor2(&sel_sec.model).expect("aig sec");
+    assert!(
+        informal_bmc::certify::find_unsafe(&aig_sec, 0, &sat, &|| false).is_ok(),
+        "secret root state must be able to diverge at cycle 0"
+    );
+}

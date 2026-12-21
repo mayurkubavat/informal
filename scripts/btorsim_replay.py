@@ -1,5 +1,4 @@
-"""Replay an InFormal counterexample with BtorSim, a simulator that shares no
-code with InFormal.
+"""Replay an InFormal counterexample with BtorSim (independent simulator).
 
 usage: python3 -I scripts/btorsim_replay.py <model.btor2> [<witness>]
            [--btorsim <path>] [--bad <k>] [--keep <file>]
@@ -25,11 +24,12 @@ not do; nothing else about it changes.
 
 BtorSim: github.com/Boolector/btor2tools (MIT), found as --btorsim, as
 $BTORSIM, or in $INFORMAL_TOOLS_DIR/btor2tools/build/bin
-(default ~/Silicon/DV/tools).
+(default ./tools or ~/.local/share/informal/tools).
 
 Exit status: 0 BtorSim reaches the bad state, 1 it does not, 2 not checked
 (no BtorSim, a model with arrays, or a witness that cannot be read).
 """
+
 import argparse
 import os
 import re
@@ -39,21 +39,22 @@ import tempfile
 
 
 def variables(model):
-    """(states, inputs): [(name, width, has_init)] in declaration order."""
+    """Return `(states, inputs)` as `[(name, width, has_init)]` in declaration order."""
     sorts, states, inputs, inits = {}, [], [], set()
-    for raw in open(model):
-        t = raw.split(";")[0].split()
-        if len(t) < 2:
-            continue
-        nid, op = t[0], t[1]
-        if op == "sort":
-            sorts[nid] = int(t[3]) if t[2] == "bitvec" else None
-        elif op == "state":
-            states.append((t[3] if len(t) > 3 else f"s{nid}", sorts[t[2]], nid))
-        elif op == "input":
-            inputs.append((t[3] if len(t) > 3 else f"i{nid}", sorts[t[2]], nid))
-        elif op == "init":
-            inits.add(t[3])
+    with open(model, encoding="utf-8") as fh:
+        for raw in fh:
+            t = raw.split(";")[0].split()
+            if len(t) < 2:
+                continue
+            nid, op = t[0], t[1]
+            if op == "sort":
+                sorts[nid] = int(t[3]) if t[2] == "bitvec" else None
+            elif op == "state":
+                states.append((t[3] if len(t) > 3 else f"s{nid}", sorts[t[2]], nid))
+            elif op == "input":
+                inputs.append((t[3] if len(t) > 3 else f"i{nid}", sorts[t[2]], nid))
+            elif op == "init":
+                inits.add(t[3])
     if any(w is None for _, w, _ in states + inputs):
         return None
     return [(n, w, nid in inits) for n, w, nid in states], [(n, w, False) for n, w, _ in inputs]
@@ -64,7 +65,7 @@ TRAILING_INTS = {"slice": 2, "uext": 1, "sext": 1}
 
 
 def node_args(op, rest):
-    """Positions in `rest` that hold node ids (not sorts, numbers or the symbol)."""
+    """Return positions in `rest` holding node ids (excluding sorts, numbers, symbols)."""
     if op == "sort" or op in CONST:
         return []
     if op in ("input", "state"):
@@ -80,17 +81,18 @@ def node_args(op, rest):
 
 
 def strict_order(model, out):
-    """Write the model so that every initial value is defined before its
-    register, as the reference Btor2 parser requires (InFormal's models
-    declare registers first). Sorts go first, then the constants the
-    initial values are made of, then everything else in its order, so
-    registers and inputs keep their positions among themselves. False when
-    an initial value is not a constant expression."""
+    """Rewrite `model` so every initial value is defined before its register.
+
+    Sorts go first, then the constants the initial values are made of, then
+    everything else in its original order so registers and inputs keep their
+    relative positions. Returns False when an initial value is not constant.
+    """
     lines = []
-    for raw in open(model):
-        t = raw.split(";")[0].split()
-        if len(t) >= 2:
-            lines.append((int(t[0]), t[1], t[2:]))
+    with open(model, encoding="utf-8") as fh:
+        for raw in fh:
+            t = raw.split(";")[0].split()
+            if len(t) >= 2:
+                lines.append((int(t[0]), t[1], t[2:]))
     by_id = {nid: (op, rest) for nid, op, rest in lines}
     cone, todo = set(), [int(rest[2]) for _, op, rest in lines if op == "init"]
     while todo:
@@ -102,11 +104,17 @@ def strict_order(model, out):
             return False
         cone.add(n)
         todo += [int(rest[i]) for i in node_args(op, rest)]
-    order = [l for l in lines if l[1] == "sort"] + [l for l in lines if l[0] in cone] + \
-        [l for l in lines if l[1] != "sort" and l[0] not in cone]
+    order = (
+        [entry for entry in lines if entry[1] == "sort"]
+        + [entry for entry in lines if entry[0] in cone]
+        + [entry for entry in lines if entry[1] != "sort" and entry[0] not in cone]
+    )
     new = {nid: k + 1 for k, (nid, _, _) in enumerate(order)}
-    ref = lambda tok: str(new[abs(int(tok))] * (-1 if int(tok) < 0 else 1))
-    with open(out, "w") as f:
+
+    def ref(tok):
+        return str(new[abs(int(tok))] * (-1 if int(tok) < 0 else 1))
+
+    with open(out, "w", encoding="utf-8") as f:
         for nid, op, rest in order:
             rest = list(rest)
             if op == "sort":
@@ -122,15 +130,18 @@ def strict_order(model, out):
 
 
 def parse(text):
-    """(depth, initial values, per-frame values), values as {bit name: '0' | '1'}."""
-    lines = [l.strip() for l in text.splitlines()]
+    """Parse an `informalw 1` witness into `(depth, init_bits, frame_bits)`."""
+    lines = [line.strip() for line in text.splitlines()]
     start = lines.index("informalw 1")
     depth = int(lines[start + 1].split()[1])
-    pairs = lambda words: dict(w.split("=", 1) for w in words)
+
+    def pairs(words):
+        return dict(w.split("=", 1) for w in words)
+
     init = pairs(lines[start + 2].split()[1:])
     frames = []
-    for l in lines[start + 3:start + 4 + depth]:
-        w = l.split()
+    for line in lines[start + 3 : start + 4 + depth]:
+        w = line.split()
         if not w or w[0] != f"@{len(frames)}":
             raise ValueError(f"frame {len(frames)} is missing")
         frames.append(pairs(w[1:]))
@@ -138,15 +149,20 @@ def parse(text):
 
 
 def value(name, width, bits):
-    """The variable's value, most significant bit first; unset bits are 0."""
+    """Format a variable's MSB-first bit string from `bits`; unset bits default to 0."""
     if width == 1:
         return bits.get(name, bits.get(f"{name}[0]", "0"))
     return "".join(bits.get(f"{name}[{i}]", "0") for i in reversed(range(width)))
 
 
 def btor2_witness(states, inputs, init, frames, bad):
+    """Serialize initial state and per-frame inputs into Btor2 witness format."""
     out = ["sat", f"b{bad}", "#0"]
-    out += [f"{i} {value(n, w, init)} {n}#0" for i, (n, w, has_init) in enumerate(states) if not has_init]
+    out += [
+        f"{i} {value(n, w, init)} {n}#0"
+        for i, (n, w, has_init) in enumerate(states)
+        if not has_init
+    ]
     for k, frame in enumerate(frames):
         out.append(f"@{k}")
         out += [f"{i} {value(n, w, frame)} {n}@{k}" for i, (n, w, _) in enumerate(inputs)]
@@ -154,17 +170,24 @@ def btor2_witness(states, inputs, init, frames, bad):
 
 
 def find_btorsim(arg):
+    """Locate an executable `btorsim` binary from CLI arg, env, or tools dir."""
     repo_tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
-    default_tools = repo_tools if os.path.isdir(repo_tools) else os.path.expanduser("~/Silicon/DV/tools")
+    fallback_tools = os.path.expanduser("~/.local/share/informal/tools")
+    default_tools = repo_tools if os.path.isdir(repo_tools) else fallback_tools
     tools = os.environ.get("INFORMAL_TOOLS_DIR", default_tools)
-    for p in (arg, os.environ.get("BTORSIM"), os.path.join(tools, "btor2tools/build/bin/btorsim")):
+    candidates = (
+        arg,
+        os.environ.get("BTORSIM"),
+        os.path.join(tools, "btor2tools/build/bin/btorsim"),
+    )
+    for p in candidates:
         if p and os.access(p, os.X_OK):
             return p
     return None
 
 
 def replay(model, text, sim, bad=0, keep=None):
-    """(exit status, one line)."""
+    """Replay one witness with `btorsim -c` and return `(exit_status, summary_line)`."""
     v = variables(model)
     if v is None:
         return 2, "not checked: the model has array variables"
@@ -175,29 +198,36 @@ def replay(model, text, sim, bad=0, keep=None):
     known = {n for n, _, _ in v[0] + v[1]}
     names = {re.sub(r"\[\d+\]$", "", k) for bits in [init] + frames for k in bits}
     if not names <= known:
-        return 2, f"not checked: the witness names variables the model does not have: {sorted(names - known)[:5]}"
+        extra = sorted(names - known)[:5]
+        return 2, f"not checked: the witness names variables the model does not have: {extra}"
     witness = btor2_witness(v[0], v[1], init, frames, bad)
     if keep:
-        open(keep, "w").write(witness)
+        with open(keep, "w", encoding="utf-8") as keep_fh:
+            keep_fh.write(witness)
     with tempfile.TemporaryDirectory() as tmp:
         strict = os.path.join(tmp, "model.btor2")
         if not strict_order(model, strict):
             return 2, "not checked: an initial value in the model is not a constant"
         wit = os.path.join(tmp, "witness")
-        open(wit, "w").write(witness)
+        with open(wit, "w", encoding="utf-8") as wit_fh:
+            wit_fh.write(witness)
         r = subprocess.run([sim, "-c", strict, wit], capture_output=True, text=True)
     if r.returncode == 0:
         return 0, f"confirmed: BtorSim reaches b{bad} at step {depth}"
-    return 1, f"NOT confirmed by BtorSim (exit {r.returncode}): {(r.stdout + r.stderr).strip().splitlines()[-1:]}"
+    tail = (r.stdout + r.stderr).strip().splitlines()[-1:]
+    return 1, f"NOT confirmed by BtorSim (exit {r.returncode}): {tail}"
 
 
 def designs(sv_dir, models, informal, sim):
+    """Replay all expected `cex`/`covered` witnesses for `tests/sv` designs."""
     confirmed, liveness, wrong = 0, 0, []
     for name in sorted(os.listdir(sv_dir)):
         if not name.endswith(".sv"):
             continue
         design = name[:-3]
-        for line in open(os.path.join(sv_dir, name)):
+        with open(os.path.join(sv_dir, name), encoding="utf-8") as sv_fh:
+            sv_lines = list(sv_fh)
+        for line in sv_lines:
             w = line.split()
             if len(w) != 3 or w[0] != "//=" or w[2] not in ("cex", "covered"):
                 continue
@@ -205,24 +235,32 @@ def designs(sv_dir, models, informal, sim):
             if not os.path.isfile(model):
                 wrong.append(f"{design} {w[1]}: no model in {models}")
                 continue
-            if any(l.split()[1:2] == ["justice"] for l in open(model)):
+            with open(model, encoding="utf-8") as model_fh:
+                has_justice = any(ml.split()[1:2] == ["justice"] for ml in model_fh)
+            if has_justice:
                 liveness += 1
                 continue
-            out = subprocess.run([informal, "check", model, "--only", "informal-bmc", "--timeout", "60"],
-                                 capture_output=True, text=True)
+            out = subprocess.run(
+                [informal, "check", model, "--only", "informal-bmc", "--timeout", "60"],
+                capture_output=True,
+                text=True,
+            )
             status, text = replay(model, out.stdout + out.stderr, sim)
             if status == 0:
                 confirmed += 1
             else:
                 wrong.append(f"{design} {w[1]}: {text}")
-    for l in wrong:
-        print(l)
-    print(f"witness replay: {confirmed} traces confirmed by BtorSim, {liveness} liveness traces not replayed, "
-          f"{len(wrong)} wrong")
+    for msg in wrong:
+        print(msg)
+    print(
+        f"witness replay: {confirmed} traces confirmed by BtorSim, "
+        f"{liveness} liveness traces not replayed, {len(wrong)} wrong"
+    )
     return 1 if wrong or confirmed == 0 else 0
 
 
 def main():
+    """CLI entrypoint for replaying InFormal witnesses with BtorSim."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("model", nargs="?")
     ap.add_argument("--designs")
@@ -239,7 +277,11 @@ def main():
         return 2
     if args.designs:
         return designs(args.designs, args.models, args.informal, sim)
-    text = open(args.witness).read() if args.witness else sys.stdin.read()
+    if args.witness:
+        with open(args.witness, encoding="utf-8") as wit_fh:
+            text = wit_fh.read()
+    else:
+        text = sys.stdin.read()
     status, line = replay(args.model, text, sim, args.bad, args.keep)
     print(line)
     return status

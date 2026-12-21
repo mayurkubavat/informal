@@ -6,6 +6,8 @@
 //!   fairness-free trap peeling and `O(log N)` forward-invariant SCC bisection,
 //!   avoiding both `l2s` shadow latch duplication and `k`-counter blowup.
 
+#![warn(missing_docs)]
+
 mod cycle;
 pub mod klive;
 pub mod lasso;

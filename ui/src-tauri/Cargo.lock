@@ -1675,6 +1675,7 @@ dependencies = [
  "informal-ir",
  "informal-session",
  "informal-svlang",
+ "informal-trace",
  "serde",
 ]
 
@@ -1707,21 +1708,14 @@ dependencies = [
 name = "informal-fpv"
 version = "0.3.0"
 dependencies = [
- "anyhow",
- "informal-aig",
  "informal-app-conn",
  "informal-app-csr",
  "informal-app-protocol",
- "informal-bmc",
  "informal-compat",
  "informal-debug",
- "informal-engine",
  "informal-session",
- "informal-svlang",
  "informal-tcl",
  "informal-trace",
- "informal-upf",
- "libc",
  "serde",
  "serde_json",
 ]
@@ -1935,7 +1929,6 @@ dependencies = [
  "informal-tcl",
  "regex",
  "serde",
- "serde_json",
  "thiserror 1.0.69",
 ]
 

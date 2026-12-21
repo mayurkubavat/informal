@@ -150,6 +150,20 @@ pub fn check_aig_word_miter(
             .unwrap_or_else(|| format!("in_{idx}"));
         named_inputs.insert(name, val);
     }
+    // Include `Node::Latch` cutpoint assignments so sequential AIG miters
+    // carry a complete concrete counterexample assignment.
+    let latch_base = g.inputs.len() as u32;
+    for (idx, latch) in g.latches.iter().enumerate() {
+        let v = var(latch.lit);
+        let val = u128::from(node_vals[v as usize]);
+        inputs.insert(latch_base + idx as u32, val);
+        let name = g
+            .names
+            .get(&v)
+            .cloned()
+            .unwrap_or_else(|| format!("latch_{idx}"));
+        named_inputs.insert(name, val);
+    }
     Ok(PolySecResult {
         verdict: PolySecVerdict::NotEquivalent(PolyCex {
             inputs,

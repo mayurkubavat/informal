@@ -1,6 +1,6 @@
 # InFormal Documentation
 
-Welcome to the InFormal documentation set. Like commercial formal verification suites (JasperGold, VC Formal), the documentation is organized into **four books** plus a **runnable lab curriculum**, with the Command Reference Manual generated directly from source code (`informal docgen`) so documentation never drifts from the tool.
+Welcome to the InFormal documentation set. The documentation is organized into **four books** plus a **runnable lab curriculum**, with the Command Reference Manual generated directly from source code (`informal docgen`) so documentation stays in sync with the tool.
 
 ---
 
@@ -49,11 +49,12 @@ Auto-generated directly from `informal-cli`, `informal-fpv`, and `informal-mcp` 
 | Reference | Scope |
 | --- | --- |
 | [CLI Reference Manual](reference/cli.md) | All `informal` subcommands, flags, defaults, exit codes, and environment variables |
-| [Tcl Command Reference](reference/tcl-commands.md) | All 85 `informal shell` commands (`common`, `jg`, `vcf`) — identical to interactive `help <cmd>` |
+| [Tcl Command Reference](reference/tcl-commands.md) | All 92 `informal shell` commands (`common`, `jg`, `vcf`) — identical to interactive `help <cmd>` |
 | [JG ↔ VCF Command Crosswalk](reference/jg-vcf-crosswalk.md) | Side-by-side mapping across JasperGold, VC Formal, and flavor-independent commands |
 | [SVA & Lowering Support](reference/sva-support.md) | Supported IEEE 1800-2023 SVA operators, liveness, local variables, and explicit lowering rules |
 | [MCP Tools & Prompts Reference](reference/mcp-tools.md) | All 52 MCP tools (40 core + 12 `gui_*`), 5 live-hydrated prompts, and `informal.error/1` schema |
 | [Formal Plan Spec Schema](reference/spec-schema.md) | `fvp.spec.json` (`informal.spec/1`) contract and `spec_audit` verdicts |
+| [Rust Workspace & API Docs](reference/rust-api.md) | 41-crate workspace taxonomy (`crates/` + `engines/`) and `cargo doc` build commands |
 | [Machine-Readable Index](reference/index.json) | Unified JSON catalog of CLI, Tcl, MCP tools, and prompts (also summarized in [llms.txt](../llms.txt)) |
 
 ---
@@ -76,5 +77,5 @@ Existing design specifications, next-generation engine RFCs, research notes, and
 
 - **Engine Suite & Next-Gen RFCs:** [Engine RFCs & Roadmap](rfcs/README.md) · [RFC-000 `svmeta/v1` & Layout](rfcs/RFC-000-svmeta-and-engine-layout.md) · [RFC-001 `Orbit-IC3`](rfcs/RFC-001-orbit-ic3.md) · [RFC-002 `Split-IC3`](rfcs/RFC-002-split-ic3.md) · [RFC-003 `DiffRepair`](rfcs/RFC-003-diff-repair.md) · [RFC-004 `PhaseFold`](rfcs/RFC-004-phase-fold.md) · [RFC-005 `IC3-Sim`](rfcs/RFC-005-ic3-sim.md) · [RFC-006 `Pulse`](rfcs/RFC-006-pulse.md) · [RFC-007 `Cone-IC3` & `TaintSlice`](rfcs/RFC-007-cone-ic3-and-taint-slice.md) · [RFC-008 `HotCut` & `PolySEC`](rfcs/RFC-008-hotcut-and-polysec.md) · [Engines Catalog](https://github.com/mayurkubavat/informal/blob/main/engines/README.md) · [Benchmarking Protocol](https://github.com/mayurkubavat/informal/blob/main/engines/BENCHMARKING.md)
 - **Core subsystem deep dives:** [FPV Shell](fpv-shell.md) · [AI Interface](ai-interface.md) · [Engines](engines.md) · [Vacuity](vacuity.md) · [Certificates](certificates.md) · [Third-Party Tools](third-party.md)
-- **Desktop UI internals:** [Ask Mode](ui/ask-mode.md) · [Stop & Progress Contract](ui/stop-progress.md) · [Trace Format](ui/trace-format.md) · [UI Testing](ui/testing.md) · [EDA GUI References](ui/eda-gui-references.md)
-- **Architecture & research logs:** [Design Decisions](decisions.md) · [IC3 Research](ic3-research.md) · [Engine Comparisons](compare.md) · [Vendor Script Tally](vendor-script-tally.md) · [Literature Notes](literature-2026-11.md) · [Research Prompt Decisions](research-prompt-decisions.md) · [Contributing](https://github.com/mayurkubavat/informal/blob/main/CONTRIBUTING.md)
+- **Desktop UI internals:** [Tauri IPC Contract](ui/ipc-contract.md) · [Ask Mode](ui/ask-mode.md) · [Stop & Progress Contract](ui/stop-progress.md) · [Trace Format](ui/trace-format.md) · [UI Testing](ui/testing.md)
+- **Architecture & research logs:** [Design Decisions](decisions.md) · [IC3 Research](ic3-research.md) · [Vendor Script Tally](vendor-script-tally.md) · [Literature Notes](literature-2026-11.md) · [Research Prompt Decisions](research-prompt-decisions.md) · [Contributing](https://github.com/mayurkubavat/informal/blob/main/CONTRIBUTING.md)

@@ -338,6 +338,7 @@ impl ViolationSink {
     }
 }
 
+/// Executes Stage 2 RTL + UPF static structural low-power checks on session `s`.
 pub fn run_stage2(s: &mut Session, opts: &CheckLpOpts) -> Result<(), String> {
     if !s.elaborated {
         return Err("check_lp: elaborate design first".to_string());

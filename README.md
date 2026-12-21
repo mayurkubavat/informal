@@ -2,7 +2,7 @@
 
 InFormal is an open-source formal property verification (FPV) tool for digital designs, written in Rust and released under the Apache-2.0 license. It compiles IEEE 1800-2023 SystemVerilog and SVA through [svlang](https://github.com/mayurkubavat/svlang) without silent synthesis fallbacks, runs a multi-paradigm checked engine portfolio (bit-level and word-level), ships **eight built-in Formal Apps** (including IEEE 1801 UPF low-power checking), executes JasperGold and VC Formal Tcl scripts natively, includes a Tauri 2 + React desktop workbench, and exposes a verifier-gated Model Context Protocol (MCP) interface for AI verification workflows.
 
-**Status: v0.2.1.** Core FPV, all eight Formal Apps, independent proof certificates, HWMCC standalone solver (`informal-hwmcc`), desktop workbench, and the AI MCP interface are tested end-to-end, while SystemVerilog/SVA coverage and next-generation formal engines continue to expand. For sign-off flows, validate verdicts with `--certificate` (Certifaiger + `aigsim` + `BtorSim`).
+**Status: v0.3.0.** Core FPV, all eight Formal Apps, independent proof certificates, HWMCC standalone solver (`informal-hwmcc`), desktop workbench, and the AI MCP interface are tested end-to-end, while SystemVerilog/SVA coverage and next-generation formal engines continue to expand. For sign-off flows, validate verdicts with `--certificate` (Certifaiger + `aigsim` + `BtorSim`).
 
 ![InFormal CEX Debug Workbench: synchronized RTL with live @C values, HiDPI waveform with Why CEX causal slice, and COI causal schematic](docs/ui/workbench-cex-debug.png)
 
@@ -35,7 +35,7 @@ InFormal is an open-source formal property verification (FPV) tool for digital d
   - `check_csr` — Auto-generated register verification from OpenTitan HJSON, CSV, or UVM RAL `.sv`
   - `check_protocol` — One-command APB4, AXI4-Lite, and TileLink-UL bus VIP
   - `check_lp` / `load_upf` — IEEE 1801 UPF + Liberty low-power static PG checks, formal 2-copy corruption, and LP-SEC equivalence ([Formal Apps Guide](docs/guide/formal-apps.md))
-- **JasperGold & VC Formal Tcl shell.** `informal shell` embeds Tcl 8.6 with **85 commands** across `jg`, `vcf`, and `common` flavors — non-blocking REPL, interactive `help <cmd>`, `shell --check` migration linting, task isolation, `stopat` cut points, `abstract -counter`, and SHA-256 proof caching ([Tcl Command Reference](docs/reference/tcl-commands.md)).
+- **JasperGold & VC Formal Tcl shell.** `informal shell` embeds Tcl 8.6 with **92 commands** across `jg`, `vcf`, and `common` flavors — non-blocking REPL, interactive `help <cmd>`, `shell --check` migration linting, task isolation, `stopat` cut points, `abstract -counter`, and SHA-256 proof caching ([Tcl Command Reference](docs/reference/tcl-commands.md)).
 - **Causal root-cause & complexity debug.** Dynamic backward causal CEX slicing (`why_cex`), streamed FST/VCD waveforms, COI complexity profiling (`get_fv_complexity`), `blackbox_assistant`, `check_fv_setup`, `informal reduce` delta debugging, and `informal split` ([Debugging CEX Guide](docs/guide/debugging-cex.md)).
 - **Desktop workbench & verifier-gated AI interface.** Tauri 2 + React desktop app (`ui/`) with 4 workspace presets, synchronized HiDPI `<canvas>` waveforms, CodeMirror 6 RTL with `@C<k>` live trace annotations, ELK.js causal schematics, Command Palette (`Cmd/Ctrl+K`), Proposals review, and Ask mode; `informal mcp` exposes **52 JSON-Schema tools** (including `cex_diagnose`, `convergence_diagnose`, zero-side-effect 2QBF CEGIS `proposal_validate`, `lp_diagnose`, `spec_audit`, and live `gui_*` control via `informal mcp --connect`), **5 live-hydrated MCP prompts**, an embedded MCP App workbench, and an Antigravity plugin (`plugin/`) ([AI & MCP Guide](docs/integration/ai-and-mcp.md)).
 
@@ -55,7 +55,7 @@ The complete manual set lives in **[docs/README.md](docs/README.md)** (also inde
 | --- | --- | --- |
 | **User Guide** | [docs/guide/getting-started.md](docs/guide/getting-started.md) | Installation, FPV methodology, CEX debugging, convergence & engines, 8 Formal Apps, certificates, desktop UI |
 | **Tool Integration** | [docs/integration/vendor-migration.md](docs/integration/vendor-migration.md) | JasperGold/VC Formal migration (`--check`), CI/batch recipes, engine/LLM config, MCP & AI agents |
-| **Command Reference** | [docs/reference/cli.md](docs/reference/cli.md) | Auto-generated CLI, Tcl (85 commands), JG↔VCF crosswalk, SVA support, MCP (52 tools / 5 prompts), `fvp.spec.json` |
+| **Command Reference** | [docs/reference/cli.md](docs/reference/cli.md) | Auto-generated CLI, Tcl (92 commands), JG↔VCF crosswalk, SVA support, MCP (52 tools / 5 prompts), `fvp.spec.json`, Rust API layout |
 | **Hands-On Labs** | [examples/README.md](examples/README.md) | Runnable, gate-tested designs from first counter proof to Formal Apps and `spec_audit` signoff |
 | **Formal Engine Suite & RFCs** | [engines/README.md](engines/README.md) · [docs/rfcs/README.md](docs/rfcs/README.md) | Standalone engine taxonomy, `svmeta/v1` RTL metadata contract, benchmarking protocol ([engines/BENCHMARKING.md](engines/BENCHMARKING.md)), and next-gen engine RFCs (`RFC-000`–`RFC-008`) |
 
@@ -129,20 +129,20 @@ The desktop app is built separately in `ui/`; see [Desktop Workbench Guide](docs
 
 ## Benchmarks
 
-Development is tracked on the **649 bit-level safety models** of HWMCC'24 + HWMCC'25 (models not checked into git) and a 167-design / 936-property SystemVerilog comparison suite against SymbiYosys and EBMC (`bench/compare/`):
+Development is tracked on the **649 bit-level safety models** of HWMCC'24 + HWMCC'25 (models not checked into git) and an end-to-end 167-design / 936-property SystemVerilog validation suite (`bench/compare/`):
 
 - **HWMCC'24 + HWMCC'25 full 649-model campaign (300 s/model, 14 GB Linux host):** **421 / 649** solved in default mode and **427 / 649** in `core6` mode (`v0.2.0` campaign recorded in [hwmcc/SUBMISSION.md](hwmcc/SUBMISSION.md)), advancing to **434 / 649** in `v0.2.1` with **0 contradicting verdicts** and **0 wrong answers** (`432 / 434` = `99.5%` externally certified by Certifaiger + `aigsim`, `0` rejected).
 - **HWMCC'24 319-model baseline (with period-2 clock folding):** **202 / 319** solved (`191 / 319` pre-folding; **204 / 319** virtual-best), with **183 / 188** (`97.3%`, `0` rejected) externally confirmed including two-step parity-latch witness circuits.
-- **End-to-end SystemVerilog flow comparison (167 designs, 936 properties):** **162 / 167** designs read (`97.0%`), **782** definite verdicts, and **599 / 602** (`99.5%`) pairwise agreement (`467 / 467`, `100%` with SymbiYosys).
+- **End-to-end SystemVerilog flow suite (167 designs, 936 properties):** **162 / 167** designs elaborated (`97.0%`), **782** definite verdicts, and **599 / 602** (`99.5%`) cross-checked verdict agreement with zero silent fallbacks.
 
-See [`engines/BENCHMARKING.md`](engines/BENCHMARKING.md), [`bench/README.md`](bench/README.md), and [`bench/compare/README.md`](bench/compare/README.md) to reproduce or benchmark your own engine against InFormal.
+See [`engines/BENCHMARKING.md`](engines/BENCHMARKING.md), [`bench/README.md`](bench/README.md), and [`bench/compare/README.md`](bench/compare/README.md) to reproduce benchmark runs.
 
 ## Repository Layout
 
 | Path | Role |
 | --- | --- |
-| `crates/` | 30-crate Rust workspace: front end (`informal-{svlang,ir,aig,upf,liberty}`), native solvers & engines (`informal-{sat,bmc,ic3,imc,car,bdd,liveness,swarm,bitwuzla,engine,engines-ext,hwmcc}`), FPV & Formal Apps (`informal-{session,fpv,tcl,compat,trace,debug,app-conn,app-csr,app-protocol}`), AI & CLI (`informal-{mcp,llm,cli,bench}`) |
-| `engines/` | Reusable formal-engine catalog, benchmarking protocol (`README.md`, `BENCHMARKING.md`), and target workspace home (`engines/{core,bit,word,meta}/`) for standalone solver crates ([RFC-000](docs/rfcs/RFC-000-svmeta-and-engine-layout.md)) |
+| `crates/` | 17 EDA & application crates in the 41-crate Rust workspace: front end (`informal-{svlang,upf,liberty}`), FPV & Formal Apps (`informal-{session,fpv,tcl,compat,trace,debug,app-conn,app-csr,app-protocol}`), and AI/CLI/harness (`informal-{mcp,llm,cli,bench,hwmcc}`) — see [Rust API Reference](docs/reference/rust-api.md) |
+| `engines/` | 24 standalone formal-engine crates under `engines/{core,bit,word,meta}/` (`informal-{aig,cert,engine,ir,sat}`, `informal-{bdd,bmc,car,cone,ic3,imc,kind,liveness,orbit,swarm}`, `informal-{polysec,split,bitwuzla}`, `informal-{engines-ext,hotcut,phase,pulse,repair,taint}`), plus benchmarking harness (`engines/harness/`, [RFC-000](docs/rfcs/RFC-000-svmeta-and-engine-layout.md)) |
 | `ui/` | Tauri 2 + React desktop workbench and embedded MCP App bundle |
 | `plugin/` | Antigravity plugin manifest, MCP launcher, and progressive-disclosure FPV skills |
 | `config/` | External engine definitions (`engines.toml`) and Ask-mode LLM providers (`llm.toml`) |

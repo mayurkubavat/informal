@@ -8,17 +8,25 @@ use super::ast::{CmpOp, LogicConstraintAst, MAX_LITERAL_WIDTH};
 use super::width_ieee1800::{typecheck_ast, TypedExpr, TypedExprKind};
 use super::SignalWidthProvider;
 
-/// Abstract CNF gate emitter implemented by [`crate::pst::cnf::CnfBuilder`].
+/// Abstract CNF gate emitter implemented by `crate::pst::cnf::CnfBuilder`.
 pub trait CnfEmitter {
+    /// Returns the constant-true SAT literal.
     fn const_true(&self) -> Lit;
+    /// Allocates a fresh SAT variable literal.
     fn alloc_var(&mut self) -> Lit;
+    /// Emits Tseitin clauses for the conjunction of `lits` and returns its output literal.
     fn tseitin_and(&mut self, lits: &[Lit]) -> Lit;
+    /// Emits Tseitin clauses for the disjunction of `lits` and returns its output literal.
     fn tseitin_or(&mut self, lits: &[Lit]) -> Lit;
+    /// Emits Tseitin clauses for `a XOR b` and returns the output literal.
     fn tseitin_xor(&mut self, a: Lit, b: Lit) -> Lit;
+    /// Emits Tseitin clauses for `a XNOR b` and returns the output literal.
     fn tseitin_xnor(&mut self, a: Lit, b: Lit) -> Lit;
+    /// Emits Tseitin clauses for `c ? t : e` and returns the output literal.
     fn tseitin_ite(&mut self, c: Lit, t: Lit, e: Lit) -> Lit;
 }
 
+/// Type-checks `ast` against `provider` and bitblasts it into a single truthiness SAT literal.
 pub fn compile_logic_ast<C: CnfEmitter>(
     ast: &LogicConstraintAst,
     provider: &dyn SignalWidthProvider,
@@ -29,6 +37,7 @@ pub fn compile_logic_ast<C: CnfEmitter>(
     compile_typed_logic_ast(&typed, signal_bits, cnf)
 }
 
+/// Bitblasts a pre-typed [`TypedExpr`] into a single truthiness SAT literal (OR-reduction of bits).
 pub fn compile_typed_logic_ast<C: CnfEmitter>(
     typed: &TypedExpr,
     signal_bits: &mut BTreeMap<String, Vec<Lit>>,
@@ -38,6 +47,7 @@ pub fn compile_typed_logic_ast<C: CnfEmitter>(
     bv_truthy(&bits, cnf)
 }
 
+/// Bitblasts a [`TypedExpr`] into an LSB-first vector of SAT literals matching `typed.ctx_w`.
 pub fn compile_typed_bv<C: CnfEmitter>(
     typed: &TypedExpr,
     signal_bits: &mut BTreeMap<String, Vec<Lit>>,

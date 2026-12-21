@@ -6,6 +6,7 @@
 
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 
+/** Whether the UI is running inside a SEP-1865 MCP App host iframe. */
 export const isMcpAppSurface: boolean = (() => {
   if (typeof window === "undefined") return false;
   if ("__TAURI_INTERNALS__" in window) return false;
@@ -28,7 +29,7 @@ class McpAppBridge {
 
     this.connecting = (async () => {
       try {
-        const app = new App({ name: "InFormal", version: "0.2.0" }, {});
+        const app = new App({ name: "InFormal", version: "0.3.0" }, {});
         app.ontoolresult = (result) => {
           const sc = (result as { structuredContent?: Record<string, unknown> }).structuredContent;
           if (sc) {
@@ -124,4 +125,5 @@ class McpAppBridge {
   }
 }
 
+/** Singleton MCP App host bridge for tool calls, theme sync, and host editor actions. */
 export const mcpBridge = new McpAppBridge();

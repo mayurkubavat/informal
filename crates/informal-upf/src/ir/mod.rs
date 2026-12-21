@@ -43,62 +43,96 @@ pub const UV_PER_VOLT: i64 = 1_000_000;
 /// Default voltage comparison tolerance in microvolts (`1 mV = 1_000 uV`).
 pub const DEFAULT_VOLTAGE_TOL_UV: i64 = 1_000;
 
+/// Typed index into [`PowerIntent::supply_ports`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SupplyPortId(pub u32);
 
+/// Typed index into [`PowerIntent::supply_nets`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SupplyNetId(pub u32);
 
+/// Typed index into [`PowerIntent::supply_sets`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SupplySetId(pub u32);
 
+/// Typed index into [`PowerIntent::domains`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PowerDomainId(pub u32);
 
+/// Typed index into [`PowerIntent::power_switches`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PowerSwitchId(pub u32);
 
+/// Typed index into [`PowerIntent::isolation_strategies`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct IsoId(pub u32);
 
+/// Typed index into [`PowerIntent::level_shifter_strategies`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LsId(pub u32);
 
+/// Typed index into [`PowerIntent::retention_strategies`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RetId(pub u32);
 
+/// Typed index into [`PowerIntent::pst_tables`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PstId(pub u32);
 
 /// Version-neutral canonical Power Intent IR produced by `upf` and `cpf`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PowerIntent {
+    /// Declared UPF or CPF dialect version, if specified.
     pub upf_version: Option<UpfVersion>,
+    /// Top-level design module name (`set_design_top`), if declared.
     pub design_top: Option<String>,
+    /// Active hierarchy separator character (default `'/'`).
     pub hierarchy_separator: char,
+    /// Whether implicit supply sets are synthesized for legacy UPF 1.0 domains.
     pub create_implicit_supply_sets: bool,
+    /// Paths of all UPF/CPF files loaded into this intent.
     pub loaded_files: Vec<String>,
+    /// All declared supply ports.
     pub supply_ports: Vec<SupplyPort>,
+    /// All declared supply nets.
     pub supply_nets: Vec<SupplyNet>,
+    /// All declared or implicit supply sets.
     pub supply_sets: Vec<SupplySet>,
+    /// Supply net/set equivalence declarations (`set_equivalent`).
     pub equivalences: Vec<SupplyEquivalence>,
+    /// All declared power domains.
     pub domains: Vec<PowerDomain>,
+    /// All `add_power_state` definitions.
     pub power_states: Vec<PowerStateDef>,
+    /// Explicitly illegal multi-domain state combinations.
     pub illegal_combinations: Vec<IllegalStateCombination>,
+    /// Power State Tables (`create_pst`).
     pub pst_tables: Vec<PstTable>,
+    /// Isolation strategies (`set_isolation`).
     pub isolation_strategies: Vec<IsolationStrategy>,
+    /// Level-shifter strategies (`set_level_shifter`).
     pub level_shifter_strategies: Vec<LevelShifterStrategy>,
+    /// State-retention strategies (`set_retention`).
     pub retention_strategies: Vec<RetentionStrategy>,
+    /// Power switch definitions (`create_power_switch`).
     pub power_switches: Vec<PowerSwitchDef>,
+    /// Port attribute directives (`set_port_attributes`).
     pub port_attributes: Vec<PortAttribute>,
+    /// Repeater strategies (`set_repeater`).
     pub repeater_strategies: Vec<RepeaterStrategy>,
+    /// Design attribute directives (`set_design_attributes`).
     pub design_attributes: Vec<DesignAttribute>,
+    /// Interface cell mapping rules (`use_interface_cell`).
     pub interface_cells: Vec<InterfaceCellRule>,
+    /// Simulation corruption control directives (`sim_corruption_control`).
     #[serde(default)]
     pub sim_corruption_controls: Vec<SimCorruptionControl>,
+    /// Power-switch inrush current limit rules (`set_inrush_limit`).
     #[serde(default)]
     pub inrush_limits: Vec<InrushLimitRule>,
+    /// Deferred order-independent operations resolved in phase 2.
     pub deferred_ops: Vec<DeferredOp>,
+    /// Diagnostics collected during parsing and resolution.
     pub diagnostics: Vec<UpfDiag>,
 }
 

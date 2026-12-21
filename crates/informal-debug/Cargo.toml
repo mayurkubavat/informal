@@ -11,3 +11,4 @@ serde.workspace = true
 informal-ir.workspace = true
 informal-svlang.workspace = true
 informal-session.workspace = true
+informal-trace.workspace = true

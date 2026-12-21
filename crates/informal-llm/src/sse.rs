@@ -5,9 +5,14 @@
 //! fall anywhere, including inside a UTF-8 character, so bytes are buffered
 //! until a whole line is in.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
+/// Maximum number of concurrent streamed tool calls accepted in one turn.
+/// Bounds vector growth against untrusted or malformed SSE `index` values.
+pub const MAX_TOOL_CALLS: usize = 1024;
+
+/// Incremental parser for `text/event-stream` (`data:`) payloads.
 #[derive(Default)]
 pub struct SseParser {
     buf: Vec<u8>,
@@ -15,6 +20,7 @@ pub struct SseParser {
 }
 
 impl SseParser {
+    /// Create an empty SSE parser.
     pub fn new() -> Self {
         Self::default()
     }
@@ -63,8 +69,11 @@ impl SseParser {
 /// One parsed chat-completion chunk.
 #[derive(Debug, Default, PartialEq)]
 pub struct Chunk {
+    /// Incremental assistant text carried by this chunk.
     pub text: String,
+    /// Resolved model name reported by the server, if present.
     pub model: Option<String>,
+    /// Finish reason reported on the final chunk, if present.
     pub finish_reason: Option<String>,
     /// `data: [DONE]`.
     pub done: bool,
@@ -76,9 +85,13 @@ pub struct Chunk {
 /// One piece of a streamed tool call.
 #[derive(Debug, Default, PartialEq)]
 pub struct ToolDelta {
+    /// Zero-based index identifying which tool call this delta belongs to.
     pub index: usize,
+    /// Provider-assigned tool-call identifier, sent on the first delta.
     pub id: Option<String>,
+    /// Function name, sent on the first delta.
     pub name: Option<String>,
+    /// Fragment of JSON-encoded argument text to append.
     pub arguments: String,
 }
 
@@ -87,7 +100,17 @@ pub struct ToolDelta {
 pub struct ToolCalls(Vec<(String, String, String)>);
 
 impl ToolCalls {
-    pub fn add(&mut self, d: ToolDelta) {
+    /// Merge one streamed tool-call delta into the accumulator.
+    ///
+    /// Returns an error if `d.index >= MAX_TOOL_CALLS` to prevent unbounded
+    /// allocations from malformed SSE streams.
+    pub fn add(&mut self, d: ToolDelta) -> Result<()> {
+        if d.index >= MAX_TOOL_CALLS {
+            bail!(
+                "tool call index {} exceeds maximum ({MAX_TOOL_CALLS})",
+                d.index
+            );
+        }
         if self.0.len() <= d.index {
             self.0.resize(d.index + 1, Default::default());
         }
@@ -99,25 +122,26 @@ impl ToolCalls {
             *name = n;
         }
         args.push_str(&d.arguments);
+        Ok(())
     }
 
     /// Start call `index` with its id and name (arguments follow).
-    pub fn start(&mut self, index: usize, id: &str, name: &str) {
+    pub fn start(&mut self, index: usize, id: &str, name: &str) -> Result<()> {
         self.add(ToolDelta {
             index,
             id: Some(id.to_string()),
             name: Some(name.to_string()),
             arguments: String::new(),
-        });
+        })
     }
 
     /// More of call `index`'s arguments.
-    pub fn arguments(&mut self, index: usize, text: &str) {
+    pub fn arguments(&mut self, index: usize, text: &str) -> Result<()> {
         self.add(ToolDelta {
             index,
             arguments: text.to_string(),
             ..Default::default()
-        });
+        })
     }
 
     /// The calls, in order. Arguments that are not JSON are an error: the
@@ -171,6 +195,34 @@ pub fn parse_chunk(data: &str) -> Result<Chunk> {
         return Err(anyhow!("server error: {msg}"));
     }
     let choice = &v["choices"][0];
+    let mut tool_calls = Vec::new();
+    if let Some(a) = choice["delta"]["tool_calls"].as_array() {
+        for (i, c) in a.iter().enumerate() {
+            let index = match c.get("index") {
+                None | Some(Value::Null) => i,
+                Some(idx) => {
+                    let raw = idx
+                        .as_u64()
+                        .ok_or_else(|| anyhow!("invalid tool call index: {idx}"))?;
+                    usize::try_from(raw).map_err(|_| {
+                        anyhow!("tool call index {raw} exceeds maximum ({MAX_TOOL_CALLS})")
+                    })?
+                }
+            };
+            if index >= MAX_TOOL_CALLS {
+                bail!("tool call index {index} exceeds maximum ({MAX_TOOL_CALLS})");
+            }
+            tool_calls.push(ToolDelta {
+                index,
+                id: c["id"].as_str().map(String::from),
+                name: c["function"]["name"].as_str().map(String::from),
+                arguments: c["function"]["arguments"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            });
+        }
+    }
     Ok(Chunk {
         text: choice["delta"]["content"]
             .as_str()
@@ -179,23 +231,7 @@ pub fn parse_chunk(data: &str) -> Result<Chunk> {
         model: v["model"].as_str().map(String::from),
         finish_reason: choice["finish_reason"].as_str().map(String::from),
         done: false,
-        tool_calls: choice["delta"]["tool_calls"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .enumerate()
-                    .map(|(i, c)| ToolDelta {
-                        index: c["index"].as_u64().map_or(i, |n| n as usize),
-                        id: c["id"].as_str().map(String::from),
-                        name: c["function"]["name"].as_str().map(String::from),
-                        arguments: c["function"]["arguments"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        tool_calls,
     })
 }
 
@@ -252,5 +288,29 @@ mod tests {
             .contains("model not found"));
         assert!(parse_chunk("not json").is_err());
         assert!(parse_chunk("[DONE]").unwrap().done);
+    }
+
+    #[test]
+    fn oversized_tool_call_index_is_rejected() {
+        let mut calls = ToolCalls::default();
+        for bad in [MAX_TOOL_CALLS, 1_000_000_000, usize::MAX] {
+            let err = calls
+                .add(ToolDelta {
+                    index: bad,
+                    id: Some("c1".into()),
+                    name: Some("ping".into()),
+                    arguments: "{}".into(),
+                })
+                .unwrap_err();
+            assert!(err.to_string().contains("exceeds maximum"), "{err}");
+        }
+        assert!(calls.0.is_empty());
+
+        for raw in ["1000000000", "18446744073709551615", "-1"] {
+            let chunk = format!(
+                "{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":{raw},\"function\":{{\"name\":\"x\"}}}}]}}}}]}}"
+            );
+            assert!(parse_chunk(&chunk).is_err(), "index {raw} must fail");
+        }
     }
 }

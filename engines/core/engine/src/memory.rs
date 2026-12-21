@@ -51,11 +51,49 @@ static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
 /// Exit status of a process that ran out of memory (`informal` memout).
 pub const MEMOUT_EXIT: i32 = 3;
 
+/// Query the OS page size in bytes (`sysconf(_SC_PAGESIZE)` on Unix, fallback 4096).
+fn os_page_size() -> u64 {
+    static PAGE_SIZE: OnceLock<u64> = OnceLock::new();
+    *PAGE_SIZE.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            extern "C" {
+                fn sysconf(name: std::ffi::c_int) -> std::ffi::c_long;
+            }
+            #[cfg(target_os = "linux")]
+            const SC_PAGESIZE: std::ffi::c_int = 30;
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd"
+            ))]
+            const SC_PAGESIZE: std::ffi::c_int = 29;
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd"
+            )))]
+            const SC_PAGESIZE: std::ffi::c_int = 30;
+            // SAFETY: POSIX `sysconf(_SC_PAGESIZE)` is thread-safe and read-only.
+            let sz = unsafe { sysconf(SC_PAGESIZE) };
+            if sz > 0 {
+                return sz as u64;
+            }
+        }
+        4096
+    })
+}
+
 /// Resident set size of this process in bytes (Linux; `None` elsewhere).
 pub fn rss_bytes() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(pages * 4096)
+    Some(pages.saturating_mul(os_page_size()))
 }
 
 /// Total physical memory in bytes (Linux; `None` elsewhere).
@@ -69,6 +107,7 @@ pub fn total_bytes() -> Option<u64> {
 /// The cgroup (v2) this process is in, when it has its own memory limit.
 #[derive(Debug, Clone)]
 pub struct Cgroup {
+    /// Cgroup v2 directory under `/sys/fs/cgroup`.
     pub dir: PathBuf,
     /// The lower of `memory.max` (OOM kill) and `memory.high` (reclaim
     /// throttling, which without swap stalls the process near the limit).
@@ -161,8 +200,10 @@ pub fn limits(budget: u64, cgroup_max: Option<u64>) -> (u64, u64) {
     (budget, hard)
 }
 
+/// Memory-pressure severity relative to the configured soft budget and hard limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
+    /// Strictly at or below the soft budget (or budget disabled).
     Under,
     /// Over the budget: engines stop.
     Over,
@@ -170,6 +211,7 @@ pub enum Level {
     Memout,
 }
 
+/// Classify `usage` against `budget` and `hard` limits.
 pub fn level(usage: u64, budget: u64, hard: u64) -> Level {
     if budget == 0 {
         Level::Under
@@ -211,6 +253,16 @@ fn memout(usage: u64, budget: u64, hard: u64) -> ! {
     std::process::exit(MEMOUT_EXIT)
 }
 
+/// Sampler polling interval in milliseconds: 10 ms when approaching an active
+/// hard limit, otherwise 50 ms (never spins at 10 ms when `budget == 0` / `hard == 0`).
+fn poll_interval_ms(usage: u64, budget: u64, hard: u64) -> u64 {
+    if budget > 0 && hard > 0 && usage >= hard / 4 * 3 {
+        10
+    } else {
+        50
+    }
+}
+
 /// Set the budget in bytes (0 turns it off) and start the sampler.
 pub fn set_budget(bytes: u64) {
     let (budget, hard) = limits(bytes, cgroup().map(|c| c.max));
@@ -239,7 +291,7 @@ pub fn set_budget(bytes: u64) {
                         // Shed from 80% of the budget on: a shed engine
                         // may be in a phase that does not poll, and the
                         // others keep allocating until it returns.
-                        let shed = if u > shed_threshold(b) {
+                        let shed = if b > 0 && u > shed_threshold(b) {
                             shed_step(Instant::now())
                         } else {
                             None
@@ -257,8 +309,7 @@ pub fn set_budget(bytes: u64) {
                 }
                 // Poll faster near the hard limit: engines in a phase that
                 // does not poll can allocate a few GB/s.
-                let near = u >= h / 4 * 3;
-                std::thread::sleep(Duration::from_millis(if near { 10 } else { 50 }));
+                std::thread::sleep(Duration::from_millis(poll_interval_ms(u, b, h)));
             })
             .expect("spawn memory sampler");
     });
@@ -394,6 +445,7 @@ fn trim() {
     }
 }
 
+/// Current configured soft memory budget in bytes (`0` when disabled).
 pub fn budget() -> u64 {
     BUDGET.load(Ordering::Relaxed)
 }
@@ -515,5 +567,17 @@ mod tests {
         let r = register("external", 0, t.clone());
         assert!(!engines().iter().any(|e| e.id == r.0));
         assert!(!was_shed(&t));
+    }
+
+    #[test]
+    fn page_size_and_disabled_budget_poll_interval() {
+        let ps = os_page_size();
+        assert!(
+            ps >= 4096 && ps.is_power_of_two(),
+            "unexpected page size {ps}"
+        );
+        assert_eq!(poll_interval_ms(1024, 0, 0), 50);
+        assert_eq!(poll_interval_ms(100, 1000, 1100), 50);
+        assert_eq!(poll_interval_ms(900, 1000, 1100), 10);
     }
 }

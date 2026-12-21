@@ -12,14 +12,19 @@ pub const SVINV_SCHEMA_V1: &str = "svinv/v1";
 /// Errors returned when loading, parsing, or writing an [`SvInvariant`].
 #[derive(Debug, Error)]
 pub enum SvInvError {
+    /// Reading or writing the invariant file failed.
     #[error("failed to read/write svinv file {path}: {source}")]
     Io {
+        /// Path of the invariant file that failed I/O.
         path: String,
+        /// Underlying OS I/O error.
         #[source]
         source: std::io::Error,
     },
+    /// Serializing or deserializing the JSON payload failed.
     #[error("failed to parse svinv JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// The file declared an unrecognized schema tag.
     #[error("unsupported svinv schema `{0}` (expected `{SVINV_SCHEMA_V1}`)")]
     UnsupportedSchema(String),
 }
@@ -39,9 +44,13 @@ pub type PathCube = Vec<PathLit>;
 /// Persistent path-keyed inductive invariant for one design/property revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SvInvariant {
+    /// Format version tag (must equal [`SVINV_SCHEMA_V1`]).
     pub schema: String,
+    /// Top-level module or design name.
     pub top: String,
+    /// Property identifier proved by this invariant.
     pub property: String,
+    /// Optional VCS commit hash from which the invariant was captured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// Blocked-state cubes whose negations form the inductive invariant.
@@ -52,6 +61,7 @@ pub struct SvInvariant {
 }
 
 impl SvInvariant {
+    /// Deserialize an [`SvInvariant`] from JSON and validate its schema version tag.
     pub fn from_json(text: &str) -> Result<Self, SvInvError> {
         let inv: Self = serde_json::from_str(text)?;
         if inv.schema != SVINV_SCHEMA_V1 {
@@ -60,10 +70,12 @@ impl SvInvariant {
         Ok(inv)
     }
 
+    /// Serialize this invariant to pretty-printed JSON.
     pub fn to_json_pretty(&self) -> Result<String, SvInvError> {
         Ok(serde_json::to_string_pretty(self)?)
     }
 
+    /// Read and parse an [`SvInvariant`] from `path`.
     pub fn load_file(path: &Path) -> Result<Self, SvInvError> {
         let text = std::fs::read_to_string(path).map_err(|source| SvInvError::Io {
             path: path.display().to_string(),
@@ -72,6 +84,7 @@ impl SvInvariant {
         Self::from_json(&text)
     }
 
+    /// Write this invariant as pretty-printed JSON to `path`.
     pub fn save_file(&self, path: &Path) -> Result<(), SvInvError> {
         let json = self.to_json_pretty()?;
         std::fs::write(path, json).map_err(|source| SvInvError::Io {

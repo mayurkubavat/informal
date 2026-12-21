@@ -29,7 +29,8 @@ impl Default for PulsePolicy {
             tick_ms: 500,
             mem_budget_mb: std::env::var("INFORMAL_ENGINE_MEM_MB")
                 .ok()
-                .and_then(|v| v.trim().parse::<f64>().ok()),
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0),
             oom_horizon_secs: 10.0,
             niche_probe_ms: 8_000,
             primary_stall_ms: 12_000,
@@ -54,11 +55,14 @@ impl PulsePolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PulseReason {
+    /// Projected aggregate RSS across active workers exceeds the memory budget.
     ProjectedOom,
+    /// A specialist worker made zero monotonic progress past the probe window.
     NicheZeroProgress,
+    /// A primary prover made no bound progress past the stall threshold.
     PrimaryStalled,
+    /// A primary prover exceeded the active proof-obligation watermark.
     PrimaryObligationBlowup,
-    SlotsAvailable,
 }
 
 /// Control decision emitted by [`PulseController::tick`].
@@ -66,17 +70,31 @@ pub enum PulseReason {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum PulseAction {
     /// Cancel/suspend a running worker to reclaim CPU slots or memory.
-    Suspend { engine: String, reason: PulseReason },
+    Suspend {
+        /// Identifier of the worker to cancel or suspend.
+        engine: String,
+        /// Triggering scheduling policy reason.
+        reason: PulseReason,
+    },
     /// Immediately launch a waiting reserve engine onto available slots.
-    PromoteReserve { engine: String, reason: PulseReason },
+    PromoteReserve {
+        /// Identifier of the reserve specialist to launch.
+        engine: String,
+        /// Triggering scheduling policy reason.
+        reason: PulseReason,
+    },
 }
 
 /// One timestamped decision log entry for deterministic replay (`INFORMAL_PULSE_TRACE=1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PulseEvent {
+    /// Monotonic portfolio timestamp in milliseconds when the decision was emitted.
     pub t_ms: u64,
+    /// Sum of CPU slots held by active non-suspended workers after the decision.
     pub active_slots: usize,
+    /// Aggregate RSS in MB across active non-suspended workers after the decision.
     pub total_rss_mb: f64,
+    /// Control decision taken on this tick.
     pub decision: PulseAction,
 }
 
@@ -93,25 +111,35 @@ pub struct PulseController {
     workers: Vec<WorkerTelemetry>,
     reserves: VecDeque<ReserveEntry>,
     events: Vec<PulseEvent>,
+    /// Timestamp of the most recent reserve promotion, used to enforce an escalation
+    /// cooldown so a persistently stalled primary cannot drain all reserves on
+    /// consecutive ticks.
+    last_escalation_ms: Option<u64>,
 }
 
 impl PulseController {
+    /// Create a new portfolio controller configured with `policy`.
     pub fn new(policy: PulsePolicy) -> Self {
         Self {
             policy,
             workers: Vec::new(),
             reserves: VecDeque::new(),
             events: Vec::new(),
+            last_escalation_ms: None,
         }
     }
 
+    /// Return the active [`PulsePolicy`] thresholds.
     pub fn policy(&self) -> &PulsePolicy {
         &self.policy
     }
 
     /// Register a worker that just started running at `now_ms`.
+    ///
+    /// Also removes the engine from the reserve queue if it was previously queued.
     pub fn register_active(&mut self, engine: impl Into<String>, slots: usize, now_ms: u64) {
         let name = engine.into();
+        self.reserves.retain(|r| r.engine != name);
         if let Some(w) = self.workers.iter_mut().find(|w| w.engine == name) {
             *w = WorkerTelemetry::new(name, slots, now_ms);
         } else {
@@ -207,7 +235,11 @@ impl PulseController {
         let mut actions = Vec::new();
 
         // 1. Projected OOM protection: shed ballooning worker before budget breach.
-        if let Some(budget_mb) = self.policy.mem_budget_mb {
+        if let Some(budget_mb) = self
+            .policy
+            .mem_budget_mb
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
             let projected_total: f64 = self
                 .workers
                 .iter()
@@ -276,19 +308,29 @@ impl PulseController {
         }
 
         // 3. Adaptive reserve promotion when a Primary prover stalls or blows up obligations.
-        let escalate_reason = self
-            .workers
-            .iter()
-            .filter(|w| w.active && !w.suspended && w.role == EngineRole::Primary)
-            .find_map(|w| {
-                if w.obligations >= self.policy.obligation_blowup {
-                    Some(PulseReason::PrimaryObligationBlowup)
-                } else if w.stalled_ms(now_ms) >= self.policy.primary_stall_ms {
-                    Some(PulseReason::PrimaryStalled)
-                } else {
-                    None
-                }
-            });
+        // Enforce a cooldown (`max(primary_stall_ms, tick_ms, 1)`) after each promotion so
+        // a persistently stalled primary does not drain all reserves on consecutive ticks.
+        let cooldown_ms = self.policy.primary_stall_ms.max(self.policy.tick_ms).max(1);
+        let in_cooldown = self
+            .last_escalation_ms
+            .is_some_and(|t| now_ms.saturating_sub(t) < cooldown_ms);
+
+        let escalate_reason = if in_cooldown {
+            None
+        } else {
+            self.workers
+                .iter()
+                .filter(|w| w.active && !w.suspended && w.role == EngineRole::Primary)
+                .find_map(|w| {
+                    if w.obligations >= self.policy.obligation_blowup {
+                        Some(PulseReason::PrimaryObligationBlowup)
+                    } else if w.stalled_ms(now_ms) >= self.policy.primary_stall_ms {
+                        Some(PulseReason::PrimaryStalled)
+                    } else {
+                        None
+                    }
+                })
+        };
 
         if let Some(reason) = escalate_reason {
             let cur_slots = self.active_slots();
@@ -298,6 +340,7 @@ impl PulseController {
                 .position(|r| max_slots == 0 || cur_slots + r.slots <= max_slots)
             {
                 let res = self.reserves.remove(pos).unwrap();
+                self.last_escalation_ms = Some(now_ms);
                 self.register_active(res.engine.clone(), res.slots, now_ms);
                 self.emit(
                     now_ms,

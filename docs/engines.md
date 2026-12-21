@@ -194,7 +194,7 @@ An in-process engine implements `informal_engine::Engine` directly instead.
 ## Verdict trust
 
 Every SAFE and UNSAFE from an in-house engine is checked on the model as
-loaded before it is reported (`crates/informal-bmc/src/certify.rs`; D8 in
+loaded before it is reported (`engines/core/cert/src/certify/`; D8 in
 `docs/decisions.md`): an invariant by three fresh SAT queries, a
 k-induction proof by its base and step, a counterexample by simulation.
 A verdict that fails is withdrawn to `unknown`. Passing `--certificate <dir>`
@@ -213,7 +213,7 @@ command keeps exiting 0 (`--test CMD`, with `{}` standing for the
 candidate's path). It never runs informal's own preprocessing, since the
 bug may be there: it only turns latches and AND gates into free inputs,
 inputs and latches into constants, keeps one bad state and drops
-constraints, in halving chunks (`crates/informal-aig/src/reduce.rs`).
+constraints, in halving chunks (`engines/core/aig/src/reduce.rs`).
 
 Example, from the ABC note above: ABC `pdr` without `fold` against
 `informal-ic3` on `2019/wolf/2019C/zipversa_composecrc_prf-p12` (safe;

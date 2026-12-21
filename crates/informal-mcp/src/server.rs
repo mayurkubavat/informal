@@ -2,12 +2,13 @@
 //! answered from the tools in [`crate::api`]. The transport is any reader
 //! and writer; `informal mcp` uses standard input and output.
 
-use crate::api::{Api, Reply};
+use crate::api::{Api, Mode, Reply};
 use crate::tools;
 use informal_fpv::{ProgressKind, ProveProgress};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 /// Protocol revisions this server speaks, newest first.
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -37,12 +38,29 @@ gates. On a desktop window, prefer `gui_present_cex` for an atomic visual walkth
 
 type Out = Arc<dyn Fn(&Value) + Send + Sync>;
 
+/// RAII cleanup guard ensuring progress hooks and in-flight tracking are
+/// cleared BEFORE the [`crate::api::Long`] reservation drops, even on unwind.
+struct LongCleanup {
+    api: Arc<Api>,
+    running: Arc<Mutex<Option<Value>>>,
+}
+
+impl Drop for LongCleanup {
+    fn drop(&mut self) {
+        self.api.set_progress_hook(None);
+        *self.running.lock().unwrap() = None;
+    }
+}
+
 /// One client's connection to the session.
 pub struct Server {
     api: Arc<Api>,
     out: Out,
     /// The request id of the long tool call in flight, for cancellation.
     long: Arc<Mutex<Option<Value>>>,
+    /// Join handle for the currently running (or most recently finished) long
+    /// worker thread, joined before spawning the next worker and on EOF.
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Server {
@@ -54,6 +72,14 @@ impl Server {
             api,
             out: Arc::new(out),
             long: Arc::default(),
+            worker: Mutex::default(),
+        }
+    }
+
+    /// Wait for any spawned long-call worker thread to finish.
+    pub fn join_worker(&self) {
+        if let Some(handle) = self.worker.lock().unwrap().take() {
+            let _ = handle.join();
         }
     }
 
@@ -189,7 +215,9 @@ impl Server {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
         let available = tools::for_mode(self.api.mode(), self.api.has_gui());
-        if !available.iter().any(|t| t.name == name) {
+        let allowed = available.iter().any(|t| t.name == name)
+            || (self.api.mode() == Mode::ReadOnly && tools::allows_readonly_call(name, &args));
+        if !allowed {
             let cands = crate::diagnose::closest_matches(name, available.iter().map(|t| t.name), 3);
             let msg = if cands.is_empty() {
                 format!("unknown tool: {name}")
@@ -207,6 +235,9 @@ impl Server {
             Ok(l) => l,
             Err(e) => return (self.out)(&result(id, tool_result(Err(e)))),
         };
+        // Any prior worker already released `long` before `begin_long` succeeded;
+        // join its finished handle before spawning the replacement thread.
+        self.join_worker();
         *self.long.lock().unwrap() = Some(id.clone());
         let token = params.pointer("/_meta/progressToken").cloned();
         let (api, out, running, name) = (
@@ -215,7 +246,14 @@ impl Server {
             self.long.clone(),
             name.to_string(),
         );
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
+            // `long` is declared before `cleanup` so `cleanup` drops first
+            // (clearing progress_hook and `running`) while `busy` is still true.
+            let long = long;
+            let cleanup = LongCleanup {
+                api: api.clone(),
+                running,
+            };
             if let Some(token) = token {
                 let (out, last) = (out.clone(), Mutex::new(None));
                 api.set_progress_hook(Some(Arc::new(move |p: &ProveProgress| {
@@ -237,11 +275,13 @@ impl Server {
                     }));
                 })));
             }
-            let reply = api.call_long(&name, &args, long);
-            api.set_progress_hook(None);
-            *running.lock().unwrap() = None;
+            let reply = api.call_long(&name, &args, &long);
+            drop(cleanup);
+            drop(long);
+            api.notify_long_changed(&name);
             out(&result(id, tool_result(reply)));
         });
+        *self.worker.lock().unwrap() = Some(handle);
     }
 }
 
@@ -271,8 +311,9 @@ fn tool_result(reply: Reply) -> Value {
 }
 
 /// Serve `api` to one client until `input` ends. A long call of this
-/// client that is still running then is stopped; what another front end
-/// on the same session started is left alone.
+/// client that is still running then is stopped and its worker thread is
+/// joined before returning; what another front end on the same session
+/// started is left alone.
 pub fn serve(
     api: Arc<Api>,
     input: impl BufRead,
@@ -293,5 +334,88 @@ pub fn serve(
     if server.long.lock().unwrap().is_some() {
         api.stop();
     }
+    server.join_worker();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Options;
+    use std::io::Cursor;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn long_call_clears_tracking_before_releasing_busy_and_serve_joins_on_eof() {
+        let dir = std::env::temp_dir().join(format!("informal-mcp-srv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = Arc::new(Api::spawn(
+            Vec::new(),
+            dir.join("work"),
+            Options {
+                mode: Mode::Auto,
+                root: dir.clone(),
+                workdir: dir.join("work"),
+                max_time: Duration::from_secs(10),
+            },
+        ));
+
+        // 1. Verify `serve()` waits for a spawned long-call worker thread to
+        //    finish and flush its reply before returning on EOF.
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "tcl_eval",
+                "arguments": {"command": "get_property_list"},
+                "_meta": {"progressToken": "tok-1"}
+            }
+        });
+        let input = Cursor::new(format!("{req}\n"));
+        let out_buf: Arc<Mutex<Vec<u8>>> = Arc::default();
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        serve(api.clone(), input, SharedBuf(out_buf.clone())).unwrap();
+
+        // Because `serve()` joined the worker thread before returning, the
+        // reply MUST already be written and `begin_long()` MUST succeed at once.
+        let raw = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
+        let reply: Value = serde_json::from_str(raw.trim()).expect("reply flushed before EOF exit");
+        assert_eq!(reply["id"], 42);
+        assert_eq!(reply["result"]["isError"], false);
+
+        // 2. Verify `Long` stays held across `call_long` so a concurrent
+        //    `begin_long` fails with `busy` until the caller finishes cleanup.
+        let long = api.begin_long().expect("idle after serve joined");
+        assert_eq!(api.begin_long().err().map(|e| e.code), Some("busy"));
+        let res = api.call_long("tcl_eval", &json!({"command": "get_property_list"}), &long);
+        assert!(res.is_ok(), "{res:?}");
+        // `call_long` borrowed `&long`, so `busy` is STILL held until we drop `long`.
+        assert_eq!(api.begin_long().err().map(|e| e.code), Some("busy"));
+        let hook_saw_idle = Arc::new(AtomicBool::new(false));
+        let flag = hook_saw_idle.clone();
+        let api_check = api.clone();
+        api.set_change_hook(Some(Arc::new(move |_| {
+            flag.store(api_check.begin_long().is_ok(), Ordering::SeqCst);
+        })));
+        drop(long);
+        api.notify_long_changed("tcl_eval");
+        assert!(
+            hook_saw_idle.load(Ordering::SeqCst),
+            "change hook should run after Long is released"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl Session {
+    /// Creates a new formal verification session using `engines` and temporary working directory `workdir`.
     pub fn new(engines: Vec<Arc<dyn Engine>>, workdir: PathBuf) -> Self {
         // Absolute, so that paths written into it stay valid.
         let workdir = std::path::absolute(&workdir).unwrap_or(workdir);
@@ -467,18 +468,43 @@ pub(super) fn check_operators(expr: &str) -> Result<(), String> {
     }
 }
 
-/// Tcl `string match` style glob.
+/// Tcl `string match` style glob (`*` matches any sequence, `?` matches one character).
+///
+/// Uses a two-pointer wildcard matcher ($O(n \cdot m)$ worst-case, $O(n + m)$
+/// typical) rather than exponential backtracking.
 pub fn glob(pat: &str, s: &str) -> bool {
-    fn go(p: &[u8], s: &[u8]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => go(&p[1..], s) || (!s.is_empty() && go(p, &s[1..])),
-            (Some(b'?'), Some(_)) => go(&p[1..], &s[1..]),
-            (Some(a), Some(b)) if a == b => go(&p[1..], &s[1..]),
-            _ => false,
+    fn match_slice<T: PartialEq>(p: &[T], s: &[T], star: T, qmark: T) -> bool {
+        let (mut pi, mut si) = (0usize, 0usize);
+        let mut star_pi: Option<usize> = None;
+        let mut star_si = 0usize;
+        while si < s.len() {
+            if pi < p.len() && (p[pi] == qmark || p[pi] == s[si]) {
+                pi += 1;
+                si += 1;
+            } else if pi < p.len() && p[pi] == star {
+                star_pi = Some(pi);
+                pi += 1;
+                star_si = si;
+            } else if let Some(sp) = star_pi {
+                pi = sp + 1;
+                star_si += 1;
+                si = star_si;
+            } else {
+                return false;
+            }
         }
+        while pi < p.len() && p[pi] == star {
+            pi += 1;
+        }
+        pi == p.len()
     }
-    go(pat.as_bytes(), s.as_bytes())
+    if pat.is_ascii() && s.is_ascii() {
+        match_slice(pat.as_bytes(), s.as_bytes(), b'*', b'?')
+    } else {
+        let pc: Vec<char> = pat.chars().collect();
+        let sc: Vec<char> = s.chars().collect();
+        match_slice(&pc, &sc, '*', '?')
+    }
 }
 
 /// `1h`, `30m`, `90s`, `500ms`, `2H`, or plain seconds.
@@ -497,7 +523,7 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
         "d" => n * 86400.0,
         _ => return Err(format!("bad time unit in `{s}`")),
     };
-    Ok(Duration::from_secs_f64(secs))
+    Duration::try_from_secs_f64(secs).map_err(|_| format!("bad time `{s}`"))
 }
 
 #[cfg(test)]
@@ -508,9 +534,26 @@ mod tests {
     fn globs_and_durations() {
         assert!(glob("a_*", "a_le9"));
         assert!(!glob("a_?", "a_le9"));
+        assert!(glob("", ""));
+        assert!(!glob("", "a"));
+        assert!(glob("*", ""));
+        assert!(glob("***", ""));
+        assert!(!glob("?", ""));
+        assert!(glob("a?c*e", "abcde"));
+        assert!(glob("a?c*e", "axce"));
+        assert!(!glob("a?c*e", "acde"));
+        // Adversarial backtracking pattern must terminate immediately.
+        assert!(!glob("*a*a*a*a*a*a*a*a*a*a*b", &"a".repeat(64)));
+
         assert_eq!(parse_duration("1h").unwrap().as_secs(), 3600);
         assert_eq!(parse_duration("30M").unwrap().as_secs(), 1800);
         assert_eq!(parse_duration("45").unwrap().as_secs(), 45);
+        assert_eq!(parse_duration("500ms").unwrap().as_millis(), 500);
         assert!(parse_duration("3x").is_err());
+        assert!(parse_duration("1e300").is_err());
+        assert!(parse_duration("100000000000000000000s").is_err());
+        assert!(parse_duration("inf").is_err());
+        assert!(parse_duration("NaN").is_err());
+        assert!(parse_duration("-5s").is_err());
     }
 }

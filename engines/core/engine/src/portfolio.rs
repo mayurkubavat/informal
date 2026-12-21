@@ -17,12 +17,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Aggregate result of a parallel or staged-wave portfolio run.
 #[derive(Debug, Serialize)]
 pub struct PortfolioOutcome {
     /// The first definitive result, if any engine produced one.
     pub winner: Option<EngineResult>,
     /// One entry per engine that ran: its result, or the error text.
     pub runs: Vec<Result<EngineResult, String>>,
+    /// Total elapsed portfolio wall-clock time in milliseconds.
     pub wall_ms: u128,
     /// Engines that gave contradicting definitive verdicts. Non-empty
     /// means an engine is unsound and the result must not be trusted.
@@ -54,7 +56,9 @@ pub enum RunOutcome {
 /// One engine's part in a portfolio run (see [`PortfolioOutcome::profile`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EngineRun {
+    /// Name of the engine that executed.
     pub engine: String,
+    /// How this engine's execution terminated.
     pub outcome: RunOutcome,
     /// Wall time from the portfolio's start until the engine returned.
     pub ms: u128,
@@ -67,6 +71,7 @@ pub struct EngineRun {
 /// One engine entry in a staged portfolio schedule.
 #[derive(Clone)]
 pub struct ScheduledEngine {
+    /// Engine instance to invoke.
     pub engine: Arc<dyn Engine>,
     /// Earliest launch offset from portfolio start (`Duration::ZERO` = Wave 0).
     pub delay: Duration,
@@ -75,6 +80,7 @@ pub struct ScheduledEngine {
 }
 
 impl ScheduledEngine {
+    /// Schedule `engine` for immediate launch in Wave 0 with no per-engine cap.
     pub fn immediate(engine: Arc<dyn Engine>) -> Self {
         Self {
             engine,
@@ -83,6 +89,7 @@ impl ScheduledEngine {
         }
     }
 
+    /// Schedule `engine` as a delayed reserve launched after `delay`.
     pub fn delayed(engine: Arc<dyn Engine>, delay: Duration) -> Self {
         Self {
             engine,
@@ -378,10 +385,15 @@ pub fn run_scheduled_with_pulse(
                           in_flight: &mut usize| {
             let eng_slots = entry.engine.capabilities().slots();
             let tok = CancelToken::new();
-            if base_ctx.cancel.is_cancelled() {
-                tok.cancel();
+            {
+                // Push before checking `base_ctx.cancel` under the `tokens` lock so
+                // a concurrent cancellation broadcast cannot miss `tok` (no TOCTOU).
+                let mut list = tokens.lock().unwrap();
+                list.push(tok.clone());
+                if base_ctx.cancel.is_cancelled() {
+                    tok.cancel();
+                }
             }
-            tokens.lock().unwrap().push(tok.clone());
             worker_tokens
                 .lock()
                 .unwrap()

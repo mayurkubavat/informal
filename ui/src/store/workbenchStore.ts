@@ -11,9 +11,12 @@ import { create } from "zustand";
 import type { PropProgress, ProveProgress } from "../backend";
 import type { TraceAnnotation } from "../traceBin";
 
+/** Named multi-pane workbench dock preset. */
 export type LayoutPreset = "triage" | "cex-debug" | "signoff" | "split" | "engines" | "certs";
+/** High-level workbench focus mode synchronized with [`LayoutPreset`]. */
 export type FocusMode = "triage" | "apps" | "engines" | "certs";
 
+/** One step in a synchronized CEX or AI-guided walkthrough across trace and source. */
 export interface WalkthroughStep {
   label: string;
   note: string;
@@ -25,24 +28,28 @@ export interface WalkthroughStep {
   last_line?: number;
 }
 
+/** Active walkthrough progress state. */
 export interface WalkthroughState {
   title: string;
   steps: WalkthroughStep[];
   step: number;
 }
 
+/** Pinned `@context` chip attached from UI views to Ask mode or MCP host context. */
 export interface FocusChip {
   id: string;
   label: string;
   detail: string;
 }
 
+/** Recently opened Tcl script or design entry persisted in `localStorage`. */
 export interface RecentSession {
   path: string;
   label: string;
   at: number;
 }
 
+/** Deterministic SVG snapshot captured for `gui_capture_view`. */
 export interface GuiCaptureSnapshot {
   target: "trace" | "schematic" | "window";
   format: "svg";
@@ -155,6 +162,7 @@ const syncChannel: BroadcastChannel | null = (() => {
   }
 })();
 
+/** Zustand store holding fine-grained live progress, trace values, layout presets, and AI co-pilot state. */
 export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   progressByProp: {},
   setProveProgress: (p) => {

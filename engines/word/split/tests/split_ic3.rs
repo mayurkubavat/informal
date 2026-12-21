@@ -112,3 +112,54 @@ fn buggy_fifo_concretizes_verified_cex() {
     assert!(res.report.certified, "CEX must be replay-verified");
     assert!(res.concrete_trace.is_some());
 }
+
+#[test]
+fn array_datapath_control_safe_and_axiom_dedup_and_cancel() {
+    use informal_engine::RunContext;
+    use informal_split::{partition_model, solve_split_ic3_ctx, PartitionConfig, ProvedAxiom};
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    // 1. ProvedAxiom Eq/Hash must ignore `reason` so identical axioms deduplicate.
+    let mut set = HashSet::new();
+    set.insert(ProvedAxiom::AlwaysConst {
+        node_id: 10,
+        value: true,
+        reason: "implied-by-word-inv".into(),
+    });
+    assert!(set.contains(&ProvedAxiom::AlwaysConst {
+        node_id: 10,
+        value: true,
+        reason: "concrete-inductive".into(),
+    }));
+
+    // 2. Array state width resolves `model.width(element)` (64), NOT sort ID (3),
+    //    AND array models whose control property is safe prove Safe without failing
+    //    eagerly on `from_btor2`!
+    let arr_safe = "\
+1 sort bitvec 1
+2 sort bitvec 8
+3 sort bitvec 64
+4 sort array 2 3
+5 zero 1
+6 state 4 mem
+7 state 1 flag
+8 init 1 7 5
+9 next 1 7 7
+10 bad 7
+";
+    let model = informal_ir::parse(arr_safe).expect("valid array btor2");
+    let part = partition_model(&model, &PartitionConfig::default());
+    assert_eq!(part.state_widths.get(&6).copied(), Some(64));
+    let res = solve_split_ic3(&model, &SplitConfig::default(), informal_sat::best)
+        .expect("array control-safe model must not fail eagerly");
+    assert_eq!(res.verdict, Verdict::Safe);
+    assert!(res.report.certified);
+
+    // 3. Parent RunContext cancellation stops `solve_split_ic3_ctx` immediately.
+    let ctx = RunContext::new(Duration::from_secs(10));
+    ctx.cancel.cancel();
+    let res_cancel = solve_split_ic3_ctx(&model, &SplitConfig::default(), informal_sat::best, &ctx)
+        .expect("cancelled split-ic3");
+    assert!(matches!(res_cancel.verdict, Verdict::Unknown { .. }));
+}

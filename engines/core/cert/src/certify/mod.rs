@@ -279,6 +279,29 @@ fn check_inductive(
     e.unsat(&[s], "consecution")
 }
 
+/// Validate that every literal in `inv` refers to a valid variable in
+/// `0 .. g.nodes.len() + aux_len` (or [`OK`] when `allow_ok` is true).
+fn validate_inv_lits(
+    g: &Aig,
+    aux_len: usize,
+    inv: &[Clause],
+    allow_ok: bool,
+) -> Result<(), String> {
+    let limit = g.nodes.len() + aux_len;
+    for &l in inv.iter().flatten() {
+        if allow_ok && (l | 1 == OK | 1) {
+            continue;
+        }
+        let v = var(l) as usize;
+        if v >= limit {
+            return Err(format!(
+                "invariant literal {l} (var {v}) out of range (limit {limit})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Check that `inv` (possibly referencing pure-state `aux_ands`) is an
 /// inductive invariant of `g` that excludes every bad state.
 pub fn check_circuit(
@@ -288,6 +311,7 @@ pub fn check_circuit(
     new_sat: &dyn Fn() -> Box<dyn Sat>,
 ) -> Result<(), String> {
     validate_aux_ands(g, aux_ands, false)?;
+    validate_inv_lits(g, aux_ands.len(), inv, false)?;
     let cone = cone_with_aux(g, aux_ands, inv);
     // Init.
     let mut e = Enc::new(new_sat());
@@ -327,6 +351,7 @@ pub fn check_folded_circuit(
     new_sat: &dyn Fn() -> Box<dyn Sat>,
 ) -> Result<(), String> {
     validate_aux_ands(g, aux_ands, true)?;
+    validate_inv_lits(g, aux_ands.len(), inv, true)?;
     let cone = cone_with_aux(g, aux_ands, inv);
     // Init.
     let mut e = Enc::new(new_sat());
@@ -395,6 +420,7 @@ pub(crate) fn validate_aux_ands(
 /// Check that `inv` is an inductive invariant of `g` that excludes every
 /// bad state. Each query gets a fresh solver from `new_sat`.
 pub fn check(g: &Aig, inv: &[Clause], new_sat: &dyn Fn() -> Box<dyn Sat>) -> Result<(), String> {
+    validate_inv_lits(g, 0, inv, false)?;
     let cone = cone(g, inv);
     check_inductive(g, &cone, inv, new_sat)?;
     let mut e = Enc::new(new_sat());
@@ -445,6 +471,7 @@ pub fn check_kind_paths(
     if k == 0 {
         return Err("k-induction at depth 0".into());
     }
+    validate_inv_lits(g, 0, inv, false)?;
     let cone = cone(g, inv);
     let state: Vec<Lit> = g
         .latches
@@ -546,6 +573,7 @@ pub fn check_folded(
     inv: &[Clause],
     new_sat: &dyn Fn() -> Box<dyn Sat>,
 ) -> Result<(), String> {
+    validate_inv_lits(g, 0, inv, true)?;
     let cone = cone(g, inv);
     check_folded_inductive(g, &cone, inv, new_sat)?;
 
@@ -634,6 +662,7 @@ pub fn check_kind_folded_paths(
     if k == 0 {
         return Err("k-induction at depth 0".into());
     }
+    validate_inv_lits(g, 0, inv, true)?;
     let cone = cone(g, inv);
     let state: Vec<Lit> = g
         .latches

@@ -11,6 +11,8 @@
 #[cfg(informal_bitwuzla)]
 mod certify;
 #[cfg(informal_bitwuzla)]
+mod frame_env;
+#[cfg(informal_bitwuzla)]
 mod frames;
 #[cfg(informal_bitwuzla)]
 mod wts;
@@ -92,10 +94,11 @@ fn run(m: &Model, ctx: &RunContext, name: &str) -> anyhow::Result<(Verdict, Opti
         ));
     }
 
-    with_cancel(ctx, |left_ms, cancel| {
+    with_cancel(ctx, |_initial_left_ms, cancel| {
         // Outer CEGAR refinement loop: start with prophecies seeded from array
         // reads in `Bad`, adding up to 2 extra unconstrained prophecies if a
-        // spurious abstract counterexample occurs.
+        // spurious abstract counterexample occurs. Recompute remaining budget
+        // on every iteration so later iterations never overshoot `ctx.deadline`.
         for extra_prophecies in 0..=2usize {
             if ctx.should_stop() {
                 return Ok((
@@ -105,8 +108,13 @@ fn run(m: &Model, ctx: &RunContext, name: &str) -> anyhow::Result<(Verdict, Opti
                     None,
                 ));
             }
+            let rem_ms = ctx
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .max(1) as i64;
             let wts = wts::Wts::from_model(m, extra_prophecies)?;
-            let mut solver = frames::Ic3Solver::new(m, &wts, ctx, left_ms, cancel, name)?;
+            let mut solver = frames::Ic3Solver::new(m, &wts, ctx, rem_ms, cancel, name)?;
             match solver.run()? {
                 frames::Ic3Outcome::Safe { invariant } => {
                     if std::env::var_os("INFORMAL_NO_CERT").is_some() {

@@ -146,7 +146,7 @@ pub fn btor2_witness(
     Ok(out)
 }
 
-/// What [`write`] wrote for one verdict: the summary it leaves in the
+/// What [`write()`] wrote for one verdict: the summary it leaves in the
 /// certificate directory as `<model>.cert.json`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Summary {
@@ -154,7 +154,9 @@ pub struct Summary {
     pub informal_certificate: u32,
     /// The model the verdict is about, as it was given.
     pub model: String,
+    /// Lowercase verdict string (`"safe"` or `"unsafe"`).
     pub verdict: String,
+    /// Name of the engine that produced the verdict.
     pub engine: String,
     /// `invariant`, `k-induction`, `two-step`, `trace`, or `none`.
     pub evidence: String,

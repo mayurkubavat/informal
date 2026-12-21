@@ -6,14 +6,22 @@
 
 use crate::{is_neg, var, Aig, Init, Lit, Node, FALSE, TRUE};
 
+/// Before/after size statistics emitted by [`simplify`] and [`simplify_maps`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stats {
+    /// Number of latches before simplification.
     pub latches_before: usize,
+    /// Number of latches after simplification.
     pub latches_after: usize,
+    /// Number of AND gates before simplification.
     pub ands_before: usize,
+    /// Number of AND gates after simplification.
     pub ands_after: usize,
+    /// Number of primary inputs before simplification.
     pub inputs_before: usize,
+    /// Number of primary inputs after simplification.
     pub inputs_after: usize,
+    /// Number of latches proven sequentially constant and folded away.
     pub constant_latches: usize,
 }
 
@@ -276,7 +284,7 @@ pub fn simplify_maps_until(
                 TRUE => Init::One,
                 _ => Init::Expr(e),
             };
-            out.latches.iter_mut().find(|q| q.lit == l).unwrap().init = init;
+            out.set_init(l, init);
         }
     }
     out.bads = g.bads.iter().map(|&b| m(&map, b)).collect();
@@ -356,7 +364,10 @@ pub struct Fold {
 /// The maps send the loaded model's latches and inputs to the folded
 /// model's (inputs: the first half-step's copy).
 pub fn fold_clock(g: &Aig) -> Option<(Aig, Fold, LatchMap, InputMap)> {
-    if g.latches.iter().any(|l| matches!(l.init, Init::Expr(_))) {
+    if !g.justice.is_empty()
+        || !g.fairness.is_empty()
+        || g.latches.iter().any(|l| matches!(l.init, Init::Expr(_)))
+    {
         return None;
     }
     let clock = g
@@ -611,5 +622,18 @@ mod tests {
         assert_eq!(lm1, lm2);
         assert_eq!(im1, im2);
         assert_eq!(s1.num_ands(), s2.num_ands());
+    }
+
+    #[test]
+    fn fold_clock_rejects_models_with_justice_or_fairness() {
+        let mut g = Aig::new();
+        let clk = g.latch(Init::Zero);
+        g.set_next(clk, neg(clk));
+        g.justice.push(vec![clk]);
+        assert!(fold_clock(&g).is_none());
+
+        g.justice.clear();
+        g.fairness.push(clk);
+        assert!(fold_clock(&g).is_none());
     }
 }

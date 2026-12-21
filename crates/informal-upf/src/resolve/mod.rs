@@ -38,6 +38,7 @@ pub enum StrategyMatch<T> {
 }
 
 impl<T> StrategyMatch<T> {
+    /// Returns the winning active strategy when `self` is [`StrategyMatch::Matched`].
     pub fn active(&self) -> Option<&T> {
         match self {
             Self::Matched(v) => Some(v),
@@ -45,6 +46,7 @@ impl<T> StrategyMatch<T> {
         }
     }
 
+    /// Returns true if the winning strategy explicitly suppresses insertion (`-no_*`).
     pub fn is_suppressed(&self) -> bool {
         matches!(self, Self::Suppressed(_))
     }
@@ -54,15 +56,23 @@ impl<T> StrategyMatch<T> {
 /// supply sets, DSU equivalence classes, merged strategies, and normalized states.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedPowerIntent {
+    /// Normalized and merged canonical [`PowerIntent`].
     pub intent: PowerIntent,
+    /// Normalized set of all hierarchy scopes referenced in the intent.
     pub scope_tree: BTreeSet<String>,
+    /// Map from canonical power domain name to [`PowerDomainId`].
     pub domain_by_name: BTreeMap<String, PowerDomainId>,
+    /// Map from canonical supply set name to [`SupplySetId`].
     pub ss_by_name: BTreeMap<String, SupplySetId>,
+    /// Map from canonical supply net name to [`SupplyNetId`].
     pub net_by_name: BTreeMap<String, SupplyNetId>,
+    /// Map from canonical supply port name to [`SupplyPortId`].
     pub port_by_name: BTreeMap<String, SupplyPortId>,
+    /// Resolved primary [`SupplySetId`] indexed by [`PowerDomainId`].
     pub domain_primary_ss: Vec<Option<SupplySetId>>,
-    /// Resolved `SupplyNetId` for `(power, ground)` rails of each `SupplySetId`.
+    /// Resolved power rail [`SupplyNetId`] indexed by [`SupplySetId`].
     pub ss_power_net: Vec<Option<SupplyNetId>>,
+    /// Resolved ground rail [`SupplyNetId`] indexed by [`SupplySetId`].
     pub ss_ground_net: Vec<Option<SupplyNetId>>,
     /// DSU representative for each `SupplySetId` (`set_equivalent` without `-function_only` + identical physical nets).
     pub equiv_class: Vec<SupplySetId>,

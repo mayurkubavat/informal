@@ -1,15 +1,17 @@
 //! `informal-hwmcc`: lean HWMCC competition entry point.
 //!
 //! Bit-level safety track:
-//!   informal-hwmcc <benchmark.aig> <cert.sat> <cert.unsat>
+//! `informal-hwmcc <benchmark.aig> <cert.sat> <cert.unsat>`
 //!
 //! Word-level bit-vector safety track:
-//!   informal-hwmcc <benchmark.btor2> <cert.sat>
+//! `informal-hwmcc <benchmark.btor2> <cert.sat>`
 //!
 //! Prints exactly one verdict line (`sat`, `unsat`, or `unknown`) to `stdout`
 //! and keeps all diagnostics strictly on `stderr`. Never emits `sat` or `unsat`
 //! unless the requested witness or Certifaiger circuit was generated, replayed
 //! or verified internally, and written cleanly to disk.
+
+#![warn(missing_docs)]
 
 use anyhow::{bail, Context, Result};
 use informal_bmc::certificate;

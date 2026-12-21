@@ -16,11 +16,12 @@ Run it on a quiet machine. Where the dvq job queue is installed
 (~/.local/bin/dvq), each seed's bench waits in its formal class with 12
 CPUs, the count the 300 s timeouts were measured with, and the --mem-gb cap
 plus 2G (default --mem-gb 10, so 12G: a request near the queue's budget
-would wait for ever, and one it can never start is refused); DVQ= in the environment runs the benches directly, and
-DVQ_CPU/DVQ_MEM change the reservation. Compare two builds or settings by running it
-twice with different --tag/--bin/--env and then --compare on the two
-summaries: a model counts as gained or lost only when its solve count
-differs by at least 2 seeds, or changes between none and all.
+would wait for ever, and one it can never start is refused); DVQ= in the
+environment runs the benches directly, and DVQ_CPU/DVQ_MEM change the
+reservation. Compare two builds or settings by running it twice with
+different --tag/--bin/--env and then --compare on the two summaries: a model
+counts as gained or lost only when its solve count differs by at least 2
+seeds, or changes between none and all.
 """
 import argparse
 import json
@@ -45,16 +46,24 @@ def dvq_prefix(env, mem_gb):
     # cannot fit instead of waiting.
     budget = queue_budget_gb()
     if budget and want > budget * 0.65:
-        sys.exit(f"ic3_seeds: --mem-gb {mem_gb:g} asks the queue for {want}G, more than it can start "
-                 f"on this machine (budget {budget:.0f}G); use --mem-gb {max(1, int(budget * 0.65) - 2)} or less")
+        max_gb = max(1, int(budget * 0.65) - 2)
+        sys.exit(
+            f"ic3_seeds: --mem-gb {mem_gb:g} asks the queue for {want}G, more than it can start "
+            f"on this machine (budget {budget:.0f}G); use --mem-gb {max_gb} or less"
+        )
     env.setdefault("DVQ_MEM", f"{want}G")
     return dvq.split()
 
 
 def queue_budget_gb():
-    """The job queue's memory budget in GB (rdev queue status --json), or None."""
+    """Return the job queue's memory budget in GB (`rdev queue status --json`), or None."""
     try:
-        out = subprocess.run(["rdev", "queue", "status", "--json"], capture_output=True, text=True, timeout=20).stdout
+        out = subprocess.run(
+            ["rdev", "queue", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        ).stdout
         d = json.loads(out)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -63,6 +72,7 @@ def queue_budget_gb():
 
 
 def run(args):
+    """Run `informal bench` across `args.seeds` IC3 seeds and write a summary JSON."""
     out = args.out
     os.makedirs(out, exist_ok=True)
     if os.path.isfile(args.models):
@@ -72,7 +82,8 @@ def run(args):
         os.makedirs(d, exist_ok=True)
         for f in os.listdir(d):
             os.remove(os.path.join(d, f))
-        paths = [l.strip() for l in open(args.models) if l.strip()]
+        with open(args.models, encoding="utf-8") as fh:
+            paths = [line.strip() for line in fh if line.strip()]
         for i, m in enumerate(paths):
             os.symlink(os.path.abspath(m), os.path.join(d, f"{i:03d}-{os.path.basename(m)}"))
         args.models = d
@@ -89,58 +100,97 @@ def run(args):
         if os.path.exists(db):
             os.remove(db)
         e = dict(env, INFORMAL_IC3_SEED=str(seed))
+        bench_cmd = dvq_prefix(e, args.mem_gb) + [
+            args.bin,
+            "--mem-gb",
+            str(args.mem_gb),
+            "bench",
+            args.models,
+            "--each",
+            "--only",
+            args.engine,
+            "--timeout",
+            str(args.timeout),
+            "--jobs",
+            str(args.jobs),
+            "--db",
+            db,
+        ]
         subprocess.run(
-            dvq_prefix(e, args.mem_gb) + [args.bin, "--mem-gb", str(args.mem_gb), "bench", args.models,
-             "--each", "--only", args.engine, "--timeout", str(args.timeout),
-             "--jobs", str(args.jobs), "--db", db],
-            env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            bench_cmd,
+            env=e,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
         n = 0
-        for line in open(db):
-            r = json.loads(line)
-            m = os.path.basename(r["model"])
-            solved.setdefault(m, [])
-            if r["verdict"] in ("safe", "unsafe"):
-                n += 1
-                solved[m].append(round(r["wall_ms"] / 1000, 1))
-                if verdicts.setdefault(m, r["verdict"]) != r["verdict"]:
-                    wrong.add(m)
+        with open(db, encoding="utf-8") as db_fh:
+            for line in db_fh:
+                r = json.loads(line)
+                m = os.path.basename(r["model"])
+                solved.setdefault(m, [])
+                if r["verdict"] in ("safe", "unsafe"):
+                    n += 1
+                    solved[m].append(round(r["wall_ms"] / 1000, 1))
+                    if verdicts.setdefault(m, r["verdict"]) != r["verdict"]:
+                        wrong.add(m)
         per_seed.append(n)
         print(f"{args.tag} seed {seed}: {n} solved", file=sys.stderr)
     summary = {
-        "tag": args.tag, "engine": args.engine, "timeout": args.timeout,
-        "seeds": args.seeds, "env": args.env, "bin": args.bin,
-        "per_seed": per_seed, "mean": sum(per_seed) / len(per_seed),
-        "models": solved, "verdicts": verdicts, "conflicting": sorted(wrong),
+        "tag": args.tag,
+        "engine": args.engine,
+        "timeout": args.timeout,
+        "seeds": args.seeds,
+        "env": args.env,
+        "bin": args.bin,
+        "per_seed": per_seed,
+        "mean": sum(per_seed) / len(per_seed),
+        "models": solved,
+        "verdicts": verdicts,
+        "conflicting": sorted(wrong),
     }
     path = os.path.join(out, f"{args.tag}.json")
-    json.dump(summary, open(path, "w"), indent=1)
+    with open(path, "w", encoding="utf-8") as out_fh:
+        json.dump(summary, out_fh, indent=1)
     show(summary)
     print(f"summary: {path}")
     return 1 if wrong else 0
 
 
 def show(s):
+    """Print a human-readable summary of one multi-seed IC3 run."""
     k = s["seeds"]
-    print(f"{s['tag']}: {s['engine']} at {s['timeout']} s, solved per seed "
-          f"{s['per_seed']}, mean {s['mean']:.1f}")
+    print(
+        f"{s['tag']}: {s['engine']} at {s['timeout']} s, solved per seed "
+        f"{s['per_seed']}, mean {s['mean']:.1f}"
+    )
     always = sum(1 for t in s["models"].values() if len(t) == k)
     ever = sum(1 for t in s["models"].values() if t)
-    print(f"  solved on every seed: {always}; on at least one: {ever}; "
-          f"models: {len(s['models'])}")
+    print(
+        f"  solved on every seed: {always}; on at least one: {ever}; "
+        f"models: {len(s['models'])}"
+    )
     if s["conflicting"]:
         print(f"  CONFLICTING VERDICTS between seeds: {s['conflicting']}")
 
 
 def compare(a_path, b_path):
-    a, b = json.load(open(a_path)), json.load(open(b_path))
+    """Compare two multi-seed JSON summaries and report gained/lost models."""
+    with open(a_path, encoding="utf-8") as fh_a:
+        a = json.load(fh_a)
+    with open(b_path, encoding="utf-8") as fh_b:
+        b = json.load(fh_b)
     show(a)
     show(b)
     ka, kb = a["seeds"], b["seeds"]
     gained, lost = [], []
     for m in sorted(set(a["models"]) | set(b["models"])):
         na, nb = len(a["models"].get(m, [])), len(b["models"].get(m, []))
-        clear = abs(nb / kb - na / ka) * min(ka, kb) >= 2 or \
-            (na == 0 and nb == kb) or (nb == 0 and na == ka)
+        clear = (
+            abs(nb / kb - na / ka) * min(ka, kb) >= 2
+            or (na == 0 and nb == kb)
+            or (nb == 0 and na == ka)
+        )
         if clear and nb / kb > na / ka:
             gained.append(f"{m} ({na}/{ka} -> {nb}/{kb})")
         elif clear and nb / kb < na / ka:
@@ -160,6 +210,7 @@ def compare(a_path, b_path):
 
 
 def main():
+    """CLI entrypoint for multi-seed IC3 evaluation and comparison."""
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--compare", nargs=2, metavar=("A", "B"))
     p.add_argument("--models")

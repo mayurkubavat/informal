@@ -15,6 +15,7 @@ function Bar({ share, win, label }: { share: number; win: boolean; label: string
 // The Profiler dock tab: for the selected property, every portfolio engine's
 // result, time and depth reached; for the whole run, each engine's wins,
 // total time and mean time-to-win. No colour beyond the frame's own.
+/** Engine portfolio timing and win-rate breakdown panel. */
 export function Profiler({ prop, props }: { prop: ViewProp | null; props: ViewProp[] }) {
   const runs: EngineRun[] = prop?.engines ?? [];
   const maxRun = Math.max(0, ...runs.map((r) => r.ms));

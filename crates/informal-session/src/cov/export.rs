@@ -71,6 +71,7 @@ pub fn export_unr_json(
     serde_json::to_string_pretty(&doc).map_err(|e| format!("check_cov -export_unr: {e}"))
 }
 
+/// Filters coverage items by optional model list, task list, and status exclusion keywords.
 pub fn filter_items<'a>(
     cov: &'a CovState,
     models: Option<&[CovModel]>,
@@ -85,6 +86,7 @@ pub fn filter_items<'a>(
         .collect()
 }
 
+/// Formats a plain-text or HTML coverage report for the filtered items in `cov`.
 pub fn format_report(
     cov: &CovState,
     models: Option<&[CovModel]>,

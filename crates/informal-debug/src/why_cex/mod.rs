@@ -24,35 +24,56 @@ use miter_slice::{
 };
 use slice::analyze_model_and_vcd;
 
+/// One causal signal event along the active backward slice of a counterexample.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CausalEvent {
+    /// Zero-based cycle (or model step) index of the event.
     pub frame: usize,
+    /// Hierarchical signal name as reported by the Btor2 model or alias map.
     pub signal: String,
+    /// Signal category (`"register"`, `"input"`, or `"wire"`).
     pub kind: &'static str,
+    /// Signal bit width in bits.
     pub width: u32,
+    /// Formatted SystemVerilog literal value of the signal at `frame`.
     pub value: String,
+    /// Previous-frame value when `reason` is `"register_transition"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prev_value: Option<String>,
+    /// Short explanation tag (`"initial_state"`, `"register_transition"`, `"failure_operand"`, `"active_input"`, or `"failure_trigger"`).
     pub reason: &'static str,
+    /// Optional SystemVerilog macro call site that originated `signal`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macro_call: Option<informal_svlang::MacroCallSite>,
 }
 
+/// Complete dynamic causal slice report produced by [`slice_property_cex`].
 #[derive(Debug, Clone, Serialize)]
 pub struct WhyCexReport {
+    /// Resolved property, SEC check, X-prop item, or SPV rule name.
     pub property: String,
+    /// Status string of the analyzed result (for example `"cex"` or `"covered"`).
     pub status: String,
+    /// Zero-based cycle at which the failure or witness target fires.
     pub failure_frame: usize,
+    /// Total number of frames present in the analyzed VCD trace.
     pub total_frames: usize,
+    /// Number of user signals in the static cone of influence of the target.
     pub static_cone_signals: usize,
+    /// Number of user signals remaining in the dynamic active causal slice.
     pub active_slice_signals: usize,
+    /// Sorted list of user signals in the dynamic active causal slice.
     pub active_signals: Vec<String>,
+    /// Optional source file and line where the property was declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::session::SourceLoc>,
+    /// Optional precise source span for the property declaration or macro invocation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<informal_svlang::SourceSpan>,
+    /// Optional macro call site when the property was expanded from an SV macro.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macro_call: Option<informal_svlang::MacroCallSite>,
+    /// Chronologically ordered causal events leading into `failure_frame`.
     pub events: Vec<CausalEvent>,
 }
 
@@ -85,6 +106,11 @@ fn resolve_prop_target(
     )))
 }
 
+/// Computes the dynamic causal counterexample slice for `prop_name` in `s`.
+///
+/// Accepts regular SVA properties as well as `sec::`, `xprop::`, and `spv::`
+/// miter-backed targets. When `max_events > 0`, trims the returned event list
+/// to the final `max_events` entries leading into `failure_frame`.
 pub fn slice_property_cex(
     s: &Session,
     prop_name: &str,
@@ -215,17 +241,21 @@ mod tests {
             by_name: HashMap::new(),
         };
         vcd.by_name
-            .insert("informal.informal_x_0__m0".into(), vec![vec![true]]);
-        vcd.by_name.insert("top.r__m0".into(), vec![vec![false]]);
+            .insert("informal.informal_x_0__m0".into(), vec![vec![Some(true)]]);
+        vcd.by_name
+            .insert("top.r__m0".into(), vec![vec![Some(false)]]);
         assert_eq!(
             lookup_vcd(&vcd, "informal_x_0__m0", "dut"),
-            Some(&vec![vec![true]])
+            Some(&vec![vec![Some(true)]])
         );
         assert_eq!(
             lookup_vcd(&vcd, "dut.informal_x_0__m0", "dut"),
-            Some(&vec![vec![true]])
+            Some(&vec![vec![Some(true)]])
         );
-        assert_eq!(lookup_vcd(&vcd, "r__m0", ""), Some(&vec![vec![false]]));
+        assert_eq!(
+            lookup_vcd(&vcd, "r__m0", ""),
+            Some(&vec![vec![Some(false)]])
+        );
     }
 
     #[test]

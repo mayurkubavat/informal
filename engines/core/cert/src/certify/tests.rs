@@ -288,3 +288,44 @@ fn replay_unsafe_init_expr_chained_and_unsat_rejected() {
         );
     }
 }
+
+#[test]
+fn replay_rejects_mismatched_input_width_and_check_rejects_oob_inv_lits() {
+    let mut g = Aig::new();
+    let x = g.input();
+    let l = g.latch(Init::Zero);
+    g.set_next(l, x);
+    g.bads.push(l);
+
+    // Truncated per-frame input vector must return Err instead of panicking.
+    let bad_trace = Trace {
+        init: vec![false],
+        inputs: vec![vec![]],
+    };
+    assert!(replay_unsafe_bad(&g, 0, &bad_trace).is_err());
+
+    // Out-of-bounds invariant literal must return Err instead of panicking.
+    let oob_lit = 2 * (g.nodes.len() as u32 + 5);
+    assert!(check(&g, &[vec![oob_lit]], &informal_sat::best).is_err());
+    assert!(check_circuit(&g, &[], &[vec![oob_lit]], &informal_sat::best).is_err());
+}
+
+#[test]
+fn lift_circuit_handles_deep_and_chain_without_stack_overflow() {
+    let mut g = Aig::new();
+    let a = g.latch(Init::Zero);
+    let b = g.latch(Init::Zero);
+    g.set_next(a, a);
+    g.set_next(b, b);
+    let mut cur = a;
+    for i in 0..20_000 {
+        let other = if i % 2 == 0 { b } else { neg(b) };
+        cur = g.raw_and(cur, other);
+    }
+    g.bads.push(cur);
+
+    let lmap = vec![Some(a), Some(b)];
+    let (aux, inv) = lift_circuit(&g, &lmap, &g, &[vec![cur]], None).expect("iterative lift");
+    assert!(!inv.is_empty());
+    assert!(aux.len() <= 20_000);
+}

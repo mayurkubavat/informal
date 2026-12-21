@@ -142,10 +142,38 @@ pub struct Btor2InputBits {
 /// flat latch/input vectors produced by [`from_btor2_raw`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Btor2BitLayout {
+    /// Bit-level layout for every kept bit-vector `state` in declaration order.
     pub states: Vec<Btor2StateBits>,
+    /// Bit-level layout for every kept bit-vector `input` in declaration order.
     pub inputs: Vec<Btor2InputBits>,
+    /// Total number of latches in the lowered AIG.
     pub total_latches: usize,
+    /// Total number of primary inputs in the lowered AIG (including synthetic free-next inputs).
     pub total_inputs: usize,
+}
+
+/// Validate that `l` (`Op::Init` or `Op::Next`) targets a positive `Op::State` node.
+fn state_target(m: &Model, l: &Line) -> Result<u32> {
+    if l.args.len() < 2 {
+        bail!("line {}: {} requires 2 arguments", l.id, l.op.name());
+    }
+    let raw = l.args[0];
+    if raw <= 0 {
+        bail!(
+            "line {}: {} target {raw} must be a positive state id",
+            l.id,
+            l.op.name()
+        );
+    }
+    let sid = raw as u32;
+    match m.line(sid) {
+        Some(target) if target.op == Op::State => Ok(sid),
+        _ => bail!(
+            "line {}: {} target {sid} does not refer to a state",
+            l.id,
+            l.op.name()
+        ),
+    }
 }
 
 /// Compute the bit layout matching [`from_btor2_raw`] so a bit-level counterexample
@@ -153,16 +181,18 @@ pub struct Btor2BitLayout {
 pub fn bit_layout(m: &Model) -> Result<Btor2BitLayout> {
     let array_tainted = dead_array_lines(m)?;
     let bb = Blaster { m };
-    let has_init: HashSet<u32> = m
-        .with_op(Op::Init)
-        .filter(|l| !array_tainted.contains(&l.id))
-        .map(|l| l.args[0] as u32)
-        .collect();
-    let has_next: HashSet<u32> = m
-        .with_op(Op::Next)
-        .filter(|l| !array_tainted.contains(&l.id))
-        .map(|l| l.args[0] as u32)
-        .collect();
+    let mut has_init: HashSet<u32> = HashSet::new();
+    for l in m.with_op(Op::Init) {
+        if !array_tainted.contains(&l.id) {
+            has_init.insert(state_target(m, l)?);
+        }
+    }
+    let mut has_next: HashSet<u32> = HashSet::new();
+    for l in m.with_op(Op::Next) {
+        if !array_tainted.contains(&l.id) {
+            has_next.insert(state_target(m, l)?);
+        }
+    }
 
     let mut states = Vec::new();
     let mut state_idx = 0usize;
@@ -286,7 +316,11 @@ pub fn from_btor2_raw(m: &Model) -> Result<Aig> {
                 bits
             }
             Op::Init => {
-                let s = f[&(l.args[0] as u32)].clone();
+                let sid = state_target(m, l)?;
+                let s = f
+                    .get(&sid)
+                    .ok_or_else(|| anyhow!("line {}: unknown state {sid}", l.id))?
+                    .clone();
                 let v = bb.get(&f, &g, l.args[1])?;
                 for (b, x) in s.iter().zip(v) {
                     let init = match x {
@@ -294,12 +328,16 @@ pub fn from_btor2_raw(m: &Model) -> Result<Aig> {
                         TRUE => Init::One,
                         e => Init::Expr(e),
                     };
-                    g.latches.iter_mut().find(|q| q.lit == *b).unwrap().init = init;
+                    g.set_init(*b, init);
                 }
                 continue;
             }
             Op::Next => {
-                let s = f[&(l.args[0] as u32)].clone();
+                let sid = state_target(m, l)?;
+                let s = f
+                    .get(&sid)
+                    .ok_or_else(|| anyhow!("line {}: unknown state {sid}", l.id))?
+                    .clone();
                 let v = bb.get(&f, &g, l.args[1])?;
                 for (b, x) in s.iter().zip(v) {
                     g.set_next(*b, x);
@@ -343,7 +381,12 @@ pub fn from_btor2_raw(m: &Model) -> Result<Aig> {
     // A state with no `next` keeps a free value every cycle: model it as a
     // latch fed by a fresh input.
     let missing: Vec<Lit> = {
-        let has: HashSet<u32> = m.with_op(Op::Next).map(|l| l.args[0] as u32).collect();
+        let mut has: HashSet<u32> = HashSet::new();
+        for l in m.with_op(Op::Next) {
+            if !array_tainted.contains(&l.id) {
+                has.insert(state_target(m, l)?);
+            }
+        }
         m.with_op(Op::State)
             .filter(|l| !array_tainted.contains(&l.id) && !has.contains(&l.id))
             .flat_map(|l| f[&l.id].clone())
@@ -418,8 +461,17 @@ impl Blaster<'_> {
             Op::Consth => g.konst(hex_bits(&l.nums[0], w)?),
             Op::Sext | Op::Uext => {
                 let mut v = a1().clone();
+                if w < v.len() {
+                    bail!(
+                        "line {}: {} target width {w} is smaller than operand width {}",
+                        l.id,
+                        l.op.name(),
+                        v.len()
+                    );
+                }
                 let fill = if l.op == Op::Sext {
-                    *v.last().unwrap()
+                    *v.last()
+                        .ok_or_else(|| anyhow!("line {}: empty sext operand", l.id))?
                 } else {
                     FALSE
                 };
@@ -666,5 +718,20 @@ mod tests {
 ";
         let m_live = informal_ir::parse(live_arr).unwrap();
         assert!(from_btor2(&m_live).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_init_next_targets_and_shrinking_extensions() {
+        // Negative target on init.
+        let neg_init = "1 sort bitvec 1\n2 state 1 s\n3 zero 1\n4 init 1 -2 3\n";
+        assert!(from_btor2(&informal_ir::parse(neg_init).unwrap()).is_err());
+
+        // Non-state target on next.
+        let non_state_next = "1 sort bitvec 1\n2 input 1 i\n3 zero 1\n4 next 1 2 3\n";
+        assert!(from_btor2(&informal_ir::parse(non_state_next).unwrap()).is_err());
+
+        // Uext whose result sort is narrower than the operand.
+        let bad_uext = "1 sort bitvec 8\n2 sort bitvec 4\n3 input 1 x\n4 uext 2 3 0\n";
+        assert!(from_btor2(&informal_ir::parse(bad_uext).unwrap()).is_err());
     }
 }

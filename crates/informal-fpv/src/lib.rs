@@ -7,6 +7,8 @@
 //! `informal-compat` and the `informal-app-*` crates; this crate re-exports
 //! each of them at its `informal_fpv::` path and holds the shell worker.
 
+#![warn(missing_docs)]
+
 pub mod worker;
 
 pub use informal_app_conn::conn;

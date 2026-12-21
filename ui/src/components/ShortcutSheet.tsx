@@ -52,6 +52,7 @@ const GUIDE_GROUPS: GuideGroup[] = [
   },
 ];
 
+/** Modal reference sheet listing all workbench keyboard shortcuts. */
 export function ShortcutSheet({
   open,
   onClose,

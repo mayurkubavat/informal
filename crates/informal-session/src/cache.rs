@@ -19,16 +19,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static CACHE_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
+/// Access policy for the on-disk content-addressed proof cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CacheMode {
+    /// Read existing entries and write newly proved entries.
     #[default]
     ReadWrite,
+    /// Read existing entries without writing new ones.
     ReadOnly,
+    /// Skip cache reads and overwrite/populate cache entries on proof completion.
     WriteOnly,
 }
 
 impl CacheMode {
+    /// Parses a CLI cache mode string (`read_write`/`rw`, `read_only`/`ro`, `write_only`/`wo`).
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "read_write" | "rw" | "readwrite" => Some(Self::ReadWrite),
@@ -38,6 +43,7 @@ impl CacheMode {
         }
     }
 
+    /// Returns the canonical snake_case name of this cache mode.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ReadWrite => "read_write",
@@ -46,28 +52,40 @@ impl CacheMode {
         }
     }
 
+    /// Returns true if cache lookups are allowed in this mode.
     pub fn can_read(self) -> bool {
         matches!(self, Self::ReadWrite | Self::ReadOnly)
     }
 
+    /// Returns true if cache writes are allowed in this mode.
     pub fn can_write(self) -> bool {
         matches!(self, Self::ReadWrite | Self::WriteOnly)
     }
 }
 
+/// Serialized JSON payload stored for one cached definitive proof verdict.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry {
+    /// Cache schema version.
     pub version: u32,
+    /// Property kind or Formal App namespace tag.
     pub kind: String,
+    /// Cached definitive status word (`proven` or `unreachable`).
     pub status: String,
+    /// Name of the engine that originally proved the target.
     pub engine: String,
+    /// Original wall-clock proof duration in milliseconds.
     pub orig_wall_ms: u64,
+    /// Optional proof depth or inductive frame bound from the original run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<u32>,
+    /// Optional depth classification (`"bound"`, `"inductive"`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_kind: Option<String>,
+    /// Optional inductive invariant clause count from the original proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invariant_clauses: Option<usize>,
+    /// Optional proof evidence summary string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
 }
@@ -230,6 +248,7 @@ fn cache_key_with_namespace(
     sha256_hex(canonical.as_bytes())
 }
 
+/// Looks up a cached FPV property proof in `dir` for content hash `key`.
 pub fn lookup(dir: &Path, key: &str, kind: Kind) -> Option<(Status, ProofStats)> {
     let path = entry_path(dir, key);
     let raw = std::fs::read_to_string(path).ok()?;
@@ -271,6 +290,7 @@ pub fn lookup(dir: &Path, key: &str, kind: Kind) -> Option<(Status, ProofStats)>
     Some((status, stats))
 }
 
+/// Stores a definitive FPV property proof in `dir` under content hash `key`.
 pub fn store(dir: &Path, key: &str, kind: Kind, status: &Status, stats: Option<&ProofStats>) {
     let (status_word, engine, ms) = match (status, kind) {
         (Status::Proven { engine, ms }, Kind::Assert) => ("proven", engine.as_str(), *ms),
@@ -296,6 +316,7 @@ pub fn store(dir: &Path, key: &str, kind: Kind, status: &Status, stats: Option<&
 
 /// Looks up a cached Formal App `Safe`/`Proven` proof by its tagged key,
 /// returning the original winning prover engine name on hit.
+/// Looks up a cached Formal App `Safe` proof in `dir` and returns the winning engine name.
 pub fn lookup_app(dir: &Path, key: &str) -> Option<String> {
     let path = entry_path(dir, key);
     let raw = std::fs::read_to_string(path).ok()?;
@@ -311,6 +332,7 @@ pub fn lookup_app(dir: &Path, key: &str) -> Option<String> {
 }
 
 /// Atomically stores a definitive Formal App `Safe`/`Proven` proof under `key`.
+/// Stores a definitive Formal App `Safe` proof entry in `dir` under `key`.
 pub fn store_app(dir: &Path, key: &str, tag: &str, engine: &str, wall_ms: u64) {
     if engine.is_empty() || engine.starts_with("cache(") || engine == "elaboration" {
         return;
@@ -352,6 +374,7 @@ fn entry_path(dir: &Path, key: &str) -> PathBuf {
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 digest formatted as 64 lowercase hex digits.
+/// Computes a lowercase hexadecimal FIPS 180-4 SHA-256 digest of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,

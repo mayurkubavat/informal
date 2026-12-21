@@ -10,18 +10,29 @@
 use anyhow::{bail, Context, Result};
 use std::path::{Component, Path, PathBuf};
 
+/// Expected `schema` field value for v1 formal artifact bundles.
 pub const BUNDLE_SCHEMA_V1: &str = "svlang-informal-bundle/v1";
 
+/// Parsed manifest and resolved artifact paths for a compiled formal bundle.
 #[derive(Debug, Clone)]
 pub struct CompiledBundle {
+    /// Root directory containing `manifest.json` and bundle artifacts.
     pub dir: PathBuf,
+    /// Schema identifier string from `manifest.json`.
     pub schema: String,
+    /// Producer tool identifier string from `manifest.json`.
     pub producer: String,
+    /// Elaborated top module name.
     pub top: String,
+    /// Resolved path to the word-level Btor2 transition system.
     pub btor2_path: PathBuf,
+    /// Optional resolved path to the bit-level AIGER model.
     pub aiger_path: Option<PathBuf>,
+    /// Optional resolved path to the `.svkdb` snapshot.
     pub svkdb_path: Option<PathBuf>,
+    /// Optional parsed `power_intent.json` summary.
     pub power_intent: Option<serde_json::Value>,
+    /// Bundle model statistics object from `manifest.json`.
     pub stats: serde_json::Value,
 }
 

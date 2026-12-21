@@ -1,10 +1,12 @@
 //! Word-level Transition System (`Wts`), syntax-guided predicate mining,
-//! prophecy variables for unblasted arrays, and Bitwuzla frame encoding.
+//! and prophecy variable discovery for unblasted Btor2 arrays.
 
 #[cfg(informal_bitwuzla)]
-use crate::ffi::{build_sorts, const_bits, Bz, T};
+use crate::ffi::{collect_state_map, const_bits};
 #[cfg(informal_bitwuzla)]
-use informal_ir::{Line, Model, Op, Sort};
+use anyhow::{anyhow, bail};
+#[cfg(informal_bitwuzla)]
+use informal_ir::{Model, Op, Sort};
 #[cfg(informal_bitwuzla)]
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -182,27 +184,25 @@ impl Wts {
         for l in m.with_op(Op::State) {
             let sid = l
                 .sort
-                .ok_or_else(|| anyhow::anyhow!("state without sort"))?;
+                .ok_or_else(|| anyhow!("state {} without sort", l.id))?;
             match m.sort(sid) {
                 Some(Sort::BitVec(w)) => bv_states.push((l.id, w)),
                 Some(Sort::Array { index, element }) => arr_states.push((l.id, index, element)),
-                None => anyhow::bail!("unknown sort {sid}"),
+                None => bail!("unknown sort {sid}"),
             }
         }
-        let init: HashMap<u32, i64> = m
-            .with_op(Op::Init)
-            .map(|l| (l.args[0] as u32, l.args[1]))
-            .collect();
-        let next: HashMap<u32, i64> = m
-            .with_op(Op::Next)
-            .map(|l| (l.args[0] as u32, l.args[1]))
-            .collect();
+        let init = collect_state_map(m, Op::Init)?;
+        let next = collect_state_map(m, Op::Next)?;
 
         let input_deps = collect_deps(m);
-        let bad_roots: Vec<u32> = m
-            .with_op(Op::Bad)
-            .map(|l| l.args[0].unsigned_abs() as u32)
-            .collect();
+        let mut bad_roots = Vec::new();
+        for l in m.with_op(Op::Bad) {
+            let arg = *l
+                .args
+                .first()
+                .ok_or_else(|| anyhow!("bad line {} missing operand", l.id))?;
+            bad_roots.push(arg.unsigned_abs() as u32);
+        }
         let bad_cone = cone_of(m, &bad_roots);
 
         // 1. Seed prophecy variables for every distinct array read index in `Bad`'s cone
@@ -211,17 +211,18 @@ impl Wts {
         let mut bound_idx_nodes: HashSet<i64> = HashSet::new();
         for l in m.lines() {
             if l.op == Op::Read && bad_cone.contains(&l.id) && prophecies.len() < 4 {
-                let idx_arg = l.args[1];
-                let idx_id = idx_arg.unsigned_abs() as u32;
-                let has_inp = input_deps.get(&idx_id).is_some_and(|d| !d.is_empty());
-                if has_inp && bound_idx_nodes.insert(idx_arg) {
-                    if let Some(sid) = m.line(idx_id).and_then(|il| il.sort) {
-                        if let Some(w) = m.width(sid) {
-                            prophecies.push(Prophecy {
-                                sort_id: sid,
-                                width: w,
-                                bind_node: Some(idx_arg),
-                            });
+                if let Some(&idx_arg) = l.args.get(1) {
+                    let idx_id = idx_arg.unsigned_abs() as u32;
+                    let has_inp = input_deps.get(&idx_id).is_some_and(|d| !d.is_empty());
+                    if has_inp && bound_idx_nodes.insert(idx_arg) {
+                        if let Some(sid) = m.line(idx_id).and_then(|il| il.sort) {
+                            if let Some(w) = m.width(sid) {
+                                prophecies.push(Prophecy {
+                                    sort_id: sid,
+                                    width: w,
+                                    bind_node: Some(idx_arg),
+                                });
+                            }
                         }
                     }
                 }
@@ -266,12 +267,14 @@ impl Wts {
 
             // `ite` condition is an important control predicate.
             if l.op == Op::Ite {
-                let cond_id = l.args[0].unsigned_abs() as u32;
-                if input_deps.get(&cond_id).is_none_or(|d| d.is_empty()) {
-                    add_atom(Atom::Syntax {
-                        node: cond_id,
-                        subst: None,
-                    });
+                if let Some(&cond_arg) = l.args.first() {
+                    let cond_id = cond_arg.unsigned_abs() as u32;
+                    if input_deps.get(&cond_id).is_none_or(|d| d.is_empty()) {
+                        add_atom(Atom::Syntax {
+                            node: cond_id,
+                            subst: None,
+                        });
+                    }
                 }
             }
 
@@ -286,14 +289,15 @@ impl Wts {
                     // whose sort matches a prophecy variable (e.g. `waddr < 16` -> `p0 < 16`,
                     // `read(mem, raddr) != 0` -> `read(mem, p0) != 0`)!
                     if d.len() == 1 {
-                        let only_inp = *d.iter().next().unwrap();
-                        if let Some(inp_sort) = m.line(only_inp).and_then(|il| il.sort) {
-                            for (p_idx, p) in prophecies.iter().enumerate() {
-                                if p.sort_id == inp_sort {
-                                    add_atom(Atom::Syntax {
-                                        node: l.id,
-                                        subst: Some((only_inp, p_idx)),
-                                    });
+                        if let Some(&only_inp) = d.iter().next() {
+                            if let Some(inp_sort) = m.line(only_inp).and_then(|il| il.sort) {
+                                for (p_idx, p) in prophecies.iter().enumerate() {
+                                    if p.sort_id == inp_sort {
+                                        add_atom(Atom::Syntax {
+                                            node: l.id,
+                                            subst: Some((only_inp, p_idx)),
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -311,14 +315,15 @@ impl Wts {
                         subst: None,
                     });
                 } else if d.len() == 1 {
-                    let only_inp = *d.iter().next().unwrap();
-                    if let Some(inp_sort) = m.line(only_inp).and_then(|il| il.sort) {
-                        for (p_idx, p) in prophecies.iter().enumerate() {
-                            if p.sort_id == inp_sort {
-                                add_atom(Atom::Syntax {
-                                    node: br,
-                                    subst: Some((only_inp, p_idx)),
-                                });
+                    if let Some(&only_inp) = d.iter().next() {
+                        if let Some(inp_sort) = m.line(only_inp).and_then(|il| il.sort) {
+                            for (p_idx, p) in prophecies.iter().enumerate() {
+                                if p.sort_id == inp_sort {
+                                    add_atom(Atom::Syntax {
+                                        node: br,
+                                        subst: Some((only_inp, p_idx)),
+                                    });
+                                }
                             }
                         }
                     }
@@ -413,335 +418,4 @@ impl Wts {
             syntax_atoms: atoms_set.into_iter().collect(),
         })
     }
-}
-
-/// One frame's encoded Bitwuzla terms (`nodes`, `prophecies`, `constraints`, `bad`, `bad_p`).
-#[cfg(informal_bitwuzla)]
-pub(crate) struct FrameEnv {
-    pub(crate) sorts: HashMap<u32, i32>,
-    pub(crate) nodes: HashMap<u32, T>,
-    pub(crate) prophecies: Vec<T>,
-    pub(crate) bad_p: T,
-    atom_cache: HashMap<Atom, T>,
-}
-
-#[cfg(informal_bitwuzla)]
-impl FrameEnv {
-    /// Encode one frame of `m` in `bz`.
-    /// - If `state_override` is `Some`, uses those pre-built terms for `Op::State`
-    ///   (e.g. next-state expressions from frame 0). Otherwise allocates fresh state constants.
-    /// - If `prophecy_override` is `Some`, reuses those terms for prophecies (`p' = p`).
-    pub(crate) fn encode(
-        m: &Model,
-        wts: &Wts,
-        bz: &Bz,
-        sorts: &HashMap<u32, i32>,
-        state_override: Option<&HashMap<u32, T>>,
-        prophecy_override: Option<&[T]>,
-        tag: &str,
-    ) -> anyhow::Result<Self> {
-        let mut nodes: HashMap<u32, T> = HashMap::new();
-        for l in m.lines() {
-            let t = encode_line(m, bz, sorts, &nodes, state_override, l, tag)?;
-            if let Some(t) = t {
-                nodes.insert(l.id, t);
-            }
-        }
-
-        let prophecies: Vec<T> = match prophecy_override {
-            Some(ps) => ps.to_vec(),
-            None => wts
-                .prophecies
-                .iter()
-                .enumerate()
-                .map(|(idx, p)| bz.konst(sorts[&p.sort_id], &format!("_p{idx}_{tag}")))
-                .collect::<anyhow::Result<Vec<_>>>()?,
-        };
-
-        let bads: Vec<T> = m
-            .with_op(Op::Bad)
-            .map(|l| eval_signed(bz, &nodes, l.args[0]))
-            .collect::<anyhow::Result<_>>()?;
-        let mut bad = bads[0];
-        for &b in &bads[1..] {
-            bad = bz.op("or", &[bad, b], 0, 0)?;
-        }
-
-        let mut bad_p = bad;
-        for (p, &pt) in wts.prophecies.iter().zip(&prophecies) {
-            if let Some(bind) = p.bind_node {
-                let idx_t = eval_signed(bz, &nodes, bind)?;
-                let eq = bz.op("eq", &[pt, idx_t], 0, 0)?;
-                bad_p = bz.op("and", &[bad_p, eq], 0, 0)?;
-            }
-        }
-
-        Ok(FrameEnv {
-            sorts: sorts.clone(),
-            nodes,
-            prophecies,
-            bad_p,
-            atom_cache: HashMap::new(),
-        })
-    }
-
-    /// Assert `Init(s)` on this frame.
-    pub(crate) fn assert_init(&self, m: &Model, wts: &Wts, bz: &Bz) -> anyhow::Result<()> {
-        for (&s, &v) in &wts.init {
-            let st = self.nodes[&s];
-            let mut val = eval_signed(bz, &self.nodes, v)?;
-            let ss = m.line(s).and_then(|l| l.sort).unwrap();
-            if matches!(m.sort(ss), Some(Sort::Array { .. }))
-                && m.line(v.unsigned_abs() as u32)
-                    .and_then(|l| l.sort)
-                    .is_some_and(|vs| m.width(vs).is_some())
-            {
-                val = bz.const_array(self.sorts[&ss], val)?;
-            }
-            let eq = bz.op("eq", &[st, val], 0, 0)?;
-            bz.assert(eq)?;
-        }
-        Ok(())
-    }
-
-    /// Assert all `Constraint` lines on this frame.
-    pub(crate) fn assert_constraints(&self, m: &Model, bz: &Bz) -> anyhow::Result<()> {
-        for l in m.with_op(Op::Constraint) {
-            bz.assert(eval_signed(bz, &self.nodes, l.args[0])?)?;
-        }
-        Ok(())
-    }
-
-    /// Compute the next-state term map `{ state_id -> next_term }` from this frame.
-    pub(crate) fn next_state_terms(
-        &self,
-        m: &Model,
-        wts: &Wts,
-        bz: &Bz,
-        tag: &str,
-    ) -> anyhow::Result<HashMap<u32, T>> {
-        let mut out = HashMap::new();
-        for l in m.with_op(Op::State) {
-            let t = match wts.next.get(&l.id) {
-                Some(&n) => eval_signed(bz, &self.nodes, n)?,
-                None => bz.konst(
-                    self.sorts[&l.sort.unwrap()],
-                    &format!("_free_{}_{tag}", l.id),
-                )?,
-            };
-            out.insert(l.id, t);
-        }
-        Ok(out)
-    }
-
-    /// Encode a [`TermRef`] in this frame.
-    fn encode_term_ref(&self, bz: &Bz, tr: &TermRef) -> anyhow::Result<T> {
-        match tr {
-            TermRef::State(id) => Ok(self.nodes[id]),
-            TermRef::Prophecy(p) => Ok(self.prophecies[*p]),
-            TermRef::ArrayRead { arr_id, p_idx } => {
-                bz.op("read", &[self.nodes[arr_id], self.prophecies[*p_idx]], 0, 0)
-            }
-        }
-    }
-
-    /// Encode an [`Atom`] as a `bv1` Bitwuzla term in this frame (cached).
-    pub(crate) fn encode_atom(&mut self, m: &Model, bz: &Bz, atom: &Atom) -> anyhow::Result<T> {
-        if let Some(&t) = self.atom_cache.get(atom) {
-            return Ok(t);
-        }
-        let t = match atom {
-            Atom::Syntax { node, subst: None } => self.nodes[node],
-            Atom::Syntax {
-                node,
-                subst: Some((from_id, p_idx)),
-            } => {
-                let mut memo: HashMap<u32, T> = HashMap::new();
-                memo.insert(*from_id, self.prophecies[*p_idx]);
-                eval_with_subst(m, bz, &self.sorts, &self.nodes, *node, &mut memo)?
-            }
-            Atom::StateEqConst { state_id, bits } => {
-                let s = self.nodes[state_id];
-                let sid = m.line(*state_id).and_then(|l| l.sort).unwrap();
-                let val = bz.value(self.sorts[&sid], bits)?;
-                bz.op("eq", &[s, val], 0, 0)?
-            }
-            Atom::ArrayReadEqConst {
-                arr_id,
-                p_idx,
-                bits,
-            } => {
-                let r = bz.op("read", &[self.nodes[arr_id], self.prophecies[*p_idx]], 0, 0)?;
-                let sid = m.line(*arr_id).and_then(|l| l.sort).unwrap();
-                let elem_sort = match m.sort(sid) {
-                    Some(Sort::Array { element, .. }) => element,
-                    _ => anyhow::bail!("expected array sort"),
-                };
-                let val = bz.value(self.sorts[&elem_sort], bits)?;
-                bz.op("eq", &[r, val], 0, 0)?
-            }
-            Atom::TermEq(a, b) => {
-                let ta = self.encode_term_ref(bz, a)?;
-                let tb = self.encode_term_ref(bz, b)?;
-                bz.op("eq", &[ta, tb], 0, 0)?
-            }
-        };
-        self.atom_cache.insert(atom.clone(), t);
-        Ok(t)
-    }
-
-    /// Encode a signed [`Lit`] as a `bv1` term.
-    pub(crate) fn encode_lit(&mut self, m: &Model, bz: &Bz, lit: &Lit) -> anyhow::Result<T> {
-        let a = self.encode_atom(m, bz, &lit.atom)?;
-        if lit.neg {
-            bz.op("not", &[a], 0, 0)
-        } else {
-            Ok(a)
-        }
-    }
-
-    /// Encode the blocking clause `!cube = \/_{l in cube} !l` as a `bv1` term.
-    pub(crate) fn encode_clause(&mut self, m: &Model, bz: &Bz, cube: &[Lit]) -> anyhow::Result<T> {
-        assert!(!cube.is_empty(), "empty cube");
-        let mut acc = self.encode_lit(m, bz, &cube[0].clone().not())?;
-        for l in &cube[1..] {
-            let nl = self.encode_lit(m, bz, &l.clone().not())?;
-            acc = bz.op("or", &[acc, nl], 0, 0)?;
-        }
-        Ok(acc)
-    }
-}
-
-#[cfg(informal_bitwuzla)]
-fn eval_signed(bz: &Bz, nodes: &HashMap<u32, T>, a: i64) -> anyhow::Result<T> {
-    let t = *nodes
-        .get(&(a.unsigned_abs() as u32))
-        .ok_or_else(|| anyhow::anyhow!("node {} used before definition", a.abs()))?;
-    if a < 0 {
-        bz.op("not", &[t], 0, 0)
-    } else {
-        Ok(t)
-    }
-}
-
-#[cfg(informal_bitwuzla)]
-fn encode_line(
-    m: &Model,
-    bz: &Bz,
-    sorts: &HashMap<u32, i32>,
-    nodes: &HashMap<u32, T>,
-    state_override: Option<&HashMap<u32, T>>,
-    l: &Line,
-    tag: &str,
-) -> anyhow::Result<Option<T>> {
-    let sort = l.sort.map(|s| sorts[&s]);
-    let width = l.sort.and_then(|s| m.width(s));
-    let t = match l.op {
-        Op::State => {
-            if let Some(ov) = state_override {
-                ov[&l.id]
-            } else {
-                let nm = l.symbol.as_deref().unwrap_or("");
-                bz.konst(sort.unwrap(), &format!("{nm}_{tag}"))?
-            }
-        }
-        Op::Input => {
-            let nm = l.symbol.as_deref().unwrap_or("");
-            bz.konst(sort.unwrap(), &format!("{nm}_{tag}"))?
-        }
-        Op::Zero | Op::One | Op::Ones | Op::Const | Op::Constd | Op::Consth => {
-            bz.value(sort.unwrap(), &const_bits(l, width.unwrap())?)?
-        }
-        Op::Sext | Op::Uext => bz.op(
-            l.op.name(),
-            &[eval_signed(bz, nodes, l.args[0])?],
-            l.nums[0].parse()?,
-            0,
-        )?,
-        Op::Slice => bz.op(
-            "slice",
-            &[eval_signed(bz, nodes, l.args[0])?],
-            l.nums[0].parse()?,
-            l.nums[1].parse()?,
-        )?,
-        Op::Init | Op::Next | Op::Bad | Op::Constraint | Op::Output | Op::Fair | Op::Justice => {
-            return Ok(None)
-        }
-        op => {
-            let args = l
-                .args
-                .iter()
-                .map(|&a| eval_signed(bz, nodes, a))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            bz.op(op.name(), &args, 0, 0)?
-        }
-    };
-    Ok(Some(t))
-}
-
-#[cfg(informal_bitwuzla)]
-fn eval_with_subst(
-    m: &Model,
-    bz: &Bz,
-    sorts: &HashMap<u32, i32>,
-    base_nodes: &HashMap<u32, T>,
-    id: u32,
-    memo: &mut HashMap<u32, T>,
-) -> anyhow::Result<T> {
-    if let Some(&t) = memo.get(&id) {
-        return Ok(t);
-    }
-    let l = m
-        .line(id)
-        .ok_or_else(|| anyhow::anyhow!("missing node {id}"))?;
-    let t = match l.op {
-        Op::State
-        | Op::Input
-        | Op::Zero
-        | Op::One
-        | Op::Ones
-        | Op::Const
-        | Op::Constd
-        | Op::Consth => base_nodes[&id],
-        Op::Sext | Op::Uext => {
-            let a0 = eval_signed_subst(m, bz, sorts, base_nodes, l.args[0], memo)?;
-            bz.op(l.op.name(), &[a0], l.nums[0].parse()?, 0)?
-        }
-        Op::Slice => {
-            let a0 = eval_signed_subst(m, bz, sorts, base_nodes, l.args[0], memo)?;
-            bz.op("slice", &[a0], l.nums[0].parse()?, l.nums[1].parse()?)?
-        }
-        op => {
-            let args = l
-                .args
-                .iter()
-                .map(|&a| eval_signed_subst(m, bz, sorts, base_nodes, a, memo))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            bz.op(op.name(), &args, 0, 0)?
-        }
-    };
-    memo.insert(id, t);
-    Ok(t)
-}
-
-#[cfg(informal_bitwuzla)]
-fn eval_signed_subst(
-    m: &Model,
-    bz: &Bz,
-    sorts: &HashMap<u32, i32>,
-    base_nodes: &HashMap<u32, T>,
-    a: i64,
-    memo: &mut HashMap<u32, T>,
-) -> anyhow::Result<T> {
-    let t = eval_with_subst(m, bz, sorts, base_nodes, a.unsigned_abs() as u32, memo)?;
-    if a < 0 {
-        bz.op("not", &[t], 0, 0)
-    } else {
-        Ok(t)
-    }
-}
-
-#[cfg(informal_bitwuzla)]
-pub(crate) fn fresh_sorts(m: &Model, bz: &Bz) -> anyhow::Result<HashMap<u32, i32>> {
-    build_sorts(m, bz)
 }

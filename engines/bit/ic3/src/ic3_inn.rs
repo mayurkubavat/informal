@@ -23,8 +23,15 @@ const MAX_INN_MODEL_ANDS: usize = 65_536;
 
 /// Outcome of `IC3-INN` on a prepared AIG.
 pub enum InnOutcome {
+    /// Proved safe; carries blocked cubes over latches and promoted internal
+    /// pure-state AND nodes.
     Safe(Vec<ic3::Cube>),
-    Unsafe { depth: u32 },
+    /// Found a counterexample at the reported step `depth`.
+    Unsafe {
+        /// Counterexample depth on the prepared model.
+        depth: u32,
+    },
+    /// Aborted due to timeout, cancellation, memory limit, or unsupported model.
     Aborted(String),
 }
 
@@ -219,29 +226,82 @@ fn build_inn_model(g: &Aig, max_inn: usize) -> InnModel {
     (aug, inn_signals, extra_frozen)
 }
 
+/// Iteratively build the next-state cone of pure-state node `root` in `aug`.
+///
+/// Uses an explicit post-order stack so deep combinational AND chains never
+/// overflow the call stack.
 fn eval_cone_at_next(
     g: &Aig,
     aug: &mut Aig,
     latch_idx: &[Option<usize>],
-    v: usize,
+    root: usize,
     memo: &mut HashMap<usize, Lit>,
 ) -> Lit {
-    if let Some(&l) = memo.get(&v) {
+    if let Some(&l) = memo.get(&root) {
         return l;
     }
-    let res = match g.nodes[v] {
-        Node::Const => FALSE,
-        Node::Input => unreachable!("pure_state node cannot depend on inputs"),
-        Node::Latch => {
-            let li = latch_idx[v].expect("latch idx");
-            g.latches[li].next
+    let mut stack: Vec<(usize, bool)> = vec![(root, false)];
+    while let Some((v, expanded)) = stack.pop() {
+        if memo.contains_key(&v) {
+            continue;
         }
-        Node::And(a, b) => {
-            let ma = eval_cone_at_next(g, aug, latch_idx, var(a) as usize, memo) ^ (a & 1);
-            let mb = eval_cone_at_next(g, aug, latch_idx, var(b) as usize, memo) ^ (b & 1);
-            aug.and(ma, mb)
+        match g.nodes[v] {
+            Node::Const => {
+                memo.insert(v, FALSE);
+            }
+            Node::Input => unreachable!("pure_state node cannot depend on inputs"),
+            Node::Latch => {
+                let li = latch_idx[v].expect("latch idx");
+                memo.insert(v, g.latches[li].next);
+            }
+            Node::And(a, b) => {
+                let va = var(a) as usize;
+                let vb = var(b) as usize;
+                if expanded {
+                    let ma = memo[&va] ^ (a & 1);
+                    let mb = memo[&vb] ^ (b & 1);
+                    let res = aug.and(ma, mb);
+                    memo.insert(v, res);
+                } else {
+                    stack.push((v, true));
+                    if !memo.contains_key(&vb) {
+                        stack.push((vb, false));
+                    }
+                    if !memo.contains_key(&va) {
+                        stack.push((va, false));
+                    }
+                }
+            }
         }
-    };
-    memo.insert(v, res);
-    res
+    }
+    memo[&root]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eval_cone_at_next_handles_deep_chain_without_stack_overflow() {
+        let mut g = Aig::new();
+        let a = g.latch(Init::Zero);
+        let b = g.latch(Init::One);
+        g.set_next(a, b);
+        g.set_next(b, a);
+        let mut cur = a;
+        for i in 0..20_000usize {
+            let other = if i % 2 == 0 { b } else { informal_aig::neg(a) };
+            cur = g.and(cur, other);
+        }
+        g.bads.push(cur);
+
+        let mut aug = g.clone();
+        let mut latch_idx = vec![None; g.nodes.len()];
+        for (li, l) in g.latches.iter().enumerate() {
+            latch_idx[var(l.lit) as usize] = Some(li);
+        }
+        let mut memo = HashMap::new();
+        let nxt = eval_cone_at_next(&g, &mut aug, &latch_idx, var(cur) as usize, &mut memo);
+        assert!((var(nxt) as usize) < aug.nodes.len());
+    }
 }

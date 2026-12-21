@@ -13,7 +13,9 @@
 
 use informal_aig::{is_neg, neg, var, Aig, Init, Lit, Node, FALSE};
 use informal_bmc::cnf;
-use informal_bmc::{ic3, invariant, seed_from_hub, solver, Prepared, PreparedTrace};
+use informal_bmc::{
+    format_named_witness, ic3, invariant, seed_from_hub, solver, Prepared, PreparedTrace,
+};
 use informal_engine::{Progress, RunContext, Verdict};
 use informal_sat::Answer;
 use std::collections::HashMap;
@@ -21,12 +23,18 @@ use std::time::{Duration, Instant};
 
 /// Outcome of GLA-CEGAR on a prepared AIG.
 pub enum GlaOutcome {
+    /// Proved safe; carries blocked cubes mapped back to concrete latches.
     Safe(Vec<ic3::Cube>),
+    /// Confirmed concrete counterexample trace and named witness.
     Unsafe {
+        /// Counterexample depth on the prepared model.
         depth: usize,
+        /// Replayable concrete trace on the prepared model.
         trace: PreparedTrace,
+        /// Named witness in `informalw 1` format.
         witness: String,
     },
+    /// Aborted due to timeout, cancellation, memory limit, or unsupported model.
     Aborted(String),
 }
 
@@ -454,28 +462,4 @@ fn flit(frame: &[i32], l: Lit) -> i32 {
     } else {
         x
     }
-}
-
-pub(crate) fn format_named_witness(g: &Aig, init: &[bool], inputs: &[Vec<bool>]) -> String {
-    let bit = |b: bool| if b { '1' } else { '0' };
-    let d = inputs.len().saturating_sub(1);
-    let mut s = format!("informalw 1\ndepth {d}\ninit");
-    for (l, &val) in g.latches.iter().zip(init) {
-        if matches!(l.init, Init::Zero | Init::One) {
-            continue;
-        }
-        if let Some(name) = g.names.get(&var(l.lit)) {
-            s += &format!(" {name}={}", bit(val));
-        }
-    }
-    for (f, frame_in) in inputs.iter().enumerate() {
-        s += &format!("\n@{f}");
-        for (&i, &val) in g.inputs.iter().zip(frame_in) {
-            if let Some(name) = g.names.get(&var(i)) {
-                s += &format!(" {name}={}", bit(val));
-            }
-        }
-    }
-    s.push('\n');
-    s
 }

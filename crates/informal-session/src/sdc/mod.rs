@@ -15,112 +15,187 @@ use std::path::Path;
 
 use crate::session::{Clock, Kind, Session};
 
+/// Default SDC operating mode name (`"func"`).
 pub const DEFAULT_SDC_MODE: &str = "func";
 
+/// Primary clock definition parsed from SDC `create_clock`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SdcClock {
+    /// Clock name (`-name` or first target pin/port).
     pub name: String,
+    /// Clock period in nanoseconds.
     pub period_ns: f64,
+    /// Rising and falling edge times `(rise_ns, fall_ns)`.
     pub waveform: (f64, f64),
+    /// Target port or pin paths where the clock is defined.
     pub targets: Vec<String>,
+    /// True when `-add` was specified to coexist with other clocks on the target.
     pub add: bool,
+    /// SDC operating mode this clock belongs to.
     pub mode: String,
+    /// Originating SDC file path, if loaded from disk.
     pub source_file: Option<String>,
+    /// 1-based line number in the SDC file.
     pub line: usize,
 }
 
+/// Generated clock definition parsed from SDC `create_generated_clock`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SdcGeneratedClock {
+    /// Generated clock name.
     pub name: String,
+    /// Source pin or port (`-source`).
     pub source_pin: String,
+    /// Optional explicit master clock name (`-master_clock`).
     pub master_clock: Option<String>,
+    /// Optional integer frequency division factor (`-divide_by`).
     pub divide_by: Option<u32>,
+    /// Optional integer frequency multiplication factor (`-multiply_by`).
     pub multiply_by: Option<u32>,
+    /// True when `-invert` was specified.
     pub invert: bool,
+    /// Target pin or port paths driven by this generated clock.
     pub targets: Vec<String>,
+    /// SDC operating mode this clock belongs to.
     pub mode: String,
+    /// Originating SDC file path, if loaded from disk.
     pub source_file: Option<String>,
+    /// 1-based line number in the SDC file.
     pub line: usize,
 }
 
+/// Clock-domain relationship declared by SDC `set_clock_groups`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClockGroupKind {
+    /// Clocks have no fixed phase relationship (`-asynchronous`).
     Asynchronous,
+    /// Clocks are mutually exclusive logically (`-logically_exclusive`).
     LogicallyExclusive,
+    /// Clocks are mutually exclusive physically (`-physically_exclusive`).
     PhysicallyExclusive,
 }
 
+/// Clock-group declaration parsed from SDC `set_clock_groups`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SdcClockGroup {
+    /// Declared inter-group clock relationship.
     pub relation: ClockGroupKind,
+    /// List of clock-name groups declared by `-group`.
     pub groups: Vec<Vec<String>>,
+    /// SDC operating mode this declaration belongs to.
     pub mode: String,
+    /// Originating SDC file path, if loaded from disk.
     pub source_file: Option<String>,
+    /// 1-based line number in the SDC file.
     pub line: usize,
 }
 
+/// Boundary I/O delay parsed from SDC `set_input_delay` or `set_output_delay`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SdcIoDelay {
+    /// True for `set_input_delay`, false for `set_output_delay`.
     pub is_input: bool,
+    /// Reference clock name (`-clock`).
     pub clock: String,
+    /// Delay value in nanoseconds.
     pub delay_ns: f64,
+    /// True when `-max` applies.
     pub max: bool,
+    /// True when `-min` applies.
     pub min: bool,
+    /// Target port paths.
     pub targets: Vec<String>,
+    /// SDC operating mode this delay belongs to.
     pub mode: String,
+    /// Originating SDC file path, if loaded from disk.
     pub source_file: Option<String>,
+    /// 1-based line number in the SDC file.
     pub line: usize,
 }
 
+/// Timing exception kind parsed from SDC `set_false_path` or `set_multicycle_path`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TimingExceptionKind {
+    /// Paths ignored by timing analysis (`set_false_path`).
     FalsePath,
+    /// Multi-cycle timing path exception (`set_multicycle_path`).
     MulticyclePath {
+        /// Number of clock cycles allowed.
         cycles: u32,
+        /// Applies to setup checks (`-setup`).
         setup: bool,
+        /// Applies to hold checks (`-hold`).
         hold: bool,
+        /// Measured relative to launch clock (`-start`).
         start: bool,
+        /// Measured relative to capture clock (`-end`).
         end: bool,
     },
 }
 
+/// Timing exception record parsed from SDC `set_false_path` / `set_multicycle_path`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SdcTimingException {
+    /// False-path or multicycle-path variant and parameters.
     pub kind: TimingExceptionKind,
+    /// Launch points (`-from`).
     pub from: Vec<String>,
+    /// Intermediate pins/nets (`-through`).
     pub through: Vec<String>,
+    /// Capture points (`-to`).
     pub to: Vec<String>,
+    /// SDC operating mode this exception belongs to.
     pub mode: String,
+    /// Originating SDC file path, if loaded from disk.
     pub source_file: Option<String>,
+    /// 1-based line number in the SDC file.
     pub line: usize,
 }
 
+/// Constant logic constraint parsed from SDC `set_case_analysis`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SdcCaseAnalysis {
+    /// Forced constant bit value (`0` or `1`).
     pub value: u8,
+    /// Target port or pin paths constrained to [`Self::value`].
     pub targets: Vec<String>,
+    /// SDC operating mode this case analysis belongs to.
     pub mode: String,
+    /// Originating SDC file path, if loaded from disk.
     pub source_file: Option<String>,
+    /// 1-based line number in the SDC file.
     pub line: usize,
 }
 
+/// Complete set of SDC constraints collected for one operating mode (e.g. `func`, `scan`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SdcModeConstraints {
+    /// Operating mode name.
     pub mode: String,
+    /// SDC file paths loaded into this mode.
     pub files: Vec<String>,
+    /// Primary clocks declared in this mode.
     pub clocks: Vec<SdcClock>,
+    /// Generated clocks declared in this mode.
     pub generated_clocks: Vec<SdcGeneratedClock>,
+    /// Clock group relationships declared in this mode.
     pub clock_groups: Vec<SdcClockGroup>,
+    /// Input/output port delays declared in this mode.
     pub io_delays: Vec<SdcIoDelay>,
+    /// False-path and multicycle-path exceptions declared in this mode.
     pub exceptions: Vec<SdcTimingException>,
+    /// Case-analysis constant constraints declared in this mode.
     pub case_analyses: Vec<SdcCaseAnalysis>,
 }
 
+/// Multi-mode SDC constraint database stored on [`Session`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SdcState {
+    /// Currently active SDC mode name.
     pub active_mode: String,
+    /// Loaded constraints keyed by lowercase mode name.
     pub modes: BTreeMap<String, SdcModeConstraints>,
 }
 
@@ -134,10 +209,12 @@ impl Default for SdcState {
 }
 
 impl SdcState {
+    /// Returns the loaded constraints for `mode`, if present.
     pub fn mode_constraints(&self, mode: &str) -> Option<&SdcModeConstraints> {
         self.modes.get(mode)
     }
 
+    /// Returns the loaded constraints for [`Self::active_mode`], if present.
     pub fn active_constraints(&self) -> Option<&SdcModeConstraints> {
         self.modes.get(&self.active_mode)
     }

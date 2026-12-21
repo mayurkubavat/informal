@@ -17,7 +17,11 @@ use std::time::Instant;
 /// `bmc --step N`): far fewer calls on deep bugs, and the depth reported
 /// is the first bad frame of the model found, not always the shortest.
 pub struct Bmc {
+    /// Optional hard depth ceiling (overrides none; `CheckRequest::max_depth`
+    /// is used when `None`).
     pub max_depth: Option<usize>,
+    /// Number of frames unrolled per SAT query (`<= 1` checks one frame at a
+    /// time; `> 1` checks a window of `step` frames per SAT call).
     pub step: usize,
 }
 
@@ -149,33 +153,42 @@ impl Engine for Bmc {
     }
 }
 
-/// The solver's counterexample, frames 0..=d, by signal name: free initial
-/// latch values (`init`) and input values per frame (`@f`), for every input
-/// and latch the model names (Btor2 symbols survive bit-blasting,
-/// simplification and scorr as `name` or `name[i]`). Unnamed ones are left
-/// out. Format `informalw 1`, read by informal-fpv to build a VCD on the original
-/// model (docs/ui/trace-format.md). Export only: nothing here is searched.
-pub fn named_witness(g: &Aig, u: &Unroll, d: usize) -> String {
+/// Format a counterexample trace (`init` latch values and per-frame `inputs`)
+/// over `g` into the `informalw 1` named witness format, read by `informal-fpv`
+/// to build a VCD on the original model.
+///
+/// Only named non-constant initial latches and named primary inputs are emitted.
+pub fn format_named_witness(g: &Aig, init: &[bool], inputs: &[Vec<bool>]) -> String {
     let bit = |b: bool| if b { '1' } else { '0' };
+    let d = inputs.len().saturating_sub(1);
     let mut s = format!("informalw 1\ndepth {d}\ninit");
-    for l in &g.latches {
+    for (idx, l) in g.latches.iter().enumerate() {
         if matches!(l.init, informal_aig::Init::Zero | informal_aig::Init::One) {
             continue;
         }
         if let Some(name) = g.names.get(&informal_aig::var(l.lit)) {
-            s += &format!(" {name}={}", bit(u.sat.value(u.lit(0, l.lit))));
+            let v = init.get(idx).copied().unwrap_or(false);
+            s += &format!(" {name}={}", bit(v));
         }
     }
-    for f in 0..=d {
+    for (f, frame) in inputs.iter().enumerate() {
         s += &format!("\n@{f}");
-        for &i in &g.inputs {
+        for (idx, &i) in g.inputs.iter().enumerate() {
             if let Some(name) = g.names.get(&informal_aig::var(i)) {
-                s += &format!(" {name}={}", bit(u.sat.value(u.lit(f, i))));
+                let v = frame.get(idx).copied().unwrap_or(false);
+                s += &format!(" {name}={}", bit(v));
             }
         }
     }
     s.push('\n');
     s
+}
+
+/// The solver's counterexample, frames `0..=d`, formatted in `informalw 1` by
+/// signal name (see [`format_named_witness`]).
+pub fn named_witness(g: &Aig, u: &Unroll, d: usize) -> String {
+    let tr = PreparedTrace::from_unroll(g, u, d);
+    format_named_witness(g, &tr.init, &tr.inputs)
 }
 
 /// Simulate `g` with the inputs (and free initial latch values) of the

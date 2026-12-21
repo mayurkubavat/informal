@@ -10,7 +10,7 @@
 
 InFormal already implements ~31,000 LOC of native Rust formal engines, but two structural issues currently block clean external reuse, per-engine optimization, and paper-grade benchmarking:
 
-1. **Flat workspace + `informal-bmc` monolith:** All 30 crates live flat under `crates/`, mixing formal engines with Tcl, MCP, UPF, and Formal Apps. Meanwhile `crates/informal-bmc` (12,144 LOC) holds BMC, $k$-induction (`kind.rs`), core IC3 (`ic3.rs`, 2,650 LOC), `scorr.rs`, and TCB certification (`certify.rs`, `certificate.rs`), while `crates/informal-ic3` only holds GLA-CEGAR and IC3-INN.
+1. **Flat workspace + `informal-bmc` monolith (pre-`v0.3.0`):** Previously all 30 crates lived flat under `crates/`, mixing formal engines with Tcl, MCP, UPF, and Formal Apps. Meanwhile the monolithic `informal-bmc` crate (12,144 LOC) held BMC, $k$-induction (`kind.rs`), core IC3 (`ic3.rs`, 2,650 LOC), `scorr.rs`, and TCB certification (`certify.rs`, `certificate.rs`), while `informal-ic3` held GLA-CEGAR and IC3-INN. As of `v0.3.0`, the workspace is organized into **41 crates** (`17` under `crates/` and `24` under `engines/{core,bit,word,meta}/`).
 2. **RTL semantic erasure at lowering time:** Lowering SystemVerilog to raw `.btor2` or `.aig` strips generate-block symmetries, control-vs-datapath types, monotone reset/init phases, X-source/secret taint roots, and canonical hierarchical signal paths. Commercial bit-level solvers discard this structure; keeping it in a standardized, optional sidecar lets both InFormal's new engines and external researchers exploit RTL semantics without altering the TCB.
 
 ---
@@ -23,15 +23,14 @@ Move reusable solver crates into top-level `engines/{core,bit,word,meta}/<short>
 - **Paper & CLI IDs:** Bare short slugs (`bmc`, `kind`, `ic3`, `ic3-mt`, `gla`, `imc`, `fcar`, `bcar`, `bdd`, `klive`, `rlive`, `swarm`, `wbmc`, `wkind`, `ic3sa`, plus the new engines `pulse`, `taint`, `cone`, `repair`, `orbit`, `ic3-sim`, `phase`, `split`, `hotcut`, `polysec`). All existing `informal-*` CLI/Tcl IDs remain accepted as aliases.
 - **Per-engine directory contract:** Each engine crate ships `Cargo.toml` (depending only on `engines/core/*`), `README.md`, `DESIGN.md`, `BENCHMARKS.md`, `src/` (`<= 850` LOC/file), `tests/`, and `examples/`.
 
-### Decomposition of `crates/informal-bmc` (12,144 LOC)
+### Decomposition of the Legacy `informal-bmc` Monolith (12,144 LOC)
 
-| Extracted Crate | Target Path | Contents Moved From `crates/informal-bmc/src/` |
+| Extracted Crate | Target Path | Contents Moved From Legacy `informal-bmc` |
 | :--- | :--- | :--- |
-| `informal-cert` | `engines/core/cert` | `certify.rs`, `certificate.rs`, `verify.rs`, `invariant.rs`, `store.rs` (split into `<= 850` LOC modules) |
+| `informal-cert` | `engines/core/cert` | `certify/`, `certificate/`, `verify.rs`, `invariant.rs`, `store.rs` (split into `<= 850` LOC modules) |
 | `informal-bmc` | `engines/bit/bmc` | `bmc.rs`, `unroll.rs`, `cnf.rs`, `prep.rs`, `deadend.rs`, `scorr.rs` (or `scorr` into `informal-aig`) |
 | `informal-kind` | `engines/bit/kind` | `kind.rs`, `mine.rs`, IC3-assisted $k$-induction (`kind-inv`) |
-| `informal-ic3` | `engines/bit/ic3` | Core `ic3.rs` (split into `frames.rs`, `generalize.rs`, `propagate.rs`, `mt.rs` `<= 850` LOC each), `ic3_engine.rs`, `hub.rs` |
-| `informal-gla` | `engines/bit/gla` | Former `crates/informal-ic3/src/{gla.rs,ic3_inn.rs}` |
+| `informal-ic3` | `engines/bit/ic3` | Core `ic3.rs`, `ic3_engine.rs`, `hub.rs`, GLA-CEGAR (`gla.rs`), and `ic3_inn.rs` |
 
 ---
 

@@ -24,7 +24,7 @@ use std::collections::HashMap;
 /// A clause over AIG literals of the loaded model's latches.
 pub type Clause = Vec<Lit>;
 
-/// In an invariant of a clock-folded model ([`check_folded`]): the literal
+/// In an invariant of a clock-folded model ([`super::check_folded`]): the literal
 /// "the constraints held in the half-step before this state" (the fold's
 /// `ok` latch, which the loaded model does not have). `OK ^ 1` negates it.
 pub const OK: Lit = u32::MAX - 1;
@@ -88,14 +88,15 @@ pub fn lift_reps(
     lift_extra(orig, map, prepared, lemmas, None)
 }
 
-/// [`lift_reps`] with one more prepared literal and what it stands for.
-fn lift_extra(
+/// Build the prepared-latch representative map (`prepared_var -> loaded_lit`) and
+/// preprocessing invariant clauses (constant latches and merged latch equalities)
+/// shared by [`lift_extra`] and [`lift_circuit`].
+fn lift_latch_map(
     orig: &Aig,
     map: &LatchMap,
     prepared: &Aig,
-    lemmas: &[Vec<Lit>],
     extra: Option<(Lit, Lit)>,
-) -> Result<(Vec<Clause>, Vec<Lit>), String> {
+) -> Result<(HashMap<u32, Lit>, Vec<Clause>), String> {
     if map.len() != orig.latches.len() {
         return Err(format!(
             "latch map has {} entries for {} latches",
@@ -135,6 +136,18 @@ fn lift_extra(
             }
         }
     }
+    Ok((rep, inv))
+}
+
+/// [`lift_reps`] with one more prepared literal and what it stands for.
+fn lift_extra(
+    orig: &Aig,
+    map: &LatchMap,
+    prepared: &Aig,
+    lemmas: &[Vec<Lit>],
+    extra: Option<(Lit, Lit)>,
+) -> Result<(Vec<Clause>, Vec<Lit>), String> {
+    let (rep, mut inv) = lift_latch_map(orig, map, prepared, extra)?;
     for cube in lemmas {
         let mut c = Vec::with_capacity(cube.len());
         for &l in cube {
@@ -167,131 +180,89 @@ pub fn lift_circuit(
     lemmas: &[Vec<Lit>],
     ok: Option<Lit>,
 ) -> Result<LiftedCircuit, String> {
-    if map.len() != orig.latches.len() {
-        return Err(format!(
-            "latch map has {} entries for {} latches",
-            map.len(),
-            orig.latches.len()
-        ));
-    }
-    let prepared_latch: std::collections::HashSet<u32> =
-        prepared.latches.iter().map(|l| var(l.lit)).collect();
-    let mut rep: HashMap<u32, Lit> = HashMap::new();
-    if let Some(p) = ok.filter(|&l| l != TRUE && l != FALSE) {
-        rep.insert(var(p), OK ^ (p & 1));
-    }
-    let mut inv = Vec::new();
-    for (l, m) in orig.latches.iter().zip(map) {
-        let Some(m) = *m else { continue };
-        let x = l.lit;
-        if m == FALSE {
-            inv.push(vec![x ^ 1]);
-        } else if m == TRUE {
-            inv.push(vec![x]);
-        } else {
-            if !prepared_latch.contains(&var(m)) {
-                return Err(format!("latch map points at non-latch literal {m}"));
-            }
-            let x = x ^ (m & 1);
-            match rep.get(&var(m)) {
-                None => {
-                    rep.insert(var(m), x);
-                }
-                Some(&y) => {
-                    inv.push(vec![x ^ 1, y]);
-                    inv.push(vec![x, y ^ 1]);
-                }
-            }
-        }
-    }
+    let extra = ok.filter(|&l| l != TRUE && l != FALSE).map(|l| (l, OK));
+    let (rep, mut inv) = lift_latch_map(orig, map, prepared, extra)?;
 
     let base_vars = orig.nodes.len();
     let mut aux_ands: Vec<(Lit, Lit)> = Vec::new();
     let mut node_map: HashMap<u32, Lit> = HashMap::new();
     let mut memo_and: HashMap<(Lit, Lit), Lit> = HashMap::new();
+    let mut work: Vec<(u32, bool)> = Vec::new();
 
-    fn map_node(
-        v: u32,
-        prepared: &Aig,
-        rep: &HashMap<u32, Lit>,
-        base_vars: usize,
-        aux_ands: &mut Vec<(Lit, Lit)>,
-        node_map: &mut HashMap<u32, Lit>,
-        memo_and: &mut HashMap<(Lit, Lit), Lit>,
-    ) -> Result<Lit, String> {
-        if let Some(&mapped) = node_map.get(&v) {
+    // Iterative post-order traversal avoids call-stack overflow on deep AIGs.
+    let mut map_node_iter = |root: u32| -> Result<Lit, String> {
+        if let Some(&mapped) = node_map.get(&root) {
             return Ok(mapped);
         }
-        let node = *prepared
-            .nodes
-            .get(v as usize)
-            .ok_or_else(|| format!("lemma variable {v} out of range"))?;
-        let res = match node {
-            Node::Const => FALSE,
-            Node::Input => {
-                return Err(format!(
-                    "internal-signal lemma depends on primary input variable {v}"
-                ))
+        work.clear();
+        work.push((root, false));
+        while let Some((v, expanded)) = work.pop() {
+            if node_map.contains_key(&v) {
+                continue;
             }
-            Node::Latch => *rep.get(&v).ok_or_else(|| {
-                format!("lemma latch variable {v} is not mapped to the loaded model")
-            })?,
-            Node::And(a, b) => {
-                let ma = map_node(
-                    var(a),
-                    prepared,
-                    rep,
-                    base_vars,
-                    aux_ands,
-                    node_map,
-                    memo_and,
-                )? ^ (a & 1);
-                let mb = map_node(
-                    var(b),
-                    prepared,
-                    rep,
-                    base_vars,
-                    aux_ands,
-                    node_map,
-                    memo_and,
-                )? ^ (b & 1);
-                if ma == FALSE || mb == FALSE || ma == (mb ^ 1) {
-                    FALSE
-                } else if ma == TRUE {
-                    mb
-                } else if mb == TRUE || ma == mb {
-                    ma
-                } else {
-                    let key = if ma < mb { (ma, mb) } else { (mb, ma) };
-                    if let Some(&cached) = memo_and.get(&key) {
-                        cached
-                    } else {
-                        let idx = base_vars + aux_ands.len();
-                        aux_ands.push(key);
-                        let lit = 2 * idx as Lit;
-                        memo_and.insert(key, lit);
-                        lit
+            let node = *prepared
+                .nodes
+                .get(v as usize)
+                .ok_or_else(|| format!("lemma variable {v} out of range"))?;
+            match node {
+                Node::Const => {
+                    node_map.insert(v, FALSE);
+                }
+                Node::Input => {
+                    return Err(format!(
+                        "internal-signal lemma depends on primary input variable {v}"
+                    ));
+                }
+                Node::Latch => {
+                    let lit = *rep.get(&v).ok_or_else(|| {
+                        format!("lemma latch variable {v} is not mapped to the loaded model")
+                    })?;
+                    node_map.insert(v, lit);
+                }
+                Node::And(a, b) if !expanded => {
+                    work.push((v, true));
+                    let va = var(a);
+                    let vb = var(b);
+                    if !node_map.contains_key(&vb) {
+                        work.push((vb, false));
+                    }
+                    if !node_map.contains_key(&va) {
+                        work.push((va, false));
                     }
                 }
+                Node::And(a, b) => {
+                    let ma = node_map[&var(a)] ^ (a & 1);
+                    let mb = node_map[&var(b)] ^ (b & 1);
+                    let res = if ma == FALSE || mb == FALSE || ma == (mb ^ 1) {
+                        FALSE
+                    } else if ma == TRUE {
+                        mb
+                    } else if mb == TRUE || ma == mb {
+                        ma
+                    } else {
+                        let key = if ma < mb { (ma, mb) } else { (mb, ma) };
+                        if let Some(&cached) = memo_and.get(&key) {
+                            cached
+                        } else {
+                            let idx = base_vars + aux_ands.len();
+                            aux_ands.push(key);
+                            let lit = 2 * idx as Lit;
+                            memo_and.insert(key, lit);
+                            lit
+                        }
+                    };
+                    node_map.insert(v, res);
+                }
             }
-        };
-        node_map.insert(v, res);
-        Ok(res)
-    }
+        }
+        Ok(node_map[&root])
+    };
 
     for cube in lemmas {
         let mut clause = Vec::with_capacity(cube.len());
         let mut tautology = false;
         for &l in cube {
-            let mapped = map_node(
-                var(l),
-                prepared,
-                &rep,
-                base_vars,
-                &mut aux_ands,
-                &mut node_map,
-                &mut memo_and,
-            )? ^ (l & 1);
+            let mapped = map_node_iter(var(l))? ^ (l & 1);
             let cl_lit = mapped ^ 1;
             if cl_lit == TRUE {
                 tautology = true;

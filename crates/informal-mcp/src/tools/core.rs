@@ -1,3 +1,6 @@
+//! Core session, property, design inspection, prove, proposal, proof-cache,
+//! and Tcl escape-hatch MCP tool definitions and schemas.
+
 use super::{b, list, n, obj, one_of, property, proposal, s, schema, summary, Tool, STATUS};
 use serde_json::json;
 

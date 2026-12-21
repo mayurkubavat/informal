@@ -37,18 +37,28 @@ pub struct PstWitness {
 /// Level-shifter voltage requirement between two supply sets across legal states.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LsRequirement {
+    /// No voltage shift is needed in any reachable state.
     None,
+    /// Source voltage can exceed sink voltage beyond tolerance (`HL`).
     HighToLow {
+        /// Reachable PST witness exhibiting the high-to-low crossing.
         witness: PstWitness,
     },
+    /// Sink voltage can exceed source voltage beyond tolerance (`LH`).
     LowToHigh {
+        /// Reachable PST witness exhibiting the low-to-high crossing.
         witness: PstWitness,
     },
+    /// Both high-to-low and low-to-high voltage crossings are reachable (`HL_LH`).
     Both {
+        /// Witness demonstrating a high-to-low voltage delta.
         hl_witness: PstWitness,
+        /// Witness demonstrating a low-to-high voltage delta.
         lh_witness: PstWitness,
     },
+    /// Voltage relationship could not be determined (e.g. `UNDETERMINED` or missing voltage specs).
     Undetermined {
+        /// Human-readable reason the requirement is undetermined.
         reason: String,
     },
 }
@@ -69,10 +79,15 @@ impl LsRequirement {
 /// Exported legal/illegal supply-state constraint over RTL `-logic_expr` signals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupplyLogicConstraint {
+    /// Scope-qualified target supply set name.
     pub supply_set: String,
+    /// Power state name on `supply_set`.
     pub state_name: String,
+    /// True if this state or combination is declared `-illegal`.
     pub is_illegal: bool,
+    /// Declared `SimState`, if specified.
     pub simstate: Option<SimState>,
+    /// Parsed `-logic_expr` AST gating this state, if any.
     pub logic_expr: Option<LogicConstraintAst>,
 }
 
@@ -121,10 +136,12 @@ impl PstSat {
         encode::build_pst_sat(resolved, tol_uv, width_provider)
     }
 
+    /// Returns diagnostics collected while encoding and validating the PST SAT model.
     pub fn diagnostics(&self) -> &[UpfDiag] {
         &self.diagnostics
     }
 
+    /// Returns true if at least one legal global power state assignment is satisfiable.
     pub fn is_state_space_consistent(&mut self) -> bool {
         self.consistent
     }

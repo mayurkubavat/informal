@@ -17,28 +17,48 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Execution options for [`run_app_target`].
 pub struct AppRunOpts<'a> {
+    /// Active engine portfolio available for scheduling.
     pub engines: &'a [Arc<dyn Engine>],
+    /// Whether the user supplied an explicit engine filter.
     pub explicit_filter: bool,
+    /// Per-target timeout budget.
     pub timeout: Duration,
+    /// Solver effort profile.
     pub effort: Effort,
+    /// Optional bounded-model-checking depth cap.
     pub max_depth: Option<u32>,
+    /// Optional cooperative [`LemmaHub`] shared across engines.
     pub lemma_hub: Option<Arc<LemmaHub>>,
+    /// Optional proof-cache namespace tag (e.g. `"sec"`, `"spv"`, `"lp_formal"`).
     pub cache_tag: Option<&'a str>,
+    /// Optional label used when exporting proof certificates.
     pub cert_label: Option<&'a str>,
+    /// Require the winning engine to produce a checkable proof certificate.
     pub require_cert: bool,
 }
 
+/// Outcome returned by [`run_app_target`].
 pub struct AppRunResult {
+    /// Final formal verdict (`Safe`, `Unsafe`, or `Unknown`).
     pub verdict: Verdict,
+    /// Name of the engine that decided the target, if any.
     pub winner_engine: Option<String>,
+    /// Raw witness text for counterexample replay when `verdict` is `Unsafe`.
     pub witness: Option<String>,
+    /// Proof or counterexample certificate returned by the winning engine.
     pub certificate: Option<Certificate>,
+    /// Wall-clock runtime in milliseconds.
     pub wall_ms: u64,
+    /// True when the verdict was satisfied from the content-addressed proof cache.
     pub cached: bool,
+    /// Full portfolio outcome when engines actually executed (not cached).
     pub outcome: Option<PortfolioOutcome>,
 }
 
+/// Runs a Formal App BTOR2 target through the staged engine portfolio with
+/// optional proof caching and certificate export.
 pub fn run_app_target(
     s: &Session,
     model_path: &Path,

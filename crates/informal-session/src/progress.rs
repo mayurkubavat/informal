@@ -16,12 +16,14 @@ use std::time::Instant;
 /// One property in a run, as the UI's property table shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PropProgress {
+    /// Fully qualified property name.
     pub name: String,
     /// "assert" or "cover", so a front end can list a property the session
     /// it last saw does not have yet (one added by the same script).
     pub kind: &'static str,
     /// "unprocessed" while queued, "running", then the final status word.
     pub status: &'static str,
+    /// Name of the winning or currently active engine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     /// Current k-bound while running; CEX / cover depth when finished.
@@ -30,8 +32,10 @@ pub struct PropProgress {
     /// Time so far while running; the engine's time when finished.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ms: Option<u128>,
+    /// Undetermined reason string when a property stopped or timed out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Error message when a property failed before or during proving.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Every portfolio engine's run once the property finished (the proof
@@ -40,30 +44,42 @@ pub struct PropProgress {
     pub engines: Vec<EngineRun>,
 }
 
+/// Lifecycle phase of a [`ProveProgress`] event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProgressKind {
+    /// Initial event emitted when a prove run begins.
     Start,
+    /// Incremental progress update emitted during the run.
     Update,
+    /// Final event emitted when all targets completed normally.
     Done,
+    /// Final event emitted when the run was interrupted by a stop request.
     Stopped,
 }
 
 /// Payload of the "prove-progress" event.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProveProgress {
+    /// Event kind (`start`, `update`, `done`, or `stopped`).
     pub kind: ProgressKind,
+    /// Total number of properties scheduled in this run.
     pub total: usize,
+    /// Number of properties that have reached a terminal status so far.
     pub done: usize,
+    /// Elapsed wall-clock time since the prove run started, in milliseconds.
     pub elapsed_ms: u128,
+    /// Optional orchestration phase label (e.g. `"sweep"`, `"converge"`, `"vacuity"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<&'static str>,
+    /// Per-property progress entries in run order.
     pub props: Vec<PropProgress>,
 }
 
 /// Where progress goes. Called from the shell thread and from engine
 /// progress threads, so implementations must be cheap and thread-safe.
 pub trait ProveSink: Send + Sync {
+    /// Receives a full [`ProveProgress`] snapshot on each lifecycle or heartbeat event.
     fn progress(&self, p: &ProveProgress);
     /// One console line (a finished property, or the stop notice).
     fn line(&self, _text: &str, _err: bool) {}
@@ -76,9 +92,13 @@ pub trait ProveSink: Send + Sync {
 /// Payload of the "engine-log" event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EngineLine {
+    /// Property name the engine is currently checking.
     pub prop: String,
+    /// Name of the engine that emitted the line.
     pub engine: String,
+    /// Raw output line text.
     pub text: String,
+    /// True when the line came from stderr rather than stdout.
     pub err: bool,
 }
 

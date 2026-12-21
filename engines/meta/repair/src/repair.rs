@@ -13,16 +13,22 @@ use std::collections::HashMap;
 /// Result of mapping path-keyed cubes onto a modified [`Aig`].
 #[derive(Debug, Clone)]
 pub struct RemapResult {
+    /// Cubes whose signals all resolved to latches in the target [`Aig`].
     pub mapped_cubes: Vec<Cube>,
+    /// Number of stored cubes dropped because at least one signal was absent or empty.
     pub dropped_missing_signal: usize,
 }
 
 /// Statistics describing how much of a prior invariant survived an RTL commit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepairStats {
+    /// Total cubes stored in the input [`SvInvariant`].
     pub total_stored: usize,
+    /// Cubes successfully remapped onto latches of the edited [`Aig`].
     pub mapped: usize,
+    /// Stored cubes dropped because a referenced latch signal no longer exists.
     pub dropped_missing_signal: usize,
+    /// Remapped cubes retained in the maximal inductive subset.
     pub retained_inductive: usize,
     /// Fraction of stored cubes that remained inductive on the edited RTL (`0.0..=1.0`).
     pub retention_ratio: f64,
@@ -35,6 +41,7 @@ pub struct RepairStats {
 pub struct RepairOutcome {
     /// Maximal inductive subset of mapped cubes (ready for `Ic3::assume_invariant`).
     pub retained_cubes: Vec<Cube>,
+    /// Retention and immediate-closure telemetry for the repair run.
     pub stats: RepairStats,
 }
 

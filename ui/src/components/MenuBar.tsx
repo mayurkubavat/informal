@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Logo } from "./Logo";
 
+/** Single entry or separator in a dropdown or context menu. */
 export type MenuItem =
   | { label: string; hint?: string; keys?: string; title?: string; onClick?: () => void; disabled?: boolean; checked?: boolean }
   | { sep: true };
+/** Top-level menu definition rendered by [`MenuBar`]. */
 export type MenuDef = { label: string; items: MenuItem[] };
 
+/** Desktop-style horizontal menu bar with keyboard navigation. */
 export function MenuBar({
   menus,
   macOverlay,

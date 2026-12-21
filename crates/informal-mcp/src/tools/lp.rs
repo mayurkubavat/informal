@@ -1,3 +1,6 @@
+//! Low-power IEEE 1801 UPF/CPF verification MCP tool definitions and schemas
+//! (`load_upf`, `check_lp`, and `lp_diagnose`).
+
 use super::{b, list, n, obj, one_of, s, schema, Tool};
 use serde_json::json;
 

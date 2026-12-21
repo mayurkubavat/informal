@@ -10,6 +10,7 @@ import ELK, { type ElkExtendedEdge, type ElkNode } from "elkjs/lib/elk.bundled.j
 import type { SchematicEdgeView, SchematicGraphView, SchematicNodeView } from "../backend";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import { resolveSvgPalette } from "../svgTheme";
+import { escapeXml } from "../utils";
 
 interface PositionedPort {
   id: string;
@@ -210,10 +211,7 @@ export async function computeElkLayout(graph: SchematicGraphView): Promise<LaidO
   };
 }
 
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
+/** Render a laid-out schematic graph to a standalone SVG string for export or capture. */
 export function renderSchematicSvg(
   laid: LaidOutSchematic,
   values: Record<string, string>,

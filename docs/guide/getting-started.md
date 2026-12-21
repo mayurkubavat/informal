@@ -97,7 +97,7 @@ Inside the shell, use the built-in `help` command:
 
 ```tcl
 informal[jg]> help                ;# categorized command list for active flavor
-informal[jg]> help -apps          ;# list all 7 Formal Apps
+informal[jg]> help -apps          ;# list all 8 Formal Apps
 informal[jg]> help prove          ;# options, equivalents, and examples for `prove`
 informal[jg]> help vcf::read_file ;# inspect another flavor's command
 ```

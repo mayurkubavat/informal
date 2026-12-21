@@ -23,12 +23,19 @@ pub(super) fn make_loc(file: u32, line: u32) -> svlang::Loc {
     }
 }
 
+/// Output of fast structural Verilog + Liberty elaboration.
 pub struct FastElabResult {
+    /// Resolved top-level module name.
     pub top: String,
+    /// Elaborated hierarchical pin-net [`StructuralGraph`].
     pub graph: StructuralGraph,
+    /// Lightweight [`Design`] summary populated alongside the graph.
     pub design: Design,
 }
 
+/// Elaborates parsed structural Verilog `modules` against `liberty` into a
+/// [`StructuralGraph`] and lightweight [`Design`] summary without invoking
+/// full behavioral compilation.
 pub fn elaborate_structural(
     files: Vec<String>,
     modules: &[ParsedModule],
@@ -105,8 +112,17 @@ pub fn elaborate_structural(
     };
 
     let top_mod = mod_map[top_name.as_str()];
-    let (top_cid, top_scope) =
-        elab.instantiate_module(top_mod, None, &top_name, &top_name, &top_name, "", true);
+    let (top_cid, top_scope) = elab.instantiate_module(
+        top_mod,
+        &InstPlacement {
+            parent: None,
+            inst_name: &top_name,
+            raw_name: &top_name,
+            dot_path: &top_name,
+            upf_path: "",
+            is_top: true,
+        },
+    );
     elab.graph.tops.push(top_cid);
 
     design.instances = elab.instances;
@@ -128,18 +144,50 @@ pub(super) struct ElabCtx<'a> {
     pub(super) signals: Vec<Signal>,
 }
 
+pub(super) struct ParentScope<'a> {
+    pub(super) cid: CellId,
+    pub(super) dot_path: &'a str,
+    pub(super) upf_path: &'a str,
+    pub(super) nets: &'a mut HashMap<String, NetSegId>,
+}
+
+pub(super) struct ChildInstPath<'a> {
+    pub(super) dot_path: &'a str,
+    pub(super) upf_path: &'a str,
+    pub(super) loc: svlang::Loc,
+}
+
+struct InstPlacement<'a> {
+    parent: Option<CellId>,
+    inst_name: &'a str,
+    raw_name: &'a str,
+    dot_path: &'a str,
+    upf_path: &'a str,
+    is_top: bool,
+}
+
+struct AllocNetSpec<'a> {
+    name: &'a str,
+    width: u32,
+    packed_bounds: Option<(i128, i128)>,
+    kind: NetSegKind,
+    loc: svlang::Loc,
+}
+
 impl<'a> ElabCtx<'a> {
-    #[allow(clippy::too_many_arguments)]
     fn instantiate_module(
         &mut self,
         m: &ParsedModule,
-        parent: Option<CellId>,
-        inst_name: &str,
-        raw_name: &str,
-        dot_path: &str,
-        upf_path: &str,
-        is_top: bool,
+        place: &InstPlacement<'_>,
     ) -> (CellId, Scope) {
+        let InstPlacement {
+            parent,
+            inst_name,
+            raw_name,
+            dot_path,
+            upf_path,
+            is_top,
+        } = *place;
         let cid = CellId(self.graph.cells.len() as u32);
         let loc = make_loc(m.file_idx, m.line);
         self.graph.cells.push(CellNode {
@@ -189,11 +237,13 @@ impl<'a> ElabCtx<'a> {
                 cid,
                 dot_path,
                 upf_path,
-                &pn.name,
-                pn.width,
-                pn.packed_bounds,
-                pn.kind,
-                make_loc(m.file_idx, pn.line),
+                &AllocNetSpec {
+                    name: &pn.name,
+                    width: pn.width,
+                    packed_bounds: pn.packed_bounds,
+                    kind: pn.kind,
+                    loc: make_loc(m.file_idx, pn.line),
+                },
             );
             local_nets.insert(pn.name.clone(), nid);
             if is_top || m.insts.len() <= 512 {
@@ -223,11 +273,13 @@ impl<'a> ElabCtx<'a> {
                         cid,
                         dot_path,
                         upf_path,
-                        &p.name,
-                        p.width,
-                        p.packed_bounds,
-                        dir.map_or(NetSegKind::Wire, NetSegKind::Port),
-                        make_loc(m.file_idx, p.line),
+                        &AllocNetSpec {
+                            name: &p.name,
+                            width: p.width,
+                            packed_bounds: p.packed_bounds,
+                            kind: dir.map_or(NetSegKind::Wire, NetSegKind::Port),
+                            loc: make_loc(m.file_idx, p.line),
+                        },
                     );
                     local_nets.insert(p.name.clone(), n);
                     n
@@ -279,32 +331,22 @@ impl<'a> ElabCtx<'a> {
         }
 
         // 3. Lower continuous assignments (`assign lhs = rhs;`).
+        let mut parent_scope = ParentScope {
+            cid,
+            dot_path,
+            upf_path,
+            nets: &mut local_nets,
+        };
         for asgn in &m.assigns {
             let aloc = make_loc(m.file_idx, asgn.line);
-            let dst_nid = self.ensure_local_net(
-                cid,
-                dot_path,
-                upf_path,
-                &asgn.lhs_net,
-                &mut local_nets,
-                aloc,
-            );
+            let dst_nid = self.ensure_local_net(&mut parent_scope, &asgn.lhs_net, aloc);
             let dst_w = self.graph.nets[dst_nid.0 as usize].width;
             let dst_range = asgn
                 .lhs_range
                 .map(|(lo, hi)| BitRange { lo, hi })
                 .unwrap_or_else(|| BitRange::full(dst_w));
 
-            self.wire_assign_expr(
-                cid,
-                dot_path,
-                upf_path,
-                dst_nid,
-                dst_range,
-                &asgn.rhs,
-                &mut local_nets,
-                aloc,
-            );
+            self.wire_assign_expr(&mut parent_scope, dst_nid, dst_range, &asgn.rhs, aloc);
         }
 
         // 4. Instantiate child modules and Liberty leaf cells.
@@ -313,50 +355,30 @@ impl<'a> ElabCtx<'a> {
             let child_dot = format!("{dot_path}.{}", inst.inst_name);
             let child_upf = join_upf(upf_path, &inst.inst_name);
             let iloc = make_loc(m.file_idx, inst.line);
+            let child_path = ChildInstPath {
+                dot_path: &child_dot,
+                upf_path: &child_upf,
+                loc: iloc,
+            };
             if let Some(lib_cell) = self.liberty.cell(&inst.module_name) {
-                self.instantiate_liberty_leaf(
-                    cid,
-                    dot_path,
-                    upf_path,
-                    inst,
-                    lib_cell,
-                    &child_dot,
-                    &child_upf,
-                    &mut local_nets,
-                    iloc,
-                );
+                self.instantiate_liberty_leaf(&mut parent_scope, inst, lib_cell, &child_path);
             } else if let Some(&sub_mod) = self.mod_map.get(inst.module_name.as_str()) {
                 let (sub_cid, sub_scope) = self.instantiate_module(
                     sub_mod,
-                    Some(cid),
-                    &inst.inst_name,
-                    &inst.raw_name,
-                    &child_dot,
-                    &child_upf,
-                    false,
+                    &InstPlacement {
+                        parent: Some(cid),
+                        inst_name: &inst.inst_name,
+                        raw_name: &inst.raw_name,
+                        dot_path: &child_dot,
+                        upf_path: &child_upf,
+                        is_top: false,
+                    },
                 );
-                self.stitch_child_module_conns(
-                    cid,
-                    dot_path,
-                    upf_path,
-                    sub_cid,
-                    inst,
-                    &mut local_nets,
-                    iloc,
-                );
+                self.stitch_child_module_conns(&mut parent_scope, sub_cid, inst, iloc);
                 child_scopes.push(sub_scope);
             } else {
                 // Unknown blackbox module
-                self.instantiate_unknown_blackbox(
-                    cid,
-                    dot_path,
-                    upf_path,
-                    inst,
-                    &child_dot,
-                    &child_upf,
-                    &mut local_nets,
-                    iloc,
-                );
+                self.instantiate_unknown_blackbox(&mut parent_scope, inst, &child_path);
             }
         }
 
@@ -371,19 +393,18 @@ impl<'a> ElabCtx<'a> {
         (cid, scope)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn instantiate_liberty_leaf(
         &mut self,
-        parent: CellId,
-        parent_dot: &str,
-        parent_upf: &str,
+        parent: &mut ParentScope<'_>,
         inst: &ParsedInst,
         lib_cell: &LibertyCell,
-        child_dot: &str,
-        child_upf: &str,
-        parent_nets: &mut HashMap<String, NetSegId>,
-        loc: svlang::Loc,
+        child: &ChildInstPath<'_>,
     ) {
+        let ChildInstPath {
+            dot_path: child_dot,
+            upf_path: child_upf,
+            loc,
+        } = *child;
         let cid = CellId(self.graph.cells.len() as u32);
         let is_special = lib_cell.is_isolation_cell
             || lib_cell.is_level_shifter
@@ -396,7 +417,7 @@ impl<'a> ElabCtx<'a> {
         self.graph.cells.push(CellNode {
             id: cid,
             inst_id: None,
-            parent: Some(parent),
+            parent: Some(parent.cid),
             children: Vec::new(),
             name: inst.inst_name.clone(),
             raw_name: inst.raw_name.clone(),
@@ -414,7 +435,7 @@ impl<'a> ElabCtx<'a> {
             latches: Vec::new(),
             loc,
         });
-        self.graph.cells[parent.0 as usize].children.push(cid);
+        self.graph.cells[parent.cid.0 as usize].children.push(cid);
         self.graph.cell_by_path.insert(child_dot.to_string(), cid);
         self.graph.cell_by_upf.insert(child_upf.to_string(), cid);
 
@@ -480,15 +501,7 @@ impl<'a> ElabCtx<'a> {
             }
 
             if !is_empty {
-                let bnd = self.build_binding(
-                    parent,
-                    parent_dot,
-                    parent_upf,
-                    width,
-                    &conn.expr,
-                    parent_nets,
-                    cloc,
-                );
+                let bnd = self.build_binding(parent, width, &conn.expr, cloc);
                 if lib_cell.is_sequential() && dir == Some(PortDir::Output) {
                     if let Some(pn) = bnd.parent_net {
                         seq_q_net = Some(pn);
@@ -572,59 +585,53 @@ impl<'a> ElabCtx<'a> {
 
     pub(super) fn ensure_local_net(
         &mut self,
-        cid: CellId,
-        dot_path: &str,
-        upf_path: &str,
+        scope: &mut ParentScope<'_>,
         name: &str,
-        local_nets: &mut HashMap<String, NetSegId>,
         loc: svlang::Loc,
     ) -> NetSegId {
-        if let Some(&nid) = local_nets.get(name) {
+        if let Some(&nid) = scope.nets.get(name) {
             return nid;
         }
         let nid = self.alloc_net(
-            cid,
-            dot_path,
-            upf_path,
-            name,
-            1,
-            None,
-            NetSegKind::Wire,
-            loc,
+            scope.cid,
+            scope.dot_path,
+            scope.upf_path,
+            &AllocNetSpec {
+                name,
+                width: 1,
+                packed_bounds: None,
+                kind: NetSegKind::Wire,
+                loc,
+            },
         );
-        local_nets.insert(name.to_string(), nid);
+        scope.nets.insert(name.to_string(), nid);
         nid
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn alloc_net(
         &mut self,
         cid: CellId,
         dot_path: &str,
         upf_path: &str,
-        name: &str,
-        width: u32,
-        packed_bounds: Option<(i128, i128)>,
-        kind: NetSegKind,
-        loc: svlang::Loc,
+        spec: &AllocNetSpec<'_>,
     ) -> NetSegId {
         let nid = NetSegId(self.graph.nets.len() as u32);
-        let full_path = format!("{dot_path}.{name}");
-        let net_upf = join_upf(upf_path, name);
+        let full_path = format!("{dot_path}.{}", spec.name);
+        let net_upf = join_upf(upf_path, spec.name);
         self.graph.nets.push(NetSegment {
             id: nid,
             cell: cid,
             symbol: None,
-            name: name.to_string(),
+            name: spec.name.to_string(),
             full_path: full_path.clone(),
             upf_path: net_upf.clone(),
-            width: width.max(1),
-            packed_bounds,
-            kind,
+            width: spec.width.max(1),
+            packed_bounds: spec.packed_bounds,
+            kind: spec.kind,
             is_seq_state: false,
             drivers: Vec::new(),
             loads: Vec::new(),
-            loc,
+            loc: spec.loc,
         });
         self.graph.cells[cid.0 as usize].nets.push(nid);
         self.graph.net_by_path.insert(full_path, nid);

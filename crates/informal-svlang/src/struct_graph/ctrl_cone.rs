@@ -117,27 +117,45 @@ impl PolarityAcc {
     }
 }
 
+/// Root driver discovered at the boundary of a backward control cone.
 #[derive(Debug, Clone)]
 pub struct CtrlRoot {
+    /// Net segment where the backward trace terminated.
     pub net: NetSegId,
+    /// Physical bit range on `net` contributing to the control cone.
     pub range: BitRange,
+    /// Hierarchical cell owning `net`.
     pub cell: CellId,
+    /// Collapsed 4-valued parity from `net` to the control-cone start net.
     pub polarity: Polarity,
+    /// `true` if the root is driven by a sequential element (flop or latch).
     pub is_seq: bool,
+    /// `true` if the root is a constant expression or supply net.
     pub is_const: bool,
+    /// `true` if the root is a top-level primary input port.
     pub is_primary_input: bool,
+    /// `true` if the root originates from a black-boxed cell or stub driver.
     pub is_blackbox: bool,
+    /// Shortest combinational hop count from the start net to this root.
     pub hops: usize,
 }
 
+/// Backward combinational control cone traced from a control signal net.
 #[derive(Debug, Clone)]
 pub struct CtrlCone {
+    /// Starting control net from which the backward trace began.
     pub start_net: NetSegId,
+    /// Aggregate parity across all roots in the cone (`Mixed` if any path reconverges with opposite polarity).
     pub overall_polarity: Polarity,
+    /// Terminal driver roots sorted by `(hops, net.0)`.
     pub roots: Vec<CtrlRoot>,
+    /// Unique cells visited anywhere inside the backward control cone.
     pub cone_cells: Vec<CellId>,
+    /// Unique net segments visited anywhere inside the backward control cone.
     pub cone_nets: Vec<NetSegId>,
+    /// Collapsed parity from each visited net to `start_net`.
     pub net_polarities: HashMap<NetSegId, Polarity>,
+    /// Distinct physical bit ranges visited on each net in the cone.
     pub net_ranges: HashMap<NetSegId, Vec<BitRange>>,
 }
 
@@ -156,23 +174,14 @@ pub fn trace_ctrl_cone(
     start_range: BitRange,
     max_depth: usize,
 ) -> CtrlCone {
-    let mut net_acc: HashMap<NetSegId, PolarityAcc> = HashMap::new();
-    let mut net_ranges: HashMap<NetSegId, Vec<BitRange>> = HashMap::new();
-    let mut visited: HashMap<(NetSegId, BitRange, Polarity), usize> = HashMap::new();
-    let mut queue: VecDeque<(NetSegId, BitRange, Polarity, usize)> = VecDeque::new();
+    let mut state = ConeTraceState::default();
     let mut cone_cells_set: BTreeSet<CellId> = BTreeSet::new();
     let mut cone_nets_set: BTreeSet<NetSegId> = BTreeSet::new();
     let mut root_map: HashMap<NetSegId, CtrlRoot> = HashMap::new();
 
-    net_acc
-        .entry(start_net)
-        .or_default()
-        .merge(Polarity::Positive);
-    record_net_range(&mut net_ranges, start_net, start_range);
-    visited.insert((start_net, start_range, Polarity::Positive), 0);
-    queue.push_back((start_net, start_range, Polarity::Positive, 0));
+    state.enqueue(start_net, start_range, Polarity::Positive, 0);
 
-    while let Some((cur_net, cur_range, cur_pol, depth)) = queue.pop_front() {
+    while let Some((cur_net, cur_range, cur_pol, depth)) = state.queue.pop_front() {
         let seg = graph.net(cur_net);
         cone_cells_set.insert(seg.cell);
         cone_nets_set.insert(cur_net);
@@ -187,15 +196,17 @@ pub fn trace_ctrl_cone(
         {
             record_root(
                 &mut root_map,
-                cur_net,
-                cur_range,
-                seg.cell,
-                cur_pol,
-                seg.is_seq_state,
-                is_supply,
-                false,
-                is_blackbox,
-                depth,
+                CtrlRoot {
+                    net: cur_net,
+                    range: cur_range,
+                    cell: seg.cell,
+                    polarity: cur_pol,
+                    is_seq: seg.is_seq_state,
+                    is_const: is_supply,
+                    is_primary_input: false,
+                    is_blackbox,
+                    hops: depth,
+                },
             );
             continue;
         }
@@ -209,60 +220,68 @@ pub fn trace_ctrl_cone(
                 DriverOrigin::PrimaryInput(_) => {
                     record_root(
                         &mut root_map,
-                        cur_net,
-                        cur_range,
-                        seg.cell,
-                        cur_pol,
-                        false,
-                        false,
-                        true,
-                        false,
-                        depth,
+                        CtrlRoot {
+                            net: cur_net,
+                            range: cur_range,
+                            cell: seg.cell,
+                            polarity: cur_pol,
+                            is_seq: false,
+                            is_const: false,
+                            is_primary_input: true,
+                            is_blackbox: false,
+                            hops: depth,
+                        },
                     );
                     continue;
                 }
                 DriverOrigin::Supply => {
                     record_root(
                         &mut root_map,
-                        cur_net,
-                        cur_range,
-                        seg.cell,
-                        cur_pol,
-                        false,
-                        true,
-                        false,
-                        false,
-                        depth,
+                        CtrlRoot {
+                            net: cur_net,
+                            range: cur_range,
+                            cell: seg.cell,
+                            polarity: cur_pol,
+                            is_seq: false,
+                            is_const: true,
+                            is_primary_input: false,
+                            is_blackbox: false,
+                            hops: depth,
+                        },
                     );
                     continue;
                 }
                 DriverOrigin::AlwaysFf | DriverOrigin::AlwaysLatch => {
                     record_root(
                         &mut root_map,
-                        cur_net,
-                        cur_range,
-                        seg.cell,
-                        cur_pol,
-                        true,
-                        false,
-                        false,
-                        false,
-                        depth,
+                        CtrlRoot {
+                            net: cur_net,
+                            range: cur_range,
+                            cell: seg.cell,
+                            polarity: cur_pol,
+                            is_seq: true,
+                            is_const: false,
+                            is_primary_input: false,
+                            is_blackbox: false,
+                            hops: depth,
+                        },
                     );
                     continue;
                 }
                 DriverOrigin::Blackbox => {
                     record_root(
                         &mut root_map,
-                        cur_net,
-                        cur_range,
-                        seg.cell,
-                        Polarity::Unknown,
-                        false,
-                        false,
-                        false,
-                        true,
-                        depth,
+                        CtrlRoot {
+                            net: cur_net,
+                            range: cur_range,
+                            cell: seg.cell,
+                            polarity: Polarity::Unknown,
+                            is_seq: false,
+                            is_const: false,
+                            is_primary_input: false,
+                            is_blackbox: true,
+                            hops: depth,
+                        },
                     );
                     continue;
                 }
@@ -272,15 +291,17 @@ pub fn trace_ctrl_cone(
             if matches!(drv.op, ExprOpSummary::Const { .. }) && drv.src_net.is_none() {
                 record_root(
                     &mut root_map,
-                    cur_net,
-                    cur_range,
-                    seg.cell,
-                    cur_pol,
-                    false,
-                    true,
-                    false,
-                    false,
-                    depth,
+                    CtrlRoot {
+                        net: cur_net,
+                        range: cur_range,
+                        cell: seg.cell,
+                        polarity: cur_pol,
+                        is_seq: false,
+                        is_const: true,
+                        is_primary_input: false,
+                        is_blackbox: false,
+                        hops: depth,
+                    },
                 );
                 continue;
             }
@@ -291,16 +312,7 @@ pub fn trace_ctrl_cone(
             } = drv.op
             {
                 let edge_pol = if const_t { cur_pol } else { cur_pol.invert() };
-                enqueue(
-                    &mut net_acc,
-                    &mut net_ranges,
-                    &mut visited,
-                    &mut queue,
-                    sel_net,
-                    sel_range,
-                    edge_pol,
-                    depth + 1,
-                );
+                state.enqueue(sel_net, sel_range, edge_pol, depth + 1);
                 pushed_any = true;
                 continue;
             }
@@ -317,16 +329,7 @@ pub fn trace_ctrl_cone(
                         ..
                     } = drv.op
                     {
-                        enqueue(
-                            &mut net_acc,
-                            &mut net_ranges,
-                            &mut visited,
-                            &mut queue,
-                            sel_net,
-                            sel_range,
-                            Polarity::Unknown,
-                            depth + 1,
-                        );
+                        state.enqueue(sel_net, sel_range, Polarity::Unknown, depth + 1);
                         pushed_any = true;
                     }
                     cur_pol
@@ -355,16 +358,7 @@ pub fn trace_ctrl_cone(
                     } else {
                         sr
                     };
-                enqueue(
-                    &mut net_acc,
-                    &mut net_ranges,
-                    &mut visited,
-                    &mut queue,
-                    sn,
-                    next_range,
-                    next_pol,
-                    depth + 1,
-                );
+                state.enqueue(sn, next_range, next_pol, depth + 1);
                 pushed_any = true;
             }
             for (idx, &(dep_net, dep_range)) in drv.extra_deps.iter().enumerate() {
@@ -376,16 +370,7 @@ pub fn trace_ctrl_cone(
                     .get(idx)
                     .map(|op| cur_pol.compose(op))
                     .unwrap_or(next_pol);
-                enqueue(
-                    &mut net_acc,
-                    &mut net_ranges,
-                    &mut visited,
-                    &mut queue,
-                    dep_net,
-                    dep_range,
-                    dep_pol,
-                    depth + 1,
-                );
+                state.enqueue(dep_net, dep_range, dep_pol, depth + 1);
                 pushed_any = true;
             }
         }
@@ -393,20 +378,23 @@ pub fn trace_ctrl_cone(
         if !pushed_any && !root_map.contains_key(&cur_net) {
             record_root(
                 &mut root_map,
-                cur_net,
-                cur_range,
-                seg.cell,
-                cur_pol,
-                seg.is_seq_state,
-                is_supply,
-                false,
-                is_blackbox,
-                depth,
+                CtrlRoot {
+                    net: cur_net,
+                    range: cur_range,
+                    cell: seg.cell,
+                    polarity: cur_pol,
+                    is_seq: seg.is_seq_state,
+                    is_const: is_supply,
+                    is_primary_input: false,
+                    is_blackbox,
+                    hops: depth,
+                },
             );
         }
     }
 
-    let net_polarities: HashMap<NetSegId, Polarity> = net_acc
+    let net_polarities: HashMap<NetSegId, Polarity> = state
+        .net_acc
         .into_iter()
         .map(|(n, acc)| (n, acc.collapse()))
         .collect();
@@ -440,73 +428,43 @@ pub fn trace_ctrl_cone(
         cone_cells: cone_cells_set.into_iter().collect(),
         cone_nets: cone_nets_set.into_iter().collect(),
         net_polarities,
-        net_ranges,
+        net_ranges: state.net_ranges,
     }
 }
 
-fn record_net_range(
-    net_ranges: &mut HashMap<NetSegId, Vec<BitRange>>,
-    net: NetSegId,
-    range: BitRange,
-) {
-    let list = net_ranges.entry(net).or_default();
-    if !list.contains(&range) {
-        list.push(range);
+#[derive(Default)]
+struct ConeTraceState {
+    net_acc: HashMap<NetSegId, PolarityAcc>,
+    net_ranges: HashMap<NetSegId, Vec<BitRange>>,
+    visited: HashMap<(NetSegId, BitRange, Polarity), usize>,
+    queue: VecDeque<(NetSegId, BitRange, Polarity, usize)>,
+}
+
+impl ConeTraceState {
+    fn enqueue(&mut self, net: NetSegId, range: BitRange, pol: Polarity, depth: usize) {
+        self.net_acc.entry(net).or_default().merge(pol);
+        let list = self.net_ranges.entry(net).or_default();
+        if !list.contains(&range) {
+            list.push(range);
+        }
+        let prev = self.visited.get(&(net, range, pol)).copied();
+        if prev.is_none_or(|d| depth < d) {
+            self.visited.insert((net, range, pol), depth);
+            self.queue.push_back((net, range, pol, depth));
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn enqueue(
-    net_acc: &mut HashMap<NetSegId, PolarityAcc>,
-    net_ranges: &mut HashMap<NetSegId, Vec<BitRange>>,
-    visited: &mut HashMap<(NetSegId, BitRange, Polarity), usize>,
-    queue: &mut VecDeque<(NetSegId, BitRange, Polarity, usize)>,
-    net: NetSegId,
-    range: BitRange,
-    pol: Polarity,
-    depth: usize,
-) {
-    net_acc.entry(net).or_default().merge(pol);
-    record_net_range(net_ranges, net, range);
-    let prev = visited.get(&(net, range, pol)).copied();
-    if prev.is_none_or(|d| depth < d) {
-        visited.insert((net, range, pol), depth);
-        queue.push_back((net, range, pol, depth));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_root(
-    root_map: &mut HashMap<NetSegId, CtrlRoot>,
-    net: NetSegId,
-    range: BitRange,
-    cell: CellId,
-    polarity: Polarity,
-    is_seq: bool,
-    is_const: bool,
-    is_primary_input: bool,
-    is_blackbox: bool,
-    hops: usize,
-) {
+fn record_root(root_map: &mut HashMap<NetSegId, CtrlRoot>, root: CtrlRoot) {
     root_map
-        .entry(net)
+        .entry(root.net)
         .and_modify(|e| {
-            e.polarity = e.polarity.join(polarity);
-            e.is_seq |= is_seq;
-            e.is_const |= is_const;
-            e.is_primary_input |= is_primary_input;
-            e.is_blackbox |= is_blackbox;
-            e.hops = e.hops.min(hops);
+            e.polarity = e.polarity.join(root.polarity);
+            e.is_seq |= root.is_seq;
+            e.is_const |= root.is_const;
+            e.is_primary_input |= root.is_primary_input;
+            e.is_blackbox |= root.is_blackbox;
+            e.hops = e.hops.min(root.hops);
         })
-        .or_insert(CtrlRoot {
-            net,
-            range,
-            cell,
-            polarity,
-            is_seq,
-            is_const,
-            is_primary_input,
-            is_blackbox,
-            hops,
-        });
+        .or_insert(root);
 }

@@ -33,6 +33,8 @@ use informal_engine::{
 use informal_sat::Answer;
 use std::time::{Duration, Instant};
 
+/// Claessen–Sörensson `k`-liveness and certified one-shot streak engine
+/// (`informal-klive`).
 pub struct KLive;
 
 fn or(g: &mut Aig, a: Lit, b: Lit) -> Lit {
@@ -601,10 +603,10 @@ impl Engine for KLive {
                     let checked_v = report_certificate(req, r, t_cert, ctx);
                     return Ok(result(self.name(), Checked::new(checked_v, None), t0));
                 }
-                Verdict::Unsafe { depth: Some(d) } if d <= 64 => {
+                Verdict::Unsafe { depth: Some(d) } => {
                     let mut fctx = ctx.clone();
                     let fleft = ctx.deadline.saturating_duration_since(Instant::now());
-                    fctx.deadline = Instant::now() + (fleft / 8).min(Duration::from_millis(200));
+                    fctx.deadline = Instant::now() + (fleft / 4).max(Duration::from_millis(200));
                     if let Ok(tr) =
                         certify::find_unsafe(&klive_g, d as usize, &|| solver(&fctx), &|| {
                             fctx.should_stop()
@@ -718,5 +720,33 @@ mod tests {
 ";
         let r_rec = run_btor2("recurring-safe", recurring_safe);
         assert_eq!(r_rec.verdict, Verdict::Safe);
+    }
+
+    #[test]
+    fn extracts_counterexamples_at_depth_above_64() {
+        if informal_sat::Cadical::signature().is_none() {
+            return;
+        }
+        // 7-bit counter with both a safety `bad` at depth 70 (`cnt == 70`) and
+        // a trivially safe justice property (`0`): `prove_raw_safety_bads` (via
+        // `lasso.rs`) and `KLive` must NOT drop the depth-70 CEX.
+        let deep_bad = "\
+1 sort bitvec 7
+2 sort bitvec 1
+3 zero 1
+4 one 1
+5 state 1 cnt
+6 init 1 5 3
+7 add 1 5 4
+8 next 1 5 7
+9 constd 1 70
+10 eq 2 5 9
+11 bad 10
+12 zero 2
+13 justice 1 12 j_never
+";
+        let r = run_btor2("deep-70", deep_bad);
+        assert_eq!(r.verdict, Verdict::Unsafe { depth: Some(70) });
+        assert!(r.certificate.is_some());
     }
 }

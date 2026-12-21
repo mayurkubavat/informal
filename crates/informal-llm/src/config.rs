@@ -21,21 +21,27 @@ use std::path::{Path, PathBuf};
 /// Environment variable that overrides `[default] provider`.
 pub const DEFAULT_PROVIDER_ENV: &str = "INFORMAL_LLM_PROVIDER";
 
+/// Parsed contents of `config/llm.toml`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LlmConfig {
+    /// Default provider selection settings (`[default]`).
     #[serde(default)]
     pub default: DefaultSection,
+    /// Named provider definitions keyed by provider name (`[providers.<name>]`).
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderConfig>,
 }
 
+/// The `[default]` table in `config/llm.toml`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DefaultSection {
+    /// Name of the default provider to use when no environment override is set.
     pub provider: Option<String>,
 }
 
+/// Configuration for one named LLM provider (`[providers.<name>]`).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
@@ -44,6 +50,7 @@ pub struct ProviderConfig {
     /// API root ending in `/v1` (requests go to `{base_url}/chat/completions`).
     #[serde(default)]
     pub base_url: String,
+    /// Model identifier requested from the provider.
     #[serde(default)]
     pub model: String,
     /// Name of the environment variable holding the API key (never the key
@@ -52,7 +59,9 @@ pub struct ProviderConfig {
     /// Whole-request timeout, streaming included.
     #[serde(default = "default_timeout")]
     pub timeout_s: u64,
+    /// Default maximum output tokens per response.
     pub max_tokens: Option<u32>,
+    /// Default sampling temperature (ignored by adapters whose API forbids it).
     pub temperature: Option<f32>,
     /// Extra HTTP headers sent with every request.
     #[serde(default)]
@@ -75,6 +84,7 @@ fn default_timeout() -> u64 {
 }
 
 impl LlmConfig {
+    /// Parse and validate TOML configuration text.
     pub fn parse(text: &str) -> Result<Self> {
         let c: LlmConfig = toml::from_str(text).context("llm config")?;
         for (name, p) in &c.providers {
@@ -98,6 +108,7 @@ impl LlmConfig {
         Ok(c)
     }
 
+    /// Load and validate a configuration file from `path`.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
         Self::parse(&text).with_context(|| path.display().to_string())

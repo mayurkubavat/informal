@@ -12,9 +12,9 @@
 //!    and novel frontier states to crack narrow multi-bit triggers (`key ==
 //!    0xBEEF`) once simulation walks past deep sequential warmups.
 
-use informal_aig::{is_neg, var, Aig, Init, Lit, Node};
+use informal_aig::{is_neg, var, Aig, Init, Lit, Node, XorShift64};
 use informal_bmc::unroll::Unroll;
-use informal_bmc::{solver, PreparedTrace};
+use informal_bmc::{format_named_witness, solver, PreparedTrace};
 use informal_engine::{Progress, RunContext};
 use informal_sat::Answer;
 use std::collections::HashSet;
@@ -25,11 +25,16 @@ const STEPS_PER_WAVE: usize = 64;
 
 /// Outcome of a swarm bug-hunting run.
 pub enum SwarmOutcome {
+    /// Confirmed counterexample found via bit-parallel simulation or SAT bridge.
     Unsafe {
+        /// Counterexample depth on the prepared model.
         depth: usize,
+        /// Replayable concrete trace on the prepared model.
         trace: PreparedTrace,
+        /// Named witness in `informalw 1` format.
         witness: String,
     },
+    /// Aborted due to timeout, cancellation, bound limit, or unsupported model.
     Aborted(String),
 }
 
@@ -42,20 +47,15 @@ struct Seed {
     prefix_inputs: Vec<Vec<bool>>,
 }
 
-struct Rng(u64);
+struct Rng(XorShift64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed | 1)
+        Self(XorShift64::new(seed))
     }
     #[inline]
     fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
+        self.0.next_u64()
     }
     /// Generate a 64-lane word with stratified bit densities across lanes:
     /// - lanes  0..8 : sparse (~1/16 ones)
@@ -373,28 +373,4 @@ fn sat_bridge_from_state(g: &Aig, state: &[bool], max_steps: usize, ctx: &RunCon
         l.init = if b { Init::One } else { Init::Zero };
     }
     sat_bridge_from_init(&seeded, max_steps, ctx)
-}
-
-fn format_named_witness(g: &Aig, init: &[bool], inputs: &[Vec<bool>]) -> String {
-    let bit = |b: bool| if b { '1' } else { '0' };
-    let d = inputs.len().saturating_sub(1);
-    let mut s = format!("informalw 1\ndepth {d}\ninit");
-    for (l, &val) in g.latches.iter().zip(init) {
-        if matches!(l.init, Init::Zero | Init::One) {
-            continue;
-        }
-        if let Some(name) = g.names.get(&var(l.lit)) {
-            s += &format!(" {name}={}", bit(val));
-        }
-    }
-    for (f, frame_in) in inputs.iter().enumerate() {
-        s += &format!("\n@{f}");
-        for (&i, &val) in g.inputs.iter().zip(frame_in) {
-            if let Some(name) = g.names.get(&var(i)) {
-                s += &format!(" {name}={}", bit(val));
-            }
-        }
-    }
-    s.push('\n');
-    s
 }

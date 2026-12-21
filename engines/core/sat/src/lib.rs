@@ -2,26 +2,35 @@
 //!
 //! [`Sat`] is the incremental interface the engines use: add clauses,
 //! solve under assumptions, read the model. [`Cadical`] wraps CaDiCaL
-//! through its C API; [`Dpll`] is a small solver with unit propagation,
-//! used by tests and as a fallback when CaDiCaL is not linked.
+//! through its C API; [`Mini`] is a compact in-house CDCL solver tuned for
+//! IC3-style queries; [`Dpll`] is a small solver with unit propagation,
+//! used by tests and as a fallback reference.
 //! Literals are DIMACS-style: variable `v > 0` is `v`, its negation `-v`.
+
+#![warn(missing_docs)]
 
 pub mod interp;
 pub mod mini;
 pub use interp::{InterpAig, Interpolator};
 pub use mini::Mini;
 
+/// DIMACS-style signed literal (`v > 0` for positive variable `v`, `-v` for negated).
 pub type Lit = i32;
 
+/// Outcome of an incremental SAT query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
+    /// Formula is satisfiable under the supplied assumptions; query [`Sat::value`].
     Sat,
+    /// Formula is unsatisfiable under the supplied assumptions; query [`Sat::failed`].
     Unsat,
     /// Stopped by the terminate callback.
     Unknown,
 }
 
+/// Incremental assumption-based SAT solver trait shared across all bit-level engines.
 pub trait Sat {
+    /// Permanently add a clause (`lits[0] | lits[1] | ...`) to the solver.
     fn add_clause(&mut self, lits: &[Lit]);
     /// Solve under `assumptions` (they hold for this call only).
     fn solve(&mut self, assumptions: &[Lit]) -> Answer;
@@ -29,6 +38,7 @@ pub trait Sat {
     fn value(&self, lit: Lit) -> bool;
     /// Polled during search; returning true stops it with `Unknown`.
     fn set_terminate(&mut self, f: Box<dyn Fn() -> bool + Send>);
+    /// Short identifier of the underlying solver backend (e.g. `"cadical"`, `"mini"`).
     fn name(&self) -> &'static str;
     /// After `Unsat` under assumptions: true if assumption `lit` was needed
     /// (it is in the final conflict). Solvers without cores say true.
@@ -135,6 +145,8 @@ unsafe extern "C" fn call_terminate(state: *mut std::ffi::c_void) -> std::ffi::c
 }
 
 impl Cadical {
+    /// Allocate a fresh CaDiCaL solver instance, or return an error when
+    /// this build was compiled without CaDiCaL linked.
     pub fn new() -> Result<Cadical, String> {
         #[cfg(informal_cadical)]
         {

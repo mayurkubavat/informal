@@ -16,6 +16,8 @@
 //! listing and can be removed in one step, and a result found with an
 //! AI-added assumption or cut point in the model says so (`under_ai`).
 
+#![warn(missing_docs)]
+
 pub mod api;
 pub mod cone;
 pub mod diagnose;

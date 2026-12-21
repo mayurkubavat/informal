@@ -4,6 +4,7 @@
 
 import type { WalkthroughState, WalkthroughStep } from "../store/workbenchStore";
 
+/** Floating navigation bar stepping through an active CEX or AI walkthrough. */
 export function WalkthroughBar({
   walkthrough,
   followAgent,

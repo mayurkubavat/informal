@@ -18,17 +18,37 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// Verification outcome of one compositional assume-guarantee block (`check_ag`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgBlockStatus {
+    /// Block has not been proved yet.
     Unprocessed,
-    Proven { props_proven: usize, ms: u128 },
-    Cex { failed_props: Vec<String>, ms: u128 },
-    Undetermined { ms: u128 },
+    /// All guarantee assertions of the block were proved.
+    Proven {
+        /// Number of proven guarantee properties.
+        props_proven: usize,
+        /// Elapsed wall-clock time in milliseconds.
+        ms: u128,
+    },
+    /// At least one guarantee assertion failed with a counterexample.
+    Cex {
+        /// Names of failing guarantee properties.
+        failed_props: Vec<String>,
+        /// Elapsed wall-clock time in milliseconds.
+        ms: u128,
+    },
+    /// One or more guarantee assertions remained undetermined.
+    Undetermined {
+        /// Elapsed wall-clock time in milliseconds.
+        ms: u128,
+    },
+    /// Setup, elaboration, or lowering error prevented proving this block.
     Error(String),
 }
 
 impl AgBlockStatus {
+    /// Returns the short lowercase status word for CLI tables and JSON.
     pub fn word(&self) -> &'static str {
         match self {
             Self::Unprocessed => "unprocessed",
@@ -40,12 +60,18 @@ impl AgBlockStatus {
     }
 }
 
+/// One hardware block participating in compositional assume-guarantee verification.
 #[derive(Debug, Clone, Serialize)]
 pub struct AgBlock {
+    /// Unique block identifier in the composition graph.
     pub name: String,
+    /// SystemVerilog source files defining the block and its contract SVA.
     pub files: Vec<PathBuf>,
+    /// Top module name for this block.
     pub top: String,
+    /// Clock signal name.
     pub clock: String,
+    /// Reset expression.
     pub reset: String,
     /// Named contracts assumed by this block (may be discharged by another block's guarantee
     /// or listed in `AgState::env_assumes`).
@@ -55,6 +81,7 @@ pub struct AgBlock {
     /// True when the block's outputs driving its guarantees are registered (breaks zero-delay
     /// combinational circularity on outgoing edges).
     pub registered_outputs: bool,
+    /// Latest per-block verification status.
     pub status: AgBlockStatus,
     /// Number of proven assertions with an in-memory/exported proof certificate.
     #[serde(default)]
@@ -64,39 +91,72 @@ pub struct AgBlock {
     pub traces: Vec<String>,
 }
 
+/// Directed contract dependency edge from a guarantee `producer` to an assumption `consumer`.
 #[derive(Debug, Clone, Serialize)]
 pub struct AgEdge {
+    /// Contract name discharging the assumption.
     pub contract: String,
+    /// Block name providing the guarantee.
     pub producer: String,
+    /// Block name assuming the contract.
     pub consumer: String,
+    /// True when the producer's outputs are registered, breaking combinational circularity.
     pub registered_cut: bool,
 }
 
+/// Composed system-level verdict returned by [`analyze_composition`] and [`prove_all`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgVerdict {
+    /// Composition has not been checked yet.
     Unprocessed,
+    /// All static discharge/circularity checks and every block proof succeeded.
     ComposedProven,
-    CircularDependency { cycle: Vec<String> },
-    DuplicateGuarantee { contract: String, producers: Vec<String> },
-    UndischargedAssume { missing: Vec<String> },
-    BlockFailed { blocks: Vec<String> },
+    /// An unsound zero-delay combinational assume-guarantee cycle was detected.
+    CircularDependency {
+        /// Ordered list of block names forming the combinational cycle.
+        cycle: Vec<String>,
+    },
+    /// Multiple blocks claim to guarantee the same contract name.
+    DuplicateGuarantee {
+        /// Duplicated contract identifier.
+        contract: String,
+        /// Producer block names claiming `contract`.
+        producers: Vec<String>,
+    },
+    /// One or more block assumptions are neither discharged nor listed in `env_assumes`.
+    UndischargedAssume {
+        /// Missing `block:contract` entries.
+        missing: Vec<String>,
+    },
+    /// One or more blocks failed verification with a counterexample or error.
+    BlockFailed {
+        /// Names of failing blocks.
+        blocks: Vec<String>,
+    },
+    /// No block failed, but at least one block remained undetermined.
     Undetermined,
 }
 
+/// Persistent `check_ag` assume-guarantee composition state on [`Session`].
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AgState {
+    /// Registered blocks in the composition.
     pub blocks: Vec<AgBlock>,
+    /// Top-level environment assumptions discharged externally.
     pub env_assumes: Vec<String>,
+    /// Derived producer-to-consumer contract edges.
     pub edges: Vec<AgEdge>,
     /// Cycles in the full contract graph that are soundly broken by at least one
     /// registered-output cut (temporal induction stratification).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stratified_cycles: Vec<Vec<String>>,
+    /// Most recent system-level composition verdict, if evaluated.
     pub verdict: Option<AgVerdict>,
 }
 
 impl AgState {
+    /// Returns true if no blocks or environment assumptions have been registered.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty() && self.env_assumes.is_empty()
     }
@@ -338,9 +398,8 @@ pub fn prove_all(session: &mut Session, time_limit: Option<Duration>) -> Result<
             blk.status = AgBlockStatus::Undetermined { ms };
             any_undetermined = true;
         } else if !blk.guarantees.is_empty() && proven == 0 {
-            blk.status = AgBlockStatus::Error(
-                "no assertions proved for declared guarantees".into(),
-            );
+            blk.status =
+                AgBlockStatus::Error("no assertions proved for declared guarantees".into());
             failed_blocks.push(blk.name.clone());
         } else {
             blk.status = AgBlockStatus::Proven {
@@ -363,6 +422,7 @@ pub fn prove_all(session: &mut Session, time_limit: Option<Duration>) -> Result<
     Ok(verdict)
 }
 
+/// Renders the assume-guarantee composition report as human-readable text or JSON.
 pub fn render_report(state: &AgState, json: bool) -> String {
     if json {
         return serde_json::to_string_pretty(state).unwrap_or_else(|_| "{}".to_string());

@@ -9,75 +9,121 @@ pub use super::scanner::parse_expr_str;
 use super::scanner::{parse_lhs_ref, Scanner};
 use crate::struct_graph::{normalize_sv_leaf, NetSegKind};
 
+/// Parsed module port declaration from a structural Verilog header or body.
 #[derive(Debug, Clone)]
 pub struct ParsedPort {
+    /// Normalized port identifier.
     pub name: String,
+    /// Declared port direction, or `None` for non-ANSI header ports before body resolution.
     pub dir: Option<PortDir>,
+    /// Packed bit width (defaults to `1`).
     pub width: u32,
+    /// Declared packed `(left, right)` bounds when a range specifier was present.
     pub packed_bounds: Option<(i128, i128)>,
+    /// 1-based source line number of the declaration.
     pub line: u32,
 }
 
+/// Parsed wire, reg, logic, port, or supply net declaration inside a module.
 #[derive(Debug, Clone)]
 pub struct ParsedNet {
+    /// Normalized net identifier.
     pub name: String,
+    /// Packed bit width (defaults to `1`).
     pub width: u32,
+    /// Declared packed `(left, right)` bounds when a range specifier was present.
     pub packed_bounds: Option<(i128, i128)>,
+    /// Structural net segment kind (`Port`, `Wire`, `Var`, `Reg`, `Supply0`, `Supply1`).
     pub kind: NetSegKind,
+    /// 1-based source line number of the declaration.
     pub line: u32,
 }
 
+/// Lightweight structural expression parsed from a port connection or continuous assignment RHS.
 #[derive(Debug, Clone)]
 pub enum ParsedExpr {
+    /// Empty or unparseable expression (e.g., `.PIN()`).
     Empty,
+    /// Constant literal classified by whether all bits are zero or all bits are one.
     Const {
+        /// `true` when every bit of the literal is `0`.
         is_zero: bool,
+        /// `true` when every bit of the literal is `1`.
         is_all_ones: bool,
     },
+    /// Simple reference to a single net or bit slice, optionally bitwise/logically inverted.
     Ref {
+        /// Referenced net identifier.
         net: String,
+        /// Optional `(lo, hi)` physical bit slice.
         range: Option<(u32, u32)>,
+        /// `true` if preceded by `~` or `!`.
         invert: bool,
     },
+    /// Multi-net or general combinational expression holding all referenced net slices.
     Compound {
+        /// Referenced `(net_name, optional_range)` pairs extracted from the expression.
         refs: Vec<(String, Option<(u32, u32)>)>,
     },
 }
 
+/// Parsed continuous assignment (`assign lhs = rhs;`) or inline net initializer.
 #[derive(Debug, Clone)]
 pub struct ParsedAssign {
+    /// Destination net identifier on the left-hand side.
     pub lhs_net: String,
+    /// Optional `(lo, hi)` bit slice on the destination net.
     pub lhs_range: Option<(u32, u32)>,
+    /// Parsed right-hand side expression.
     pub rhs: ParsedExpr,
+    /// 1-based source line number of the assignment.
     pub line: u32,
 }
 
+/// Single named or positional port connection on a module or cell instantiation.
 #[derive(Debug, Clone)]
 pub struct ParsedPortConn {
     /// `Some(port_name)` for `.PIN(expr)`, `None` for positional.
     pub pin_name: Option<String>,
+    /// Bound port expression in the parent module's scope.
     pub expr: ParsedExpr,
+    /// 1-based source line number of the connection.
     pub line: u32,
 }
 
+/// Parsed module or Liberty leaf-cell instantiation inside a structural module.
 #[derive(Debug, Clone)]
 pub struct ParsedInst {
+    /// Normalized instantiated module or cell master name.
     pub module_name: String,
+    /// Normalized instance name (leading `\` stripped).
     pub inst_name: String,
+    /// Raw instance token as written in the Verilog source.
     pub raw_name: String,
+    /// List of named or positional port connections.
     pub conns: Vec<ParsedPortConn>,
+    /// 1-based source line number of the instantiation.
     pub line: u32,
 }
 
+/// Parsed structural Verilog module definition.
 #[derive(Debug, Clone)]
 pub struct ParsedModule {
+    /// Normalized module name.
     pub name: String,
+    /// Index into the elaborator's file table.
     pub file_idx: u32,
+    /// 1-based source line number of the `module` header.
     pub line: u32,
+    /// Declared module ports in header/body order.
     pub ports: Vec<ParsedPort>,
+    /// Declared nets and port backing nets.
     pub nets: Vec<ParsedNet>,
+    /// Continuous assignments and inline net initializers.
     pub assigns: Vec<ParsedAssign>,
+    /// Child module and leaf-cell instantiations.
     pub insts: Vec<ParsedInst>,
+    /// `true` if the module contains behavioral constructs (`always`, `generate`, SVA, etc.).
     pub has_behavioral: bool,
 }
 

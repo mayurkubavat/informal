@@ -14,21 +14,34 @@ use crate::session::Session;
 /// gate/PG netlists to `informal-upf`.
 #[derive(Debug, Clone, Default)]
 pub struct DesignFinder {
+    /// Whether an RTL or gate-level design has been indexed.
     pub has_rtl: bool,
+    /// Resolved top module name.
     pub top: String,
+    /// Optional zero-copy structural graph for fast-path gate/PG queries.
     pub fast_graph: Option<Arc<StructuralGraph>>,
+    /// Indexed hierarchical scope paths.
     pub scopes: BTreeSet<String>,
+    /// Indexed module instance paths.
     pub insts: Vec<String>,
+    /// Indexed module definition names.
     pub mods: Vec<String>,
+    /// Indexed port paths and optional directions.
     pub ports: Vec<(String, Option<SupplyDirection>)>,
+    /// Indexed leaf/cell pin paths and optional directions.
     pub pins: Vec<(String, Option<SupplyDirection>)>,
+    /// Indexed net paths.
     pub nets: Vec<String>,
+    /// Indexed sequential register paths.
     pub regs: Vec<String>,
+    /// Signal path to bit-width lookup table.
     pub signal_widths: BTreeMap<String, u32>,
+    /// Signal path to `(width, optional_packed_bounds)` lookup table.
     pub signal_bounds: BTreeMap<String, (u32, Option<(i128, i128)>)>,
 }
 
 impl DesignFinder {
+    /// Returns an empty finder with no loaded design objects.
     pub fn empty() -> Self {
         Self::default()
     }
@@ -57,6 +70,7 @@ impl DesignFinder {
         }
     }
 
+    /// Builds a pre-indexed finder from an elaborated `CompiledDesign`.
     pub fn from_compiled(compiled: Option<&Arc<CompiledDesign>>, top: Option<&str>) -> Self {
         let Some(comp) = compiled else {
             return Self::empty();

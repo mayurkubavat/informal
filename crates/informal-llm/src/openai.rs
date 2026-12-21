@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+/// Provider adapter for OpenAI-compatible chat-completions servers.
 pub struct OpenAiCompat {
     name: String,
     model: String,
@@ -57,6 +58,7 @@ pub(crate) fn http_client(timeout: Duration, base_url: &str) -> Result<reqwest::
 }
 
 impl OpenAiCompat {
+    /// Build a provider targeting `base_url` with `model` and default settings.
     pub fn new(name: &str, base_url: &str, model: &str) -> Result<Self> {
         Ok(OpenAiCompat {
             name: name.to_string(),
@@ -222,8 +224,8 @@ impl LlmProvider for OpenAiCompat {
                     i,
                     c["id"].as_str().unwrap_or_default(),
                     c["function"]["name"].as_str().unwrap_or_default(),
-                );
-                calls.arguments(i, c["function"]["arguments"].as_str().unwrap_or_default());
+                )?;
+                calls.arguments(i, c["function"]["arguments"].as_str().unwrap_or_default())?;
             }
             out.tool_calls = calls.finish()?;
             if let Some(m) = v["model"].as_str() {
@@ -243,7 +245,7 @@ impl LlmProvider for OpenAiCompat {
                 return Ok(true);
             }
             for d in c.tool_calls {
-                calls.add(d);
+                calls.add(d)?;
             }
             if let Some(m) = c.model {
                 out.model = m;

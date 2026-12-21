@@ -1,6 +1,8 @@
 //! Pure-Rust streaming Synopsys Liberty (`.lib`) reader for Low-Power
 //! Verification (Stages 3–4 gate/PG netlist checking).
 
+#![warn(missing_docs)]
+
 pub mod cell;
 pub mod lexer;
 pub mod parser;

@@ -1,29 +1,7 @@
 //! Phase-0 64-lane bit-parallel simulation sweep across all targets in a cluster.
 
-use informal_aig::{is_neg, var, Aig, Init, Lit, Node};
+use informal_aig::{is_neg, var, Aig, Init, Lit, Node, XorShift64};
 use std::collections::HashMap;
-
-/// Deterministic xorshift64* PRNG (zero external crate dependencies).
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9e37_79b9_7f4a_7c15
-        } else {
-            seed
-        })
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-}
 
 #[inline]
 fn eval_lit(vals: &[u64], lit: Lit) -> u64 {
@@ -53,7 +31,7 @@ pub fn sim_sweep_cluster(
         return hits;
     }
 
-    let mut rng = Rng::new(seed);
+    let mut rng = XorShift64::new(seed);
     let mut vals = vec![0u64; g.nodes.len()];
     let mut latch_vals: Vec<u64> = g
         .latches

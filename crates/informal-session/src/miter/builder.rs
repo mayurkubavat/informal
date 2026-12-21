@@ -1,3 +1,9 @@
+//! Standalone 2-safety Btor2 miter construction over an [`informal_ir::Model`].
+//!
+//! Clones the base transition system into two copies (`m0` and `m1`), ties
+//! shared inputs and step-0 uninitialized states according to [`MiterSpec`],
+//! emits the post-reset inequality `bad` obligation, and appends trace outputs.
+
 use super::cond_corrupt::{validate_cond_divergences, MiterEmitter};
 use super::{is_internal_helper, is_valued_op, sanitize_btor_sym, CondDivergence, MiterSpec};
 use informal_ir::{Entry, Model, Op, Sort};

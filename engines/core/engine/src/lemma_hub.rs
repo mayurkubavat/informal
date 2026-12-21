@@ -40,11 +40,18 @@ pub enum LemmaScope {
     /// Holds in every reachable state of the clock-folded model with matching
     /// `(clock, phase)`. Safe to validate on folded engines with the same
     /// `(clock, phase)` across sibling properties sharing `design_hash`.
-    FoldedStanding { clock: usize, phase: bool },
+    FoldedStanding {
+        /// Latch index of the folded free-running clock in the loaded model.
+        clock: usize,
+        /// Clock value on the kept even phase.
+        phase: bool,
+    },
     /// Excludes states reachable within `level` steps from `Init` on the exact
     /// property `(design_hash, property_hash, folded)`.
     Frame {
+        /// IC3/PDR frame level at which the clause holds.
         level: u32,
+        /// Optional `(clock, phase)` pair when proved on a clock-folded model.
         folded: Option<(usize, bool)>,
     },
 }
@@ -52,23 +59,36 @@ pub enum LemmaScope {
 /// One lemma entry stored in a [`LemmaHub`].
 #[derive(Debug, Clone)]
 pub struct SharedLemma {
+    /// Fingerprint of the shared sequential design (independent of bad output).
     pub design_hash: u64,
+    /// Fingerprint of the specific safety property.
     pub property_hash: u64,
+    /// Validity scope (standing, folded-standing, or bounded frame).
     pub scope: LemmaScope,
+    /// Canonical sorted, deduplicated clause over loaded-model latch indices.
     pub clause: CanonicalClause,
+    /// Name of the publishing engine for diagnostics.
     pub source: String,
+    /// Per-run publisher token allocated by [`LemmaHub::next_publisher_id`].
     pub publisher_id: u64,
 }
 
 /// Telemetry counters recorded by a [`LemmaHub`].
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct HubStats {
+    /// Total accepted standing (`Standing` / `FoldedStanding`) clauses.
     pub published_standing: u64,
+    /// Total accepted bounded frame clauses.
     pub published_frame: u64,
+    /// Duplicate or subsumed clauses skipped on publish.
     pub deduplicated: u64,
+    /// Clauses dropped because capacity cap was reached.
     pub dropped_cap: u64,
+    /// Total candidate clauses evaluated by receiving engines.
     pub imported_candidates: u64,
+    /// Candidate clauses validated and adopted by receiving engines.
     pub accepted: u64,
+    /// Candidate clauses rejected on receiver re-validation.
     pub rejected: u64,
 }
 
@@ -252,20 +272,20 @@ impl LemmaHub {
                 }
             }
         }
-        let new_s_len = inner.standing.len();
-        let new_f_len = inner.frames.len();
-        drop(inner);
-
+        // Store monotonic sequence counters while holding the write lock so
+        // concurrent publishers cannot interleave stores and regress them.
         if added_standing > 0 {
-            self.standing_seq.store(new_s_len, Ordering::Release);
+            self.standing_seq
+                .store(inner.standing.len(), Ordering::Release);
             self.published_standing
                 .fetch_add(added_standing, Ordering::Relaxed);
         }
         if added_frame > 0 {
-            self.frame_seq.store(new_f_len, Ordering::Release);
+            self.frame_seq.store(inner.frames.len(), Ordering::Release);
             self.published_frame
                 .fetch_add(added_frame, Ordering::Relaxed);
         }
+        drop(inner);
         if deduped > 0 {
             self.deduplicated.fetch_add(deduped, Ordering::Relaxed);
         }
@@ -553,5 +573,35 @@ mod tests {
         ]);
         assert_eq!(added, 3);
         assert_eq!(hub.stats().dropped_cap, 2);
+    }
+
+    #[test]
+    fn concurrent_publishers_keep_sequence_counters_monotonic() {
+        let hub = std::sync::Arc::new(LemmaHub::new());
+        std::thread::scope(|s| {
+            for t in 0..4u32 {
+                let h = hub.clone();
+                s.spawn(move || {
+                    let pid = h.next_publisher_id();
+                    let mut prev_s = 0;
+                    for i in 0..100u32 {
+                        h.publish(mk(
+                            1,
+                            1,
+                            LemmaScope::Standing,
+                            vec![(t * 1000 + i, false)],
+                            pid,
+                        ));
+                        let now_s = h.standing_seq();
+                        assert!(
+                            now_s >= prev_s,
+                            "standing_seq regressed: {now_s} < {prev_s}"
+                        );
+                        prev_s = now_s;
+                    }
+                });
+            }
+        });
+        assert_eq!(hub.standing_seq(), 400);
     }
 }

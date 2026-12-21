@@ -124,12 +124,12 @@ prove. It sets the session's stop flag. The UI shows "Stopping…" until the
 
 | File | Change |
 | --- | --- |
-| `crates/informal-engine/src/portfolio.rs` | `run_until(engines, req, progress, stop: Option<&AtomicBool>)`. A watcher thread copies the caller's flag into the run's own `CancelToken` every 20 ms. `run` calls it with `None`. Taking a winner cancels the run's token, not the caller's flag. New test `a_stop_flag_cancels_the_run_and_is_left_alone`. |
+| `engines/core/engine/src/portfolio.rs` | `run_until(engines, req, progress, stop: Option<&AtomicBool>)`. A watcher thread copies the caller's flag into the run's own `CancelToken` every 20 ms. `run` calls it with `None`. Taking a winner cancels the run's token, not the caller's flag. New test `a_stop_flag_cancels_the_run_and_is_left_alone`. |
 | `crates/informal-fpv/src/progress.rs` (new) | `ProveProgress` / `PropProgress` / `ProgressKind`: the payload above, serde-serialised. `ProveSink` trait (`progress`, `line`). `Tracker` holds a run's state and emits events. Two unit tests. |
 | `crates/informal-fpv/src/session.rs` | Two `#[serde(skip)]` fields: `stop: Arc<AtomicBool>` and `sink: Option<Arc<dyn ProveSink>>`. `clear()` keeps both. `prove()` clears `stop`, starts a `Tracker` when there is a sink, runs a 500 ms heartbeat thread, and runs the per-property loop (now `prove_targets`). The loop checks `stop` before each property and passes it to `portfolio::run_until`. When it halts, the running property and every property not reached become `Undetermined { reason: "stopped" }`. `check_one` forwards engine `Progress` (bound) to the tracker. |
 | `crates/informal-fpv/src/worker.rs` | `Worker` holds the session's stop flag. `Worker::stop()` sets it from any thread without queueing. The test also calls `stop()` while idle. |
 | `crates/informal-fpv/src/lib.rs` | `pub mod progress` and re-exports. |
-| `ui/src-tauri/src/main.rs` | `EventSink` (a `ProveSink`) emits `prove-progress` / `console-line` through `AppHandle::emit` (`use tauri::Emitter`). The `AppHandle` is stored in a `OnceLock` in `setup`. New `shell_stop` command, registered in `generate_handler!`. The session gets the sink in the worker's `make` closure. |
+| `ui/src-tauri/src/{main,state,commands}.rs` | `EventSink` (a `ProveSink`) emits `prove-progress` / `console-line` through `AppHandle::emit` (`use tauri::Emitter`). The `AppHandle` is stored in a `OnceLock` in `setup`. New `shell_stop` command, registered in `generate_handler!`. The session gets the sink in the worker's `make` closure. |
 
 How the engines actually stop: external engines (`informal-engines-ext`) already
 poll `ctx.should_stop()` every 10 ms. When it turns true they kill their

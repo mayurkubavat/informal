@@ -16,18 +16,31 @@ pub type SnapshotSlot = Arc<Mutex<Arc<SessionSnapshot>>>;
 /// Thread-safe, immutable snapshot of a [`Session`]'s queryable state.
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
+    /// Current analyzed design files, parameters, and top module.
     pub design: Design,
+    /// Whether the design has been elaborated.
     pub elaborated: bool,
+    /// Configured clocks in the session.
     pub clocks: Vec<Clock>,
+    /// Configured reset expression, if any.
     pub reset: Option<String>,
+    /// All properties registered in the session.
     pub props: Vec<Property>,
+    /// All formal tasks defined in the session.
     pub tasks: Vec<Task>,
+    /// Name of the currently active task.
     pub current_task: String,
+    /// Default per-property time limit.
     pub time_limit: Duration,
+    /// Names of engines configured in the session.
     pub engine_names: Vec<String>,
+    /// Working directory for temporary models and traces.
     pub workdir: PathBuf,
+    /// Most recent environment consistency check result, if run.
     pub environment: Option<Environment>,
+    /// Elaborated module instance hierarchy.
     pub hierarchy: Vec<informal_svlang::Instance>,
+    /// Serialized JSON view of the session for front-end inspection.
     pub session_json: serde_json::Value,
 }
 

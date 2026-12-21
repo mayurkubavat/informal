@@ -1,3 +1,6 @@
+//! Interactive MCP App (`open_workbench`) and desktop window control (`gui_*`)
+//! tool definitions and output schemas.
+
 use super::{b, list, n, obj, one_of, s, schema, Tool};
 use serde_json::{json, Value};
 

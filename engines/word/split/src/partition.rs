@@ -47,40 +47,134 @@ pub struct InterfacePred {
 /// Control/datapath partition of a word-level Btor2 model.
 #[derive(Debug, Clone, Serialize)]
 pub struct SplitPartition {
+    /// Btor2 state IDs assigned to the bit-level control partition `S_c`.
     pub control_sids: Vec<u32>,
+    /// Btor2 state IDs assigned to the word-level datapath partition `S_d`.
     pub datapath_sids: Vec<u32>,
+    /// 1-bit interface comparators `P_rel` bridging `S_d` into `S_c`.
     pub interface_preds: Vec<InterfacePred>,
+    /// Map from Btor2 state ID to canonical signal name.
     pub state_names: BTreeMap<u32, String>,
+    /// Map from Btor2 state ID to bit-vector width (or element width for arrays).
     pub state_widths: BTreeMap<u32, u32>,
 }
 
 /// A proved relational axiom over `(S_c, P_rel)` injected into the abstract
 /// control model as a sound Btor2 `constraint`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+///
+/// Equality and hashing ignore the provenance `reason` string so semantically
+/// identical axioms proved via different paths deduplicate cleanly.
+#[derive(Debug, Clone, Serialize)]
 pub enum ProvedAxiom {
     /// Always holds: `(lhs_id == lhs_val) => (rhs_id == rhs_val)` in every state.
     Implies {
+        /// Original Btor2 node ID of the antecedent 1-bit signal.
         lhs_id: u32,
+        /// Required boolean polarity of `lhs_id`.
         lhs_val: bool,
+        /// Original Btor2 node ID of the consequent 1-bit signal.
         rhs_id: u32,
+        /// Implied boolean polarity of `rhs_id`.
         rhs_val: bool,
+        /// Provenance tag explaining how the axiom was established.
         reason: String,
     },
     /// Always holds: `node_id == value` in every reachable state.
     AlwaysConst {
+        /// Original Btor2 node ID of the 1-bit predicate or control bit.
         node_id: u32,
+        /// Constant boolean value proved invariant across all reachable states.
         value: bool,
+        /// Provenance tag explaining how the axiom was established.
         reason: String,
     },
     /// Holds in frame 0 (initial state): `init_cycle => (node_id == value)`.
     InitConst {
+        /// Original Btor2 node ID of the 1-bit predicate or control bit.
         node_id: u32,
+        /// Constant boolean value proved at frame 0.
         value: bool,
+        /// Provenance tag explaining how the axiom was established.
         reason: String,
     },
 }
 
+impl PartialEq for ProvedAxiom {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Implies {
+                    lhs_id: a1,
+                    lhs_val: v1,
+                    rhs_id: b1,
+                    rhs_val: w1,
+                    ..
+                },
+                Self::Implies {
+                    lhs_id: a2,
+                    lhs_val: v2,
+                    rhs_id: b2,
+                    rhs_val: w2,
+                    ..
+                },
+            ) => (a1, v1, b1, w1) == (a2, v2, b2, w2),
+            (
+                Self::AlwaysConst {
+                    node_id: n1,
+                    value: v1,
+                    ..
+                },
+                Self::AlwaysConst {
+                    node_id: n2,
+                    value: v2,
+                    ..
+                },
+            ) => (n1, v1) == (n2, v2),
+            (
+                Self::InitConst {
+                    node_id: n1,
+                    value: v1,
+                    ..
+                },
+                Self::InitConst {
+                    node_id: n2,
+                    value: v2,
+                    ..
+                },
+            ) => (n1, v1) == (n2, v2),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ProvedAxiom {}
+
+impl std::hash::Hash for ProvedAxiom {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Implies {
+                lhs_id,
+                lhs_val,
+                rhs_id,
+                rhs_val,
+                ..
+            } => {
+                lhs_id.hash(state);
+                lhs_val.hash(state);
+                rhs_id.hash(state);
+                rhs_val.hash(state);
+            }
+            Self::AlwaysConst { node_id, value, .. } | Self::InitConst { node_id, value, .. } => {
+                node_id.hash(state);
+                value.hash(state);
+            }
+        }
+    }
+}
+
 impl ProvedAxiom {
+    /// Format this axiom as a concise human-readable string for reports.
     pub fn description(&self) -> String {
         match self {
             ProvedAxiom::Implies {
@@ -162,7 +256,7 @@ pub fn partition_model(model: &Model, cfg: &PartitionConfig) -> SplitPartition {
             .unwrap_or_else(|| format!("state_{}", line.id));
         let (width, is_array) = match line.sort.and_then(|s| model.sort(s)) {
             Some(Sort::BitVec(w)) => (w, false),
-            Some(Sort::Array { element, .. }) => (element, true),
+            Some(Sort::Array { element, .. }) => (model.width(element).unwrap_or(1), true),
             None => (1, false),
         };
         state_names.insert(line.id, name);

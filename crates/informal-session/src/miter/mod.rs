@@ -16,6 +16,7 @@ mod replay;
 pub use builder::build_miter_btor2;
 pub use replay::{replay_miter_cex, sanitize_tag};
 
+/// Resolved BTOR2 signal reference returned by [`resolve_signal`].
 #[derive(Debug, Clone)]
 pub struct ResolvedSig {
     /// Signed node reference (`+id` or `-id`).
@@ -28,15 +29,19 @@ pub struct ResolvedSig {
     pub name: String,
 }
 
+/// Conditional divergence or corruption hook attached to a BTOR2 node in [`MiterSpec`].
 #[derive(Debug, Clone)]
 pub struct CondDivergence {
+    /// Positive BTOR2 node ID of the target signal or state.
     pub node_id: u32,
     /// 1-bit signed node ref in the original model; when true in copy k,
     /// copy k sees an independent fresh input instead of the functional node.
     pub corrupt_cond: i64,
+    /// Short label used to name synthesized divergence inputs.
     pub label: String,
 }
 
+/// Configuration specifying how [`build_miter_btor2`] constructs a 2-safety miter.
 #[derive(Debug, Clone)]
 pub struct MiterSpec {
     /// Primary/cut/X `Op::Input` line IDs allowed to differ between Copy 0 and Copy 1.
@@ -277,21 +282,7 @@ pub fn collect_xprop_sinks(
 }
 
 pub(super) fn sanitize_btor_sym(sym: &str) -> String {
-    let s: String = sym
-        .chars()
-        .map(|c| {
-            if c.is_whitespace() || c == ';' {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    if s.is_empty() {
-        "sig".to_string()
-    } else {
-        s
-    }
+    crate::sym_util::sanitize_btor_sym(sym)
 }
 
 pub(super) fn is_internal_helper(sym: &str) -> bool {

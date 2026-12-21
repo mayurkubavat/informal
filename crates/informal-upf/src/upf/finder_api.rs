@@ -9,20 +9,32 @@ use crate::ir::SupplyDirection;
 /// Object types queried by `find_objects`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ObjectType {
+    /// Hierarchical module/cell instance (`inst`).
     Inst,
+    /// Leaf cell instance (`cell`).
     Cell,
+    /// Design boundary port (`port`).
     Port,
+    /// Signal net (`net`).
     Net,
+    /// Instance pin (`pin`).
     Pin,
+    /// Sequential register/latch element (`reg`).
     Reg,
+    /// Module or cell model definition (`mod`).
     Mod,
+    /// UPF supply port (`supply_port`).
     SupplyPort,
+    /// UPF supply net (`supply_net`).
     SupplyNet,
+    /// UPF supply set (`supply_set`).
     SupplySet,
+    /// UPF power domain (`power_domain`).
     PowerDomain,
 }
 
 impl ObjectType {
+    /// Parses a `find_objects -object_type` token.
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "inst" | "instance" => Ok(Self::Inst),

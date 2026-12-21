@@ -1,6 +1,6 @@
 //! `informal_engine::Engine` adapter for `Split-IC3` (`split`).
 
-use crate::solver::{solve_split_ic3, SplitConfig};
+use crate::solver::{solve_split_ic3_ctx, SplitConfig};
 use informal_bmc::{result, unknown};
 use informal_engine::{
     Capabilities, CheckRequest, Effort, Engine, EngineDomain, EngineKind, EngineResult,
@@ -31,8 +31,11 @@ impl Engine for SplitEngine {
         }
     }
 
-    fn check(&self, req: &CheckRequest, _ctx: &RunContext) -> anyhow::Result<EngineResult> {
+    fn check(&self, req: &CheckRequest, ctx: &RunContext) -> anyhow::Result<EngineResult> {
         let t0 = Instant::now();
+        if ctx.should_stop() {
+            return Ok(result(self.name(), unknown(ctx.stop_reason()), t0));
+        }
         let text = match std::fs::read_to_string(&req.model) {
             Ok(t) => t,
             Err(e) => return Ok(result(self.name(), unknown(format!("{e}")), t0)),
@@ -45,7 +48,7 @@ impl Engine for SplitEngine {
             timeout: req.timeout,
             ..SplitConfig::default()
         };
-        match solve_split_ic3(&model, &cfg, informal_sat::best) {
+        match solve_split_ic3_ctx(&model, &cfg, informal_sat::best, ctx) {
             Ok(res) if res.report.certified => Ok(result(self.name(), res.verdict, t0)),
             Ok(res) => Ok(result(
                 self.name(),

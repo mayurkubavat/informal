@@ -20,18 +20,37 @@ from typing import Any
 
 
 def discover_models(suite: Path) -> list[Path]:
+    """Return sorted `.btor2`, `.aig`, and `.aag` model files under `suite`."""
     exts = {".btor2", ".aig", ".aag"}
-    models = [p for p in sorted(suite.rglob("*")) if p.is_file() and p.suffix.lower() in exts]
-    return models
+    return [p for p in sorted(suite.rglob("*")) if p.is_file() and p.suffix.lower() in exts]
+
+
+def _extract_json_payload(raw_out: str) -> dict[str, Any] | None:
+    """Extract the first JSON object from stdout, tolerating leading/trailing text."""
+    decoder = json.JSONDecoder()
+    idx = 0
+    while True:
+        brace = raw_out.find("{", idx)
+        if brace < 0:
+            return None
+        try:
+            obj, _ = decoder.raw_decode(raw_out, brace)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        idx = brace + 1
 
 
 def run_one(
     binary: Path,
     model: Path,
+    model_key: str,
     engine: str,
     timeout_s: int,
     cert_dir: Path | None,
 ) -> dict[str, Any]:
+    """Run one engine against one model and return a normalized result record."""
     cmd = [
         str(binary),
         "check",
@@ -59,7 +78,7 @@ def run_one(
         wall_s = time.monotonic() - t0
     except subprocess.TimeoutExpired:
         return {
-            "model": model.name,
+            "model": model_key,
             "engine": engine,
             "verdict": "unknown",
             "reason": "harness-timeout",
@@ -70,28 +89,23 @@ def run_one(
     verdict = "unknown"
     reason = ""
     raw_out = proc.stdout.strip()
-    if raw_out:
-        brace = raw_out.find("{")
-        if brace >= 0:
-            try:
-                payload = json.loads(raw_out[brace:])
-                v = payload.get("verdict")
-                if isinstance(v, str):
-                    verdict = v.lower()
-                elif isinstance(v, dict):
-                    if "Safe" in v or "safe" in v:
-                        verdict = "safe"
-                    elif "Unsafe" in v or "unsafe" in v:
-                        verdict = "unsafe"
-                    elif "Unknown" in v or "unknown" in v:
-                        verdict = "unknown"
-                        reason = str(v)
-            except json.JSONDecodeError:
-                pass
+    payload = _extract_json_payload(raw_out) if raw_out else None
+    if payload is not None:
+        v = payload.get("verdict")
+        if isinstance(v, str):
+            verdict = v.lower()
+        elif isinstance(v, dict):
+            if "Safe" in v or "safe" in v:
+                verdict = "safe"
+            elif "Unsafe" in v or "unsafe" in v:
+                verdict = "unsafe"
+            elif "Unknown" in v or "unknown" in v:
+                verdict = "unknown"
+                reason = str(v)
 
     solved = verdict in {"safe", "unsafe"}
     return {
-        "model": model.name,
+        "model": model_key,
         "engine": engine,
         "verdict": verdict,
         "reason": reason,
@@ -102,12 +116,28 @@ def run_one(
 
 
 def main() -> int:
+    """CLI entrypoint for running A/B engine benchmarks."""
     ap = argparse.ArgumentParser(description="InFormal reproducible A/B engine benchmark harness")
-    ap.add_argument("--bin", type=Path, default=Path("target/debug/informal"), help="Path to informal binary")
-    ap.add_argument("--suite", type=Path, required=True, help="Directory of .btor2/.aig/.aag models")
+    ap.add_argument(
+        "--bin",
+        type=Path,
+        default=Path("target/debug/informal"),
+        help="Path to informal binary",
+    )
+    ap.add_argument(
+        "--suite",
+        type=Path,
+        required=True,
+        help="Directory of .btor2/.aig/.aag models",
+    )
     ap.add_argument("--engines", type=str, required=True, help="Comma-separated engine IDs")
     ap.add_argument("--timeout", type=int, default=15, help="Per-model wall timeout in seconds")
-    ap.add_argument("--cert-dir", type=Path, default=None, help="Optional certificate output directory")
+    ap.add_argument(
+        "--cert-dir",
+        type=Path,
+        default=None,
+        help="Optional certificate output directory",
+    )
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON summary output path")
     args = ap.parse_args()
 
@@ -120,19 +150,24 @@ def main() -> int:
         return 1
     engines = [e.strip() for e in args.engines.split(",") if e.strip()]
 
+    model_keys = {m: m.relative_to(args.suite).as_posix() for m in models}
     records: list[dict[str, Any]] = []
-    per_model_verdicts: dict[str, set[str]] = {m.name: set() for m in models}
+    per_model_verdicts: dict[str, set[str]] = {k: set() for k in model_keys.values()}
 
     for eng in engines:
         for m in models:
-            rec = run_one(args.bin, m, eng, args.timeout, args.cert_dir)
+            key = model_keys[m]
+            rec = run_one(args.bin, m, key, eng, args.timeout, args.cert_dir)
             records.append(rec)
             if rec["verdict"] in {"safe", "unsafe"}:
-                per_model_verdicts[m.name].add(rec["verdict"])
+                per_model_verdicts[key].add(rec["verdict"])
 
     contradictions = [m for m, vs in per_model_verdicts.items() if len(vs) > 1]
 
-    print(f"\n### InFormal Engine Benchmark (`{args.suite}`, {len(models)} models, timeout={args.timeout}s)\n")
+    print(
+        f"\n### InFormal Engine Benchmark (`{args.suite}`, {len(models)} models, "
+        f"timeout={args.timeout}s)\n"
+    )
     print("| Engine | Solved | Safe | Unsafe | Unknown | PAR-2 (s) | Median Solved (s) |")
     print("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
 
@@ -155,7 +190,10 @@ def main() -> int:
         par2 = round(sum(r["par2_s"] for r in rows), 3)
         med = round(statistics.median(solved_times), 4) if solved_times else None
         med_str = f"{med:.4f}" if med is not None else "-"
-        print(f"| `{eng}` | {solved}/{len(rows)} | {safe} | {unsafe} | {unknown} | {par2:.3f} | {med_str} |")
+        print(
+            f"| `{eng}` | {solved}/{len(rows)} | {safe} | {unsafe} | {unknown} "
+            f"| {par2:.3f} | {med_str} |"
+        )
         summary["engines"][eng] = {
             "solved": solved,
             "total": len(rows),

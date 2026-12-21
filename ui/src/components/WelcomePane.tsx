@@ -3,7 +3,7 @@
 // Supports drag-and-drop `.tcl` / `.sv` / `.f` files, one-click actions,
 // starter workspaces, recent sessions, shortcuts, and 1-click MCP socket copy.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AiStatus } from "../backend";
 import type { RecentSession } from "../store/workbenchStore";
 import { Logo } from "./Logo";
@@ -48,6 +48,7 @@ function splitPath(p: string): { base: string; dir: string } {
   return { base, dir: parts.join("/") };
 }
 
+/** Standalone desktop launchpad shown when no design or property is loaded. */
 export function WelcomePane({
   ai,
   recent,
@@ -63,6 +64,13 @@ export function WelcomePane({
   const [customPath, setCustomPath] = useState("");
   const [copied, setCopied] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const mcpCmd = ai?.socket ? `informal mcp --connect ${ai.socket}` : "informal mcp --connect";
 
@@ -244,7 +252,11 @@ export function WelcomePane({
               onClick={() => {
                 navigator.clipboard?.writeText(mcpCmd).then(() => {
                   setCopied(true);
-                  setTimeout(() => setCopied(false), 1800);
+                  if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+                  copyTimerRef.current = setTimeout(() => {
+                    copyTimerRef.current = null;
+                    setCopied(false);
+                  }, 1800);
                 }).catch(() => {});
               }}
             >

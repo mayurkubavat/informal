@@ -10,12 +10,17 @@
 use crate::session::{Kind, Session, SourceLoc, EMBEDDED};
 use std::path::Path;
 
+/// Default session task name created by `check_conn`.
 pub const DEFAULT_CONN_TASK: &str = "Connectivity";
 
+/// One parsed formal connectivity rule ready to be lowered into an SVA assertion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnRule {
+    /// Sanitized assertion name derived from the CSV rule column (or line number).
     pub name: String,
+    /// Hierarchical source signal path relative to the design top.
     pub src: String,
+    /// Hierarchical destination signal path relative to the design top.
     pub dst: String,
     /// Optional enabling condition (column-wise OR-of-ANDs from `CONDITION` rows,
     /// or column 3 of a simple CSV).
@@ -201,7 +206,7 @@ pub fn parse_conn_csv(text: &str, top: Option<&str>) -> Result<Vec<ConnRule>, St
             }
             let simple_cond = cols
                 .get(3)
-                .map(|s| strip_top_prefix(top, s))
+                .map(|s| strip_top_prefix_in_expr(top, s))
                 .filter(|s| !s.is_empty() && s != "1" && s != "1'b1" && s != "*");
             let latency = match cols.get(4).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 Some(d) => parse_latency_spec(d, line_no)?,
@@ -317,6 +322,43 @@ fn strip_top_prefix(top: Option<&str>, raw: &str) -> String {
         }
     }
     trimmed.to_string()
+}
+
+fn is_ident_boundary_before(prev: Option<char>) -> bool {
+    !matches!(prev, Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
+}
+
+/// Strips `<top>.` prefixes from every hierarchical identifier token inside an
+/// expression while preserving non-matching identifier suffixes such as
+/// `my_top.sig` or nested submodule paths such as `u_sub.top.sig`.
+fn strip_top_prefix_in_expr(top: Option<&str>, raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(t) = top.filter(|t| !t.is_empty()) else {
+        return trimmed.to_string();
+    };
+    let needle = format!("{t}.");
+    let mut out = String::with_capacity(trimmed.len());
+    let mut rest = trimmed;
+    let mut prev: Option<char> = None;
+    while !rest.is_empty() {
+        if is_ident_boundary_before(prev) && rest.starts_with(&needle) {
+            let after = &rest[needle.len()..];
+            if after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '\\')
+            {
+                rest = after;
+                prev = Some('.');
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        prev = Some(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
 }
 
 fn sanitize_prop_name(raw: &str, line_no: u32) -> String {
@@ -443,5 +485,36 @@ LATENCY, 1, 1
             rules[1].to_sva_expr(),
             "1'b1 |-> ##1 ((u_rx.data_i) == $past(u_tx.data_o, 1))"
         );
+    }
+
+    #[test]
+    fn strips_top_prefix_across_all_condition_tokens_respecting_boundaries() {
+        let csv = "\
+name, src, dst, cond, delay
+c_multi, top.u_a.d, top.u_b.q, top.en && !top.stall, 0
+c_ops, top.a, top.b, \"(top.mode == 2'd1) || (~top.rst_n && top.u_sub.valid[top.idx])\", 1
+c_boundary, top.a, top.b, \"my_top.x && !top.y && u_sub.top.z && top.top.inner\", 0
+c_dollar, top.a, top.b, \"$top.x || top1.y || top.ok\", 0
+";
+        let rules = parse_conn_csv(csv, Some("top")).unwrap();
+        assert_eq!(rules.len(), 4);
+
+        assert_eq!(rules[0].cond.as_deref(), Some("en && !stall"));
+        assert_eq!(
+            rules[0].to_sva_expr(),
+            "(en && !stall) |-> ((u_b.q) == (u_a.d))"
+        );
+
+        assert_eq!(
+            rules[1].cond.as_deref(),
+            Some("(mode == 2'd1) || (~rst_n && u_sub.valid[idx])")
+        );
+
+        assert_eq!(
+            rules[2].cond.as_deref(),
+            Some("my_top.x && !y && u_sub.top.z && top.inner")
+        );
+
+        assert_eq!(rules[3].cond.as_deref(), Some("$top.x || top1.y || ok"));
     }
 }

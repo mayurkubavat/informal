@@ -4,6 +4,8 @@
 //! formal verification portfolios can dynamically suspend stalled/ballooning
 //! engines and promote reserve specialists onto reclaimed CPU slots.
 
+#![warn(missing_docs)]
+
 pub mod controller;
 pub mod telemetry;
 

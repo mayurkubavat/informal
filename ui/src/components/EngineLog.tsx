@@ -5,6 +5,7 @@ import type { EngineLine } from "../backend";
 // scrollback, each line tagged with its property and engine. stderr lines
 // are dimmed, not coloured. Clear empties it; with autoscroll on, new lines
 // keep the end in view.
+/** Scrollable raw solver stdout/stderr log viewer for the bottom dock. */
 export function EngineLog({
   hidden, lines, dropped, autoscroll, onAutoscroll, onClear,
 }: {

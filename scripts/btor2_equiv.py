@@ -30,44 +30,56 @@ TRAILING_INTS = {"slice": 2, "uext": 1, "sext": 1}
 
 
 class Model:
+    """Parsed Btor2 transition system used to construct an equivalence miter."""
+
     def __init__(self, path):
-        self.sorts = {}     # id -> ("bitvec", w) | ("array", index sort, element sort), structural
-        self.vars = {}      # symbol -> (id, sort id, "input" | "state")
-        self.lines = []     # (id, op, fields after op, symbol)
-        self.init, self.next = {}, {}   # state id -> value node
+        """Parse a Btor2 model from `path`."""
+        self.sorts = {}  # id -> ("bitvec", w) | ("array", idx, elem), structural
+        self.vars = {}  # symbol -> (id, sort id, "input" | "state")
+        self.lines = []  # (id, op, fields after op)
+        self.init, self.next = {}, {}  # state id -> value node
         self.bad, self.constraint, self.fair, self.justice = [], [], [], []
         anonymous = 0
-        for raw in open(path):
-            text = raw.split(";")[0].split()
-            if not text:
-                continue
-            nid, op, rest = int(text[0]), text[1], text[2:]
-            symbol = None
-            if op == "sort":
-                self.sorts[nid] = ("bitvec", int(rest[1])) if rest[0] == "bitvec" else \
-                    ("array", self.sorts[int(rest[1])], self.sorts[int(rest[2])])
-            elif op in ("input", "state"):
-                if len(rest) > 1:
-                    symbol = rest[1]
-                else:
-                    anonymous += 1
-                    symbol = f"<unnamed {op} {anonymous}>"
-                if symbol in self.vars:
-                    raise Undecided(f"{path}: two variables named {symbol}")
-                self.vars[symbol] = (nid, int(rest[0]), op)
-            elif op == "init":
-                self.init[int(rest[1])] = int(rest[2])
-            elif op == "next":
-                self.next[int(rest[1])] = int(rest[2])
-            elif op in ("bad", "constraint", "fair"):
-                getattr(self, op).append(int(rest[0]))
-            elif op == "justice":
-                self.justice.append([int(x) for x in rest[1:1 + int(rest[0])]])
-            self.lines.append((nid, op, rest))
-        self.top = max(l[0] for l in self.lines)
+        with open(path, encoding="utf-8") as fh:
+            for raw in fh:
+                text = raw.split(";")[0].split()
+                if not text:
+                    continue
+                nid, op, rest = int(text[0]), text[1], text[2:]
+                symbol = None
+                if op == "sort":
+                    if rest[0] == "bitvec":
+                        self.sorts[nid] = ("bitvec", int(rest[1]))
+                    else:
+                        self.sorts[nid] = (
+                            "array",
+                            self.sorts[int(rest[1])],
+                            self.sorts[int(rest[2])],
+                        )
+                elif op in ("input", "state"):
+                    if len(rest) > 1:
+                        symbol = rest[1]
+                    else:
+                        anonymous += 1
+                        symbol = f"<unnamed {op} {anonymous}>"
+                    if symbol in self.vars:
+                        raise Undecided(f"{path}: two variables named {symbol}")
+                    self.vars[symbol] = (nid, int(rest[0]), op)
+                elif op == "init":
+                    self.init[int(rest[1])] = int(rest[2])
+                elif op == "next":
+                    self.next[int(rest[1])] = int(rest[2])
+                elif op in ("bad", "constraint", "fair"):
+                    getattr(self, op).append(int(rest[0]))
+                elif op == "justice":
+                    self.justice.append([int(x) for x in rest[1 : 1 + int(rest[0])]])
+                self.lines.append((nid, op, rest))
+        self.top = max(entry[0] for entry in self.lines)
 
 
 class Undecided(Exception):
+    """Raised when two Btor2 models have incompatible interfaces."""
+
     pass
 
 
@@ -83,7 +95,9 @@ def miter(a, b):
     # Model B after it, its variables replaced by A's of the same name.
     if set(a.vars) != set(b.vars):
         only = sorted(set(a.vars) ^ set(b.vars))
-        raise Undecided(f"the models do not have the same inputs and registers: {', '.join(only[:8])}")
+        raise Undecided(
+            f"the models do not have the same inputs and registers: {', '.join(only[:8])}"
+        )
     remap = {}
     for symbol, (bid, bsort, bkind) in b.vars.items():
         aid, asort, akind = a.vars[symbol]
@@ -144,9 +158,14 @@ def miter(a, b):
                 raise Undecided(f"{symbol} has a {what} in one model only")
             if aid in fa:
                 differ(fa[aid], int(ref(str(fb[bid]))))
-    bref = lambda ids: [int(ref(str(i))) for i in ids]
-    if len(a.bad) != len(b.bad) or len(a.fair) != len(b.fair) or \
-            [len(j) for j in a.justice] != [len(j) for j in b.justice]:
+    def bref(ids):
+        return [int(ref(str(i))) for i in ids]
+
+    if (
+        len(a.bad) != len(b.bad)
+        or len(a.fair) != len(b.fair)
+        or [len(j) for j in a.justice] != [len(j) for j in b.justice]
+    ):
         raise Undecided("the models do not have the same number of checks")
     for x, y in zip(a.bad, bref(b.bad)):
         differ(x, y)
@@ -164,10 +183,16 @@ def miter(a, b):
 
 
 def main():
+    """CLI entrypoint for building and checking a Btor2 equivalence miter."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("old")
     ap.add_argument("new")
-    ap.add_argument("-o", "--out", default=None, help="where to write the miter (default: <new>.miter.btor2)")
+    ap.add_argument(
+        "-o",
+        "--out",
+        default=None,
+        help="where to write the miter (default: <new>.miter.btor2)",
+    )
     ap.add_argument("--informal", default="target/debug/informal")
     ap.add_argument("--timeout", default="60")
     args = ap.parse_args()
@@ -177,9 +202,13 @@ def main():
     except Undecided as e:
         print(f"undecided: {e}")
         return 2
-    open(out, "w").write(text)
-    r = subprocess.run([args.informal, "check", out, "--timeout", args.timeout],
-                       capture_output=True, text=True)
+    with open(out, "w", encoding="utf-8") as out_fh:
+        out_fh.write(text)
+    r = subprocess.run(
+        [args.informal, "check", out, "--timeout", args.timeout],
+        capture_output=True,
+        text=True,
+    )
     verdict = (r.stdout + r.stderr).lower()
     if r.returncode == 20:
         print("same: no register or input value makes the two models disagree")
@@ -187,7 +216,8 @@ def main():
     if r.returncode == 10:
         print(f"differs: a witness exists (run `{args.informal} check {out}`)")
         return 1
-    print(f"undecided: the engines gave no answer (exit {r.returncode}): {verdict.strip().splitlines()[-1] if verdict.strip() else ''}")
+    last_line = verdict.strip().splitlines()[-1] if verdict.strip() else ""
+    print(f"undecided: the engines gave no answer (exit {r.returncode}): {last_line}")
     return 2
 
 

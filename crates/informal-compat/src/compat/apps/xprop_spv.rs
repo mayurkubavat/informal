@@ -1,3 +1,15 @@
+//! Formal X-Propagation (`check_xprop`), Security Path Verification
+//! (`check_spv`), and causal counterexample root-cause analysis (`why_cex`)
+//! Tcl command implementations.
+//!
+//! # Invariants
+//!
+//! - `check_xprop` and `check_spv` construct exact 2-copy self-composition
+//!   miters over the elaborated session without mutating the primary task's
+//!   assertions.
+//! - `why_cex` requires an existing failing assertion or covered witness trace
+//!   and reports a clear diagnostic error for unprocessed or proven properties.
+
 use super::super::Args;
 use crate::session::{parse_duration, Session};
 use informal_tcl::Value;

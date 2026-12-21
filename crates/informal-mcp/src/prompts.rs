@@ -4,10 +4,15 @@
 
 use serde_json::{json, Value};
 
+/// Static metadata for one server-hosted MCP prompt playbook.
 pub struct PromptSpec {
+    /// Machine-readable prompt identifier used in `prompts/get`.
     pub name: &'static str,
+    /// Human-readable title shown in client prompt catalogs.
     pub title: &'static str,
+    /// Concise summary of the verification workflow this prompt encodes.
     pub description: &'static str,
+    /// Prompt arguments as `(name, description, required)` tuples.
     pub arguments: &'static [(&'static str, &'static str, bool)],
 }
 
@@ -78,6 +83,7 @@ const PROMPTS: &[PromptSpec] = &[
     },
 ];
 
+/// Return the MCP `prompts/list` payload listing all available playbooks.
 pub fn list() -> Value {
     let items: Vec<Value> = PROMPTS
         .iter()
@@ -104,6 +110,7 @@ pub fn list() -> Value {
     json!({"prompts": items})
 }
 
+/// Render a hydrated MCP `prompts/get` playbook using live session context `ctx`.
 pub fn get(name: &str, args: &Value, ctx: &Value) -> Result<Value, String> {
     let top = ctx["top"].as_str().unwrap_or("(not elaborated)");
     let clocks = ctx["clocks"].as_str().unwrap_or("none");

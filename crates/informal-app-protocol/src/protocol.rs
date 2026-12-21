@@ -16,17 +16,23 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+/// Default session task name created by `check_protocol`.
 pub const DEFAULT_PROTOCOL_TASK: &str = "Protocol";
 
+/// Supported standard on-chip bus protocols for VIP SVA generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BusProtocol {
+    /// AMBA AXI4-Lite register/control bus protocol.
     Axi4Lite,
+    /// OpenTitan TileLink Uncached Lightweight (TL-UL) bus protocol.
     Tlul,
+    /// AMBA APB3 / APB4 peripheral bus protocol.
     Apb,
 }
 
 impl BusProtocol {
+    /// Parses a protocol identifier (such as `axi4lite`, `tlul`, or `apb`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "axi4lite" | "axi4-lite" | "axil" | "axi_lite" => Ok(Self::Axi4Lite),
@@ -38,6 +44,7 @@ impl BusProtocol {
         }
     }
 
+    /// Returns the canonical lowercase protocol name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Axi4Lite => "axi4lite",
@@ -47,15 +54,20 @@ impl BusProtocol {
     }
 }
 
+/// DUT verification role determining which bus rules become assertions versus assumptions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BusRole {
+    /// DUT is the bus initiator: assert master rules and assume slave rules.
     Master,
+    /// DUT is the bus subordinate: assume master rules and assert slave rules.
     Slave,
+    /// Passive monitor: assert both master and slave protocol rules.
     Monitor,
 }
 
 impl BusRole {
+    /// Parses a bus role string (`master`/`host`/`initiator`, `slave`/`device`/`target`/`subordinate`, or `monitor`/`passive`/`both`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "master" | "host" | "initiator" => Ok(Self::Master),
@@ -82,13 +94,20 @@ impl BusRole {
     }
 }
 
+/// Configuration for generating a formal bus protocol VIP suite.
 #[derive(Debug, Clone)]
 pub struct ProtocolSpec {
+    /// Instance tag used as the prefix of generated property names.
     pub name: String,
+    /// Bus protocol rule set to synthesize.
     pub protocol: BusProtocol,
+    /// DUT role controlling assert vs. assume partitioning.
     pub role: BusRole,
+    /// Optional signal-name prefix prepended when resolving canonical bus ports.
     pub prefix: String,
+    /// Explicit `canonical_signal -> dut_signal` overrides.
     pub map: HashMap<String, String>,
+    /// Target session task name (typically [`DEFAULT_PROTOCOL_TASK`]).
     pub task: String,
 }
 
@@ -122,6 +141,51 @@ fn resolve_bus_sig(
     None
 }
 
+fn lookup_sig_width(known_widths: &HashMap<String, u64>, sig: &str) -> Option<u64> {
+    known_widths
+        .get(sig)
+        .copied()
+        .or_else(|| {
+            known_widths
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(sig))
+                .map(|(_, &w)| w)
+        })
+        .filter(|&w| w > 0)
+}
+
+fn format_all_ones_literal(width: u64) -> String {
+    let w = width.max(1) as usize;
+    if w.is_multiple_of(4) {
+        format!("{w}'h{}", "F".repeat(w / 4))
+    } else {
+        format!("{w}'b{}", "1".repeat(w))
+    }
+}
+
+fn tlul_putfull_mask_expr(
+    a_valid: &str,
+    a_opcode: &str,
+    a_size: &str,
+    a_mask: &str,
+    mask_width: u64,
+    size_width: Option<u64>,
+) -> Option<String> {
+    if mask_width == 0 || !mask_width.is_power_of_two() {
+        return None;
+    }
+    let full_size = u64::from(mask_width.trailing_zeros());
+    let min_size_bits = u64::from((u64::BITS - full_size.leading_zeros()).max(1));
+    let sz_w = size_width
+        .filter(|&w| w > 0)
+        .unwrap_or(min_size_bits.max(2))
+        .max(min_size_bits);
+    let full_mask = format_all_ones_literal(mask_width);
+    Some(format!(
+        "({a_valid} && ({a_opcode} == 3'd0) && ({a_size} == {sz_w}'d{full_size})) |-> ({a_mask} == {full_mask})"
+    ))
+}
+
 /// Creates a formal bus protocol VIP property suite inside `spec.task`.
 pub fn create_protocol_vip(s: &mut Session, spec: &ProtocolSpec) -> Result<Vec<String>, String> {
     if !s.elaborated && !s.dry_run {
@@ -130,17 +194,22 @@ pub fn create_protocol_vip(s: &mut Session, spec: &ProtocolSpec) -> Result<Vec<S
     }
     let top = s.design.top.clone().unwrap_or_default();
     let top_prefix = format!("{top}.");
-    let known_rels: HashSet<String> = s
+    let known_widths: HashMap<String, u64> = s
         .elab
         .as_ref()
         .map(|d| {
             d.signals
                 .iter()
                 .filter(|sig| !sig.constant)
-                .filter_map(|sig| sig.path.strip_prefix(&top_prefix).map(String::from))
+                .filter_map(|sig| {
+                    sig.path
+                        .strip_prefix(&top_prefix)
+                        .map(|rel| (rel.to_string(), sig.width))
+                })
                 .collect()
         })
         .unwrap_or_default();
+    let known_rels: HashSet<String> = known_widths.keys().cloned().collect();
 
     let req = |canon: &str, alts: &[&str]| -> Result<String, String> {
         resolve_bus_sig(&known_rels, &spec.prefix, &spec.map, canon, alts).ok_or_else(|| {
@@ -323,13 +392,19 @@ pub fn create_protocol_vip(s: &mut Session, spec: &ProtocolSpec) -> Result<Vec<S
                 ),
             ));
             if let (Some(ref m), Some(ref sz)) = (&a_mask, &a_size) {
-                items.push((
-                    format!("{tag}_a_putfull_mask"),
-                    m_kind,
-                    format!(
-                        "({a_valid} && ({a_opcode} == 3'd0) && ({sz} == 2'd2)) |-> ({m} == 4'hF)"
-                    ),
-                ));
+                let mask_w = lookup_sig_width(&known_widths, m)
+                    .or_else(|| {
+                        lookup_sig_width(&known_widths, &a_data)
+                            .filter(|&dw| dw >= 8)
+                            .map(|dw| dw / 8)
+                    })
+                    .unwrap_or(4);
+                let size_w = lookup_sig_width(&known_widths, sz);
+                if let Some(expr) =
+                    tlul_putfull_mask_expr(&a_valid, &a_opcode, sz, m, mask_w, size_w)
+                {
+                    items.push((format!("{tag}_a_putfull_mask"), m_kind, expr));
+                }
             }
 
             items.push((
@@ -440,9 +515,144 @@ pub fn create_protocol_vip(s: &mut Session, spec: &ProtocolSpec) -> Result<Vec<S
     Ok(created)
 }
 
+/// Formats a text summary of protocol VIP properties in `task`.
 pub fn format_protocol_report(s: &Session, task: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Bus protocol VIP report (task `{task}`):");
     out.push_str(&s.report_of(Some(task)));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "informal-app-protocol-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn tlul_sv_module(data_w: usize, mask_w: usize, size_w: usize) -> String {
+        let dm = data_w - 1;
+        let mm = mask_w - 1;
+        let sm = size_w - 1;
+        format!(
+            r#"
+module tlul_dut (
+  input  logic         clk,
+  input  logic         rst_n,
+  input  logic         a_valid,
+  output logic         a_ready,
+  input  logic [2:0]   a_opcode,
+  input  logic [7:0]   a_address,
+  input  logic [{dm}:0] a_data,
+  input  logic [{mm}:0] a_mask,
+  input  logic [{sm}:0] a_size,
+  output logic         d_valid,
+  input  logic         d_ready,
+  output logic [2:0]   d_opcode,
+  output logic [{dm}:0] d_data
+);
+  assign a_ready  = 1'b1;
+  assign d_valid  = 1'b0;
+  assign d_opcode = 3'd0;
+  assign d_data   = {data_w}'d0;
+endmodule
+"#
+        )
+    }
+
+    fn putfull_mask_expr_for_bus(data_w: usize, mask_w: usize, size_w: usize) -> String {
+        let dir = temp_dir(&format!("tlul-{data_w}"));
+        let sv_path = dir.join("tlul_dut.sv");
+        std::fs::write(&sv_path, tlul_sv_module(data_w, mask_w, size_w)).unwrap();
+
+        let mut s = Session::new(Vec::new(), dir.join("work"));
+        s.design.files.push(sv_path);
+        s.elaborate(Some("tlul_dut".into())).unwrap();
+
+        let spec = ProtocolSpec {
+            name: "tl".into(),
+            protocol: BusProtocol::Tlul,
+            role: BusRole::Slave,
+            prefix: String::new(),
+            map: HashMap::new(),
+            task: DEFAULT_PROTOCOL_TASK.into(),
+        };
+        create_protocol_vip(&mut s, &spec).unwrap();
+        let expr = s
+            .props
+            .iter()
+            .find(|p| p.name.ends_with("tl_a_putfull_mask"))
+            .expect("tl_a_putfull_mask property generated")
+            .expr
+            .clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        expr
+    }
+
+    #[test]
+    fn tlul_putfull_mask_parameterizes_across_bus_widths() {
+        // 32-bit bus: 4-bit mask, 2-bit size -> full size 2'd2, mask 4'hF
+        assert_eq!(
+            putfull_mask_expr_for_bus(32, 4, 2),
+            "(a_valid && (a_opcode == 3'd0) && (a_size == 2'd2)) |-> (a_mask == 4'hF)"
+        );
+
+        // 64-bit bus: 8-bit mask, 3-bit size -> full size 3'd3, mask 8'hFF
+        assert_eq!(
+            putfull_mask_expr_for_bus(64, 8, 3),
+            "(a_valid && (a_opcode == 3'd0) && (a_size == 3'd3)) |-> (a_mask == 8'hFF)"
+        );
+
+        // 16-bit bus: 2-bit mask, 2-bit size -> full size 2'd1, mask 2'b11
+        assert_eq!(
+            putfull_mask_expr_for_bus(16, 2, 2),
+            "(a_valid && (a_opcode == 3'd0) && (a_size == 2'd1)) |-> (a_mask == 2'b11)"
+        );
+
+        // 128-bit bus: 16-bit mask, 3-bit size -> full size 3'd4, mask 16'hFFFF
+        assert_eq!(
+            putfull_mask_expr_for_bus(128, 16, 3),
+            "(a_valid && (a_opcode == 3'd0) && (a_size == 3'd4)) |-> (a_mask == 16'hFFFF)"
+        );
+    }
+
+    #[test]
+    fn tlul_putfull_mask_defaults_to_32bit_in_dry_run() {
+        let dir = temp_dir("tlul-dry");
+        let mut s = Session::new(Vec::new(), dir.join("work"));
+        s.dry_run = true;
+        let spec = ProtocolSpec {
+            name: "tl".into(),
+            protocol: BusProtocol::Tlul,
+            role: BusRole::Master,
+            prefix: String::new(),
+            map: HashMap::new(),
+            task: DEFAULT_PROTOCOL_TASK.into(),
+        };
+        create_protocol_vip(&mut s, &spec).unwrap();
+        let expr = s
+            .props
+            .iter()
+            .find(|p| p.name.ends_with("tl_a_putfull_mask"))
+            .expect("tl_a_putfull_mask property generated")
+            .expr
+            .clone();
+        assert_eq!(
+            expr,
+            "(a_valid && (a_opcode == 3'd0) && (a_size == 2'd2)) |-> (a_mask == 4'hF)"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

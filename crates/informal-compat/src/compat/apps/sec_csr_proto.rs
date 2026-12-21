@@ -1,3 +1,17 @@
+//! Sequential/Combinational Equivalence (`check_sec`), Compositional
+//! Assume-Guarantee (`check_ag`), CSR/RAL Verification (`check_csr`), and
+//! Bus Protocol VIP (`check_protocol`) Tcl command implementations.
+//!
+//! # Invariants
+//!
+//! - `check_sec` supports both interactive spec-vs-imp equivalence flows and
+//!   two-tier (`LEC -> SEC`) batched mutant verification manifests with
+//!   explicit file-overwrite guards (`-force`).
+//! - `check_ag` rejects zero-delay combinational assume-guarantee cycles
+//!   before discharging per-block obligations.
+//! - `check_csr` and `check_protocol` isolate generated properties in their
+//!   respective tasks and validate port mappings against the elaborated top.
+
 use super::super::props::prove_and_report;
 use super::super::{expand_env, Args};
 use crate::session::{parse_duration, Kind, Session};
@@ -595,7 +609,8 @@ pub(in crate::compat) fn check_ag(s: &mut Session, a: &[String]) -> Result<Value
             }
         }
     }
-    if env_added && !a.flag("-add") && !a.flag("-check") && !a.flag("-prove") && !a.flag("-report") {
+    if env_added && !a.flag("-add") && !a.flag("-check") && !a.flag("-prove") && !a.flag("-report")
+    {
         return Ok(Value::List(s.ag.env_assumes.clone()));
     }
     if a.flag("-add") {

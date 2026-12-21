@@ -25,18 +25,17 @@ pub fn fraig(g: &Aig, max_checks: usize) -> (Aig, LatchMap, InputMap, usize) {
 
     // 1. 256-bit parallel random simulation over inputs + latches.
     let mut sigs: Vec<[u64; SIM_WORDS]> = vec![[0; SIM_WORDS]; n];
-    let mut rng = 0x5EED_CAFE_BABE_1337u64;
-    let mut next_u64 = || -> u64 {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
+    let mut rng = crate::XorShift64::new(0x5EED_CAFE_BABE_1337);
 
     for (v, node) in g.nodes.iter().enumerate() {
         sigs[v] = match *node {
             Node::Const => [0; SIM_WORDS],
-            Node::Input | Node::Latch => [next_u64(), next_u64(), next_u64(), next_u64()],
+            Node::Input | Node::Latch => [
+                rng.next_u64(),
+                rng.next_u64(),
+                rng.next_u64(),
+                rng.next_u64(),
+            ],
             Node::And(a, b) => {
                 let sa = sigs[var(a) as usize];
                 let sb = sigs[var(b) as usize];

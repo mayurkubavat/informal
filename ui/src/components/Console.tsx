@@ -14,6 +14,7 @@ import { completionWord, cycleCompletion, startCompletion, type Completion, type
 // into a Tcl prompt holding it, with the hint "Enter runs · Esc discards".
 // Nothing runs until the user presses Enter, which submits it as a normal
 // Tcl command; Esc drops it. Esc while an answer streams cancels it.
+/** Interactive Tcl and Ask-mode console with command history and Tab completion. */
 export function Console({
   hidden, log, busy, flavor, onSubmit, complete,
   mode = "tcl", asking = false, suggestion = null, onAsk, onCancelAsk, onSuggestion,

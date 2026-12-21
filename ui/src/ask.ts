@@ -6,8 +6,13 @@
 // Safety rule: nothing here runs anything. A suggested command is only put
 // on the prompt; the user presses Enter to run it or Esc to discard it.
 
+import { tclWord } from "./utils";
+export { tclWord };
+
+/** Console input mode: direct Tcl evaluation or natural-language Ask mode. */
 export type InputMode = "tcl" | "ask";
 
+/** Health status of the currently selected Ask-mode LLM provider. */
 export interface LlmStatus {
   provider: string;
   model: string;
@@ -15,6 +20,7 @@ export interface LlmStatus {
   error?: string;
 }
 
+/** Configured LLM provider entry returned by `llm_providers`. */
 export interface LlmProviderEntry {
   name: string;
   kind: string;
@@ -23,11 +29,13 @@ export interface LlmProviderEntry {
   selected: boolean;
 }
 
-// Tauri events "ask-delta" and "ask-done" (docs/ui/ask-mode.md).
+/** Streaming chunk or tool-step payload for `"ask-delta"` and `"ask-step"` events. */
 export interface AskDelta {
   id: number;
   text: string;
 }
+
+/** Terminal payload for the `"ask-done"` event. */
 export interface AskDone {
   id: number;
   command?: string | null;
@@ -38,9 +46,10 @@ export interface AskDone {
   total_ms?: number;
 }
 
-// The answer split into its explanation and the first ```tcl (or untagged)
-// fenced block's contents. Blocks in other languages are skipped; an
-// unclosed fence (answer cut short) still yields its text.
+/**
+ * Split a model answer into its prose explanation and the contents of its
+ * first ```tcl (or untagged) fenced code block.
+ */
 export function splitAnswer(text: string): { explanation: string; command: string | null } {
   let from = 0;
   for (;;) {
@@ -63,16 +72,10 @@ export function splitAnswer(text: string): { explanation: string; command: strin
   }
 }
 
-// A property or signal name as one Tcl word: braced unless it is plain
-// (a `[`, `$` or space would otherwise be read by Tcl).
-export function tclWord(name: string): string {
-  return /^[\w.:]+$/.test(name) ? name : `{${name}}`;
-}
-
-// The prompt holds one line: a multi-line suggestion becomes one Tcl line,
-// its commands joined with "; " (comment lines dropped). Lines inside an
-// open brace belong to one word (a multi-line SVA expression) and are
-// joined with a space.
+/**
+ * Collapse a multi-line Tcl suggestion into a single prompt line, dropping
+ * comment lines and joining braced SVA expressions with spaces.
+ */
 export function prefill(command: string): string {
   let out = "";
   let depth = 0;
@@ -90,22 +93,20 @@ export function prefill(command: string): string {
   return out;
 }
 
-// How the console shows an answer while it streams: every line prefixed
-// "ask: ", the fenced block's fence lines left out (its command is shown
-// on the prompt instead once the answer is complete).
+/** Format a streaming Ask answer into `"ask: "` console lines without fence markers. */
 export function askLines(text: string): string[] {
   const lines = text.replace(/\s+$/, "").split("\n");
   return lines.filter((l) => !/^\s*```/.test(l)).map((l) => `ask: ${l}`);
 }
 
-// The status bar label.
+/** Format the status-bar label for the active LLM provider. */
 export function llmLabel(s: LlmStatus | null): string {
   if (!s) return "LLM: …";
   if (!s.ok) return "LLM: offline";
   return `LLM: ${s.provider}/${s.model}`;
 }
 
-// Tooltip of the Ask switch and the status bar item.
+/** Build the tooltip text for the Ask mode switch and status-bar LLM item. */
 export function llmTip(s: LlmStatus | null): string {
   if (!s) return "Checking the LLM provider…";
   if (!s.ok) return `Ask is unavailable: ${s.error ?? "the LLM provider does not answer"}`;

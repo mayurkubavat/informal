@@ -1,20 +1,30 @@
+//! JSON data model and structural validator for `fvp.spec.json`
+//! (`informal.spec/1`) verification plans, signoff gates, and runtime audit inputs.
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+/// Expected `schema` version string for `fvp.spec.json` input files.
 pub const SPEC_SCHEMA: &str = "informal.spec/1";
+/// Output `schema` version string produced by [`super::audit_session`].
 pub const AUDIT_SCHEMA: &str = "informal.spec_audit/1";
 
+/// Expected top-level design metadata declared in an [`FvpSpec`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DesignIntent {
+    /// Expected elaborated top module name, if checked.
     #[serde(default)]
     pub top: Option<String>,
+    /// Clock signal names required to be configured in the session.
     #[serde(default)]
     pub clocks: Vec<String>,
+    /// Expected reset expression (compared modulo whitespace).
     #[serde(default)]
     pub reset: Option<String>,
 }
 
+/// Primary-input / forbidden-signal assumption boundary contract (`SVA-FPV-001`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BoundarySpec {
     /// Legal primary inputs (or globs) that environment `assume` properties may
@@ -30,11 +40,15 @@ pub struct BoundarySpec {
     pub allow_internal_assumes: Vec<String>,
 }
 
+/// One traceable specification requirement mapped to formal assertions and covers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequirementSpec {
+    /// Unique requirement identifier (e.g. `REQ-FIFO-01`).
     pub id: String,
+    /// Short human-readable requirement summary.
     #[serde(default)]
     pub title: String,
+    /// Optional detailed prose description of the requirement.
     #[serde(default)]
     pub description: String,
     /// Target safety/liveness assertion names or globs (`*`, `?`).
@@ -56,6 +70,7 @@ fn default_true() -> bool {
     true
 }
 
+/// Formal verification signoff thresholds checked by [`super::audit_session`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignoffGates {
     /// `"proven"` (unbounded, default) or `"bounded_proven"`.
@@ -107,6 +122,7 @@ impl Default for SignoffGates {
     }
 }
 
+/// Optional low-power (IEEE 1801 UPF/CPF) signoff gate criteria.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LowPowerGates {
     /// Require at least one IEEE 1801 UPF or CPF file to be loaded (`load_upf`).
@@ -134,24 +150,33 @@ impl Default for LowPowerGates {
     }
 }
 
+/// Parsed `fvp.spec.json` (`informal.spec/1`) formal verification plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FvpSpec {
+    /// Schema identifier; must equal [`SPEC_SCHEMA`].
     pub schema: String,
+    /// Optional human-readable plan name.
     #[serde(default)]
     pub name: Option<String>,
+    /// Expected design top, clocks, and reset configuration.
     #[serde(default)]
     pub design: DesignIntent,
+    /// Primary-input assumption boundary contract.
     #[serde(default)]
     pub boundary: BoundarySpec,
+    /// Traceable specification requirements.
     #[serde(default)]
     pub requirements: Vec<RequirementSpec>,
+    /// Global signoff gate criteria.
     #[serde(default)]
     pub signoff: SignoffGates,
+    /// Optional low-power verification signoff gates.
     #[serde(default)]
     pub low_power: Option<LowPowerGates>,
 }
 
 impl FvpSpec {
+    /// Deserialize and validate an [`FvpSpec`] from a JSON [`Value`].
     pub fn parse_value(v: &Value) -> Result<Self, String> {
         let spec: Self =
             serde_json::from_value(v.clone()).map_err(|e| format!("invalid fvp.spec JSON: {e}"))?;
@@ -159,12 +184,14 @@ impl FvpSpec {
         Ok(spec)
     }
 
+    /// Parse and validate an [`FvpSpec`] from raw JSON text.
     pub fn parse_str(text: &str) -> Result<Self, String> {
         let v: Value =
             serde_json::from_str(text).map_err(|e| format!("malformed fvp.spec JSON: {e}"))?;
         Self::parse_value(&v)
     }
 
+    /// Validate schema version, proof target, percentage bounds, and unique requirement IDs.
     pub fn validate(&self) -> Result<(), String> {
         if self.schema != SPEC_SCHEMA {
             return Err(format!(
@@ -215,15 +242,23 @@ impl FvpSpec {
     }
 }
 
-/// Optional live solver checks passed into [`audit_session`].
+/// Optional live solver checks passed into [`super::audit_session`].
 #[derive(Debug, Clone, Default)]
 pub struct AuditRuntime {
+    /// Path or label (`"<inline>"`) describing where the spec was loaded from.
     pub spec_source: String,
+    /// Target formal task name audited (defaults to session's current task when empty).
     pub task: String,
+    /// `true` if bounded environment consistency detected conflicting assumptions.
     pub env_conflict: bool,
+    /// Minimal unsatisfiable conflict set reported when [`Self::env_conflict`] is true.
     pub conflict_set: Vec<String>,
+    /// `true` if 2QBF dead-end trap-state checking was executed for this audit.
     pub dead_end_checked: bool,
+    /// `true` if a 2QBF dead-end trap state was discovered.
     pub dead_end_found: bool,
+    /// Depth at which a dead-end trap state was found, if any.
     pub dead_end_depth: Option<u32>,
+    /// Optional externally measured mutation-testing kill score (`0.0..=100.0`).
     pub mutation_score: Option<f64>,
 }

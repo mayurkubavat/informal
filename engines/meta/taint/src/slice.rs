@@ -8,10 +8,13 @@ use thiserror::Error;
 /// Errors raised while building a selective 2-copy miter.
 #[derive(Debug, Error)]
 pub enum TaintError {
+    /// An observed node ID does not exist in the input Btor2 model.
     #[error("observation node {0} does not exist in model")]
     MissingObserveNode(u32),
+    /// The computed taint cone had a crossing edge into an untainted node or state.
     #[error("taint cone failed closure audit: {0}")]
     ClosureViolation(String),
+    /// The emitted two-copy Btor2 miter failed re-parsing.
     #[error("generated miter failed Btor2 parse check: {0}")]
     InvalidMiter(String),
 }
@@ -107,7 +110,16 @@ fn emit_two_copy(
     let mut next_id = model.last_id().unwrap_or(0) + 1;
     let mut bool_sort_id: Option<u32> = None;
 
-    // 1. Copy A: emit all sorts and lines except original `bad` / `fair` / `justice` / `output`.
+    // Collect every state that already has an explicit `Op::Init` in `model`.
+    let states_with_init: BTreeSet<u32> = model
+        .lines()
+        .filter(|line| line.op == Op::Init && line.args.len() == 2)
+        .map(|line| line.args[0].unsigned_abs() as u32)
+        .collect();
+
+    // 1. Copy A: emit all sorts and lines except original `bad` / `fair` / `justice` / `output`,
+    //    and drop `Op::Init` for root states symmetrically with Copy B so secret/X root states
+    //    can diverge freely at time 0 in both copies.
     for entry in model.entries() {
         match entry {
             informal_ir::Entry::Sort { id, sort, symbol } => {
@@ -119,6 +131,12 @@ fn emit_two_copy(
             informal_ir::Entry::Line(line) => {
                 if matches!(line.op, Op::Bad | Op::Fair | Op::Justice | Op::Output) {
                     continue;
+                }
+                if line.op == Op::Init && line.args.len() == 2 {
+                    let sid = line.args[0].unsigned_abs() as u32;
+                    if cone.roots.contains(&sid) {
+                        continue;
+                    }
                 }
                 write_line(
                     &mut out,
@@ -221,6 +239,25 @@ fn emit_two_copy(
                         sym_b.as_deref(),
                     );
                     copy_b.insert(line.id, id_b);
+                    // Non-root uninitialized states duplicated into Copy B (e.g. in full
+                    // two-copy or when tainted via `next`) must start equal to Copy A:
+                    // `r_B(0) == r_A(0)`.
+                    if line.op == Op::State
+                        && !cone.roots.contains(&line.id)
+                        && !states_with_init.contains(&line.id)
+                    {
+                        let init_id = next_id;
+                        next_id += 1;
+                        write_line(
+                            &mut out,
+                            init_id,
+                            Op::Init,
+                            line.sort,
+                            &[i64::from(id_b), i64::from(line.id)],
+                            &[],
+                            None,
+                        );
+                    }
                 }
             }
         }

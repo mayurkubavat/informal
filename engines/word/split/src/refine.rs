@@ -1,6 +1,16 @@
 //! Concrete CEX feasibility checking and lazy word-level relational predicate
 //! synthesis (`a == b`, `a - b == c`, range bounds, control-predicate
 //! equivalences and implications) with independent inductive verification.
+//!
+//! # Soundness Invariant
+//! Every synthesized [`WordInvariant`] and [`ProvedAxiom`] is checked on the
+//! full concrete Btor2 model before being admitted:
+//! - `AlwaysConst` and `Implies` require either 0-step combinational implication
+//!   from previously proved invariants (`Assumed => P`) or 1-step induction
+//!   (`Init => P` and `Assumed /\ P /\ T => P'`).
+//! - `InitConst` requires `Init => P` at frame 0.
+//! - Cooperative cancellation (`stop`) aborts candidate probes cleanly without
+//!   ever treating an interrupted/unknown SAT call as `Unsat`.
 
 use crate::partition::{ProvedAxiom, SplitPartition};
 use anyhow::{anyhow, Result};
@@ -18,23 +28,38 @@ use std::fmt::Write as _;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum WordInvariant {
     /// Two equal-width datapath states are always equal: `a == b`.
-    Eq { a: u32, b: u32, label: String },
+    Eq {
+        /// First Btor2 state ID.
+        a: u32,
+        /// Second Btor2 state ID.
+        b: u32,
+        /// Human-readable invariant description.
+        label: String,
+    },
     /// Difference relation over three equal-width datapath states: `a - b == c`.
     DiffEq {
+        /// Minuend Btor2 state ID.
         a: u32,
+        /// Subtrahend Btor2 state ID.
         b: u32,
+        /// Difference Btor2 state ID.
         c: u32,
+        /// Human-readable invariant description.
         label: String,
     },
     /// Unsigned upper bound against a model constant: `a <= const_id`.
     UleConst {
+        /// Bounded Btor2 state ID.
         a: u32,
+        /// Btor2 constant node ID giving the upper bound.
         const_id: u32,
+        /// Human-readable invariant description.
         label: String,
     },
 }
 
 impl WordInvariant {
+    /// Return the human-readable label of this word-level invariant.
     pub fn label(&self) -> &str {
         match self {
             WordInvariant::Eq { label, .. }
@@ -51,7 +76,20 @@ pub fn check_concrete_cex(
     depth: usize,
     make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
 ) -> Option<Trace> {
-    certify::find_unsafe(concrete_aig, depth, make_sat, &|| false).ok()
+    check_concrete_cex_until(concrete_aig, depth, make_sat, &|| false)
+}
+
+/// [`check_concrete_cex`] with cooperative cancellation via `stop`.
+pub fn check_concrete_cex_until(
+    concrete_aig: &Aig,
+    depth: usize,
+    make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+    stop: &dyn Fn() -> bool,
+) -> Option<Trace> {
+    if stop() {
+        return None;
+    }
+    certify::find_unsafe(concrete_aig, depth, make_sat, stop).ok()
 }
 
 /// Build an augmented Btor2 model from `base` with `assumed_word_invs` and
@@ -215,36 +253,67 @@ fn emit_word_inv_node(
 }
 
 /// Check whether `bad` (negation of candidate predicate) is unreachable at frame 0.
-fn check_init_holds(probe_aig: &Aig, make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync)) -> bool {
+fn check_init_holds(
+    probe_aig: &Aig,
+    make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    if stop() {
+        return false;
+    }
     let mut u = Unroll::new(probe_aig, make_sat(), false);
-    u.add_frame();
+    if u.add_frame_until(true, stop).is_none() || stop() {
+        return false;
+    }
     let bad = u.lit(0, probe_aig.bads[0]);
     u.sat.solve(&[bad]) == Answer::Unsat
 }
 
 /// Check whether `bad` is unreachable in any state satisfying the constraints
 /// (0-step combinational implication: `assumed => pred`).
-fn check_comb_implied(probe_aig: &Aig, make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync)) -> bool {
+fn check_comb_implied(
+    probe_aig: &Aig,
+    make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    if stop() {
+        return false;
+    }
     let mut u = Unroll::new(probe_aig, make_sat(), true);
-    u.add_frame();
+    if u.add_frame_until(true, stop).is_none() || stop() {
+        return false;
+    }
     let bad = u.lit(0, probe_aig.bads[0]);
     u.sat.solve(&[bad]) == Answer::Unsat
 }
 
 /// Check 1-step consecution: assuming `!bad` in frame 0 (plus constraints in
 /// frames 0 and 1), is `bad` UNSAT in frame 1?
-fn check_step_inductive(probe_aig: &Aig, make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync)) -> bool {
+fn check_step_inductive(
+    probe_aig: &Aig,
+    make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    if stop() {
+        return false;
+    }
     let mut u = Unroll::new(probe_aig, make_sat(), true);
-    u.add_frame();
-    u.add_frame();
+    if u.add_frame_until(true, stop).is_none() || u.add_frame_until(true, stop).is_none() || stop()
+    {
+        return false;
+    }
     let hold_0 = -u.lit(0, probe_aig.bads[0]);
     let bad_1 = u.lit(1, probe_aig.bads[0]);
     u.sat.solve(&[hold_0, bad_1]) == Answer::Unsat
 }
 
 /// Check full 1-step induction (`Init => P` and `Assumed /\ P /\ T => P'`).
-fn check_inductive(probe_aig: &Aig, make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync)) -> bool {
-    check_init_holds(probe_aig, make_sat) && check_step_inductive(probe_aig, make_sat)
+fn check_inductive(
+    probe_aig: &Aig,
+    make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    check_init_holds(probe_aig, make_sat, stop) && check_step_inductive(probe_aig, make_sat, stop)
 }
 
 /// Synthesize and inductively prove word-level datapath invariants (`a == b`,
@@ -253,6 +322,16 @@ pub fn synthesize_word_invariants(
     model: &Model,
     partition: &SplitPartition,
     make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+) -> Result<Vec<WordInvariant>> {
+    synthesize_word_invariants_until(model, partition, make_sat, &|| false)
+}
+
+/// [`synthesize_word_invariants`] with cooperative cancellation via `stop`.
+pub fn synthesize_word_invariants_until(
+    model: &Model,
+    partition: &SplitPartition,
+    make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+    stop: &dyn Fn() -> bool,
 ) -> Result<Vec<WordInvariant>> {
     // Group non-array datapath states by bit-vector width.
     let mut by_width: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -344,8 +423,14 @@ pub fn synthesize_word_invariants(
     // Two passes allow a newly proved invariant (e.g. `wr_ptr - rd_ptr == cnt`)
     // to assist in proving a dependent bound (`cnt <= MAX`).
     for _pass in 0..2 {
+        if stop() {
+            break;
+        }
         let mut added = false;
         for cand in &candidates {
+            if stop() {
+                break;
+            }
             if seen.contains(cand) {
                 continue;
             }
@@ -354,7 +439,7 @@ pub fn synthesize_word_invariants(
             }) else {
                 continue;
             };
-            if check_inductive(&probe, make_sat) {
+            if check_inductive(&probe, make_sat, stop) {
                 seen.insert(cand.clone());
                 proved.push(cand.clone());
                 added = true;
@@ -376,6 +461,18 @@ pub fn synthesize_interface_axioms(
     word_invs: &[WordInvariant],
     existing: &[ProvedAxiom],
     make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+) -> Result<Vec<ProvedAxiom>> {
+    synthesize_interface_axioms_until(model, partition, word_invs, existing, make_sat, &|| false)
+}
+
+/// [`synthesize_interface_axioms`] with cooperative cancellation via `stop`.
+pub fn synthesize_interface_axioms_until(
+    model: &Model,
+    partition: &SplitPartition,
+    word_invs: &[WordInvariant],
+    existing: &[ProvedAxiom],
+    make_sat: &(dyn Fn() -> Box<dyn Sat> + Sync),
+    stop: &dyn Fn() -> bool,
 ) -> Result<Vec<ProvedAxiom>> {
     let mut known: HashSet<ProvedAxiom> = existing.iter().cloned().collect();
     let mut proved: Vec<ProvedAxiom> = existing.to_vec();
@@ -401,7 +498,13 @@ pub fn synthesize_interface_axioms(
 
     // 1. Check init-const and always-const on every interface predicate.
     for &pid in &pred_ids {
+        if stop() {
+            return Ok(newly_proved);
+        }
         for value in [true, false] {
+            if stop() {
+                return Ok(newly_proved);
+            }
             let always = ProvedAxiom::AlwaysConst {
                 node_id: pid,
                 value,
@@ -423,7 +526,8 @@ pub fn synthesize_interface_axioms(
             }) else {
                 continue;
             };
-            if check_comb_implied(&probe, make_sat) || check_inductive(&probe, make_sat) {
+            if check_comb_implied(&probe, make_sat, stop) || check_inductive(&probe, make_sat, stop)
+            {
                 known.insert(always.clone());
                 proved.push(always.clone());
                 newly_proved.push(always);
@@ -434,7 +538,7 @@ pub fn synthesize_interface_axioms(
                 value,
                 reason: "concrete-init".into(),
             };
-            if !known.contains(&init_ax) && check_init_holds(&probe, make_sat) {
+            if !known.contains(&init_ax) && check_init_holds(&probe, make_sat, stop) {
                 known.insert(init_ax.clone());
                 proved.push(init_ax.clone());
                 newly_proved.push(init_ax);
@@ -447,11 +551,17 @@ pub fn synthesize_interface_axioms(
     let mut equiv_pairs: HashSet<(u32, u32)> = HashSet::new();
     for i in 0..all_bits.len() {
         for j in (i + 1)..all_bits.len() {
+            if stop() {
+                return Ok(newly_proved);
+            }
             let (a, b) = (all_bits[i], all_bits[j]);
             if !pred_set.contains(&a) && !pred_set.contains(&b) {
                 continue;
             }
             for inverted in [false, true] {
+                if stop() {
+                    return Ok(newly_proved);
+                }
                 let Ok(probe) = build_probe_model(model, word_invs, &proved, |text, nid, bit1| {
                     let rhs = if inverted {
                         -i64::from(b)
@@ -465,8 +575,8 @@ pub fn synthesize_interface_axioms(
                 }) else {
                     continue;
                 };
-                let is_comb = check_comb_implied(&probe, make_sat);
-                let is_ind = is_comb || check_inductive(&probe, make_sat);
+                let is_comb = check_comb_implied(&probe, make_sat, stop);
+                let is_ind = is_comb || check_inductive(&probe, make_sat, stop);
                 if is_ind {
                     let reason = if is_comb {
                         "implied-by-word-inv"
@@ -503,11 +613,17 @@ pub fn synthesize_interface_axioms(
     // 3. Check one-sided implications `(a == va) => (b == vb)` for pairs not already equivalent.
     for i in 0..all_bits.len() {
         for j in (i + 1)..all_bits.len() {
+            if stop() {
+                return Ok(newly_proved);
+            }
             let (a, b) = (all_bits[i], all_bits[j]);
             if (!pred_set.contains(&a) && !pred_set.contains(&b)) || equiv_pairs.contains(&(a, b)) {
                 continue;
             }
             for (va, vb) in [(true, true), (true, false), (false, true), (false, false)] {
+                if stop() {
+                    return Ok(newly_proved);
+                }
                 let cand = ProvedAxiom::Implies {
                     lhs_id: a,
                     lhs_val: va,
@@ -528,8 +644,8 @@ pub fn synthesize_interface_axioms(
                 }) else {
                     continue;
                 };
-                let is_comb = check_comb_implied(&probe, make_sat);
-                if is_comb || check_inductive(&probe, make_sat) {
+                let is_comb = check_comb_implied(&probe, make_sat, stop);
+                if is_comb || check_inductive(&probe, make_sat, stop) {
                     let ax = ProvedAxiom::Implies {
                         lhs_id: a,
                         lhs_val: va,

@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { trapFocusKeyDown } from "../focusTrap";
 
+/** Command entry rendered inside [`CommandPalette`]. */
 export interface PaletteCommand {
   id: string;
   group: string;
@@ -39,6 +40,7 @@ function saveRecentId(id: string): string[] {
 }
 
 /** Split a shortcut string like "Ctrl+Shift+A" or "⇧⌘R" into discrete keycap tokens. */
+/** Split a human-readable shortcut string into individual keycap tokens. */
 export function splitShortcut(shortcut: string): string[] {
   const trimmed = shortcut.trim();
   if (!trimmed) return [];
@@ -59,6 +61,7 @@ interface PaletteSection {
   items: { cmd: PaletteCommand; index: number }[];
 }
 
+/** Keyboard-driven `Cmd+K` / `Ctrl+K` command palette modal. */
 export function CommandPalette({
   open,
   commands,

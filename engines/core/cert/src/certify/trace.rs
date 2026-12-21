@@ -80,7 +80,9 @@ pub fn find_unsafe(
 /// and of every input in each frame, by index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trace {
+    /// Initial latch values (length `g.latches.len()`).
     pub init: Vec<bool>,
+    /// Per-frame primary input values (`inputs[k].len() == g.inputs.len()`).
     pub inputs: Vec<Vec<bool>>,
 }
 
@@ -95,6 +97,15 @@ pub fn replay_unsafe(g: &Aig, depth: usize, trace: &Trace) -> Result<(), String>
 pub fn replay_unsafe_bad(g: &Aig, depth: usize, trace: &Trace) -> Result<usize, String> {
     if trace.inputs.len() <= depth || trace.init.len() != g.latches.len() {
         return Err("unsafe fails: trace has the wrong shape".into());
+    }
+    for (k, step) in trace.inputs[..=depth].iter().enumerate() {
+        if step.len() != g.inputs.len() {
+            return Err(format!(
+                "unsafe fails: frame {k} has {} inputs, expected {}",
+                step.len(),
+                g.inputs.len()
+            ));
+        }
     }
     let index: HashMap<u32, usize> = g
         .latches

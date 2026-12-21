@@ -36,7 +36,7 @@ informal shell setup.tcl --flavor jg
 informal shell setup.tcl --flavor vcf
 ```
 
-Both flavors remain callable via explicit namespaces (`jg::prove`, `vcf::check_fv`, `informal::set_engines`), and all 7 Formal Apps (`check_*`) plus `help` work in both flavors. See the full [JG ↔ VCF Command Crosswalk](../reference/jg-vcf-crosswalk.md).
+Both flavors remain callable via explicit namespaces (`jg::prove`, `vcf::check_fv`, `informal::set_engines`), and all 8 Formal Apps (`check_*`) plus `help` work in both flavors. See the full [JG ↔ VCF Command Crosswalk](../reference/jg-vcf-crosswalk.md).
 
 ---
 

@@ -6,6 +6,7 @@
 import { decodeIftr } from "./traceBin";
 import type { Signal, Vcd } from "./vcd";
 
+/** Signal descriptor included in [`TraceMeta`]. */
 export interface TraceSignalMeta {
   name: string;
   path: string;
@@ -13,6 +14,7 @@ export interface TraceSignalMeta {
   clock: boolean;
 }
 
+/** Lightweight FST/VCD header metadata returned without loading value changes. */
 export interface TraceMeta {
   frames: number;
   steps: boolean;
@@ -21,13 +23,15 @@ export interface TraceMeta {
   signals: TraceSignalMeta[];
 }
 
+/** Inclusive `[first, last]` frame range to request from the backend. */
 export interface FrameRange {
   first: number;
   last: number;
 }
 
+/** Frame count above which the UI switches to windowed FST streaming. */
 export const STREAM_THRESHOLD_FRAMES = 512;
-export const STREAM_CHUNK_FRAMES = 256;
+const STREAM_CHUNK_FRAMES = 256;
 
 /** Stateful accumulator of streamed `IFTR` windows over a single trace. */
 export class WindowedTraceStore {

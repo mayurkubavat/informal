@@ -1,11 +1,9 @@
 //! Hierarchical pin/PG connection stitching and continuous-assignment lowering
 //! for `gate_fast::elaborate`.
 
-use std::collections::HashMap;
-
 use svlang::semantic::PortDir;
 
-use super::elaborate::{make_loc, ElabCtx};
+use super::elaborate::{make_loc, ChildInstPath, ElabCtx, ParentScope};
 use super::parser::{ParsedExpr, ParsedInst};
 use crate::struct_graph::{
     BitRange, CellId, CellNode, DriverEdge, DriverOrigin, ExprOpSummary, LoadEdge, NetSegId,
@@ -13,23 +11,22 @@ use crate::struct_graph::{
 };
 
 impl<'a> ElabCtx<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn instantiate_unknown_blackbox(
         &mut self,
-        parent: CellId,
-        parent_dot: &str,
-        parent_upf: &str,
+        parent: &mut ParentScope<'_>,
         inst: &ParsedInst,
-        child_dot: &str,
-        child_upf: &str,
-        parent_nets: &mut HashMap<String, NetSegId>,
-        loc: svlang::Loc,
+        child: &ChildInstPath<'_>,
     ) {
+        let ChildInstPath {
+            dot_path: child_dot,
+            upf_path: child_upf,
+            loc,
+        } = *child;
         let cid = CellId(self.graph.cells.len() as u32);
         self.graph.cells.push(CellNode {
             id: cid,
             inst_id: None,
-            parent: Some(parent),
+            parent: Some(parent.cid),
             children: Vec::new(),
             name: inst.inst_name.clone(),
             raw_name: inst.raw_name.clone(),
@@ -47,7 +44,7 @@ impl<'a> ElabCtx<'a> {
             latches: Vec::new(),
             loc,
         });
-        self.graph.cells[parent.0 as usize].children.push(cid);
+        self.graph.cells[parent.cid.0 as usize].children.push(cid);
         self.graph.cell_by_path.insert(child_dot.to_string(), cid);
         self.graph.cell_by_upf.insert(child_upf.to_string(), cid);
 
@@ -71,29 +68,17 @@ impl<'a> ElabCtx<'a> {
             });
             self.graph.cells[cid.0 as usize].pins.push(pid);
             if !is_empty {
-                let bnd = self.build_binding(
-                    parent,
-                    parent_dot,
-                    parent_upf,
-                    1,
-                    &conn.expr,
-                    parent_nets,
-                    loc,
-                );
+                let bnd = self.build_binding(parent, 1, &conn.expr, loc);
                 self.attach_leaf_pin_binding(pid, None, bnd);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn stitch_child_module_conns(
         &mut self,
-        parent: CellId,
-        parent_dot: &str,
-        parent_upf: &str,
+        parent: &mut ParentScope<'_>,
         child: CellId,
         inst: &ParsedInst,
-        parent_nets: &mut HashMap<String, NetSegId>,
         loc: svlang::Loc,
     ) {
         let pin_ids = self.graph.cells[child.0 as usize].pins.clone();
@@ -117,15 +102,7 @@ impl<'a> ElabCtx<'a> {
                 continue;
             }
             let cloc = make_loc(loc.file, conn.line);
-            let bnd = self.build_binding(
-                parent,
-                parent_dot,
-                parent_upf,
-                pwidth,
-                &conn.expr,
-                parent_nets,
-                cloc,
-            );
+            let bnd = self.build_binding(parent, pwidth, &conn.expr, cloc);
             self.graph.pins[pid.0 as usize]
                 .external_conns
                 .push(bnd.clone());
@@ -358,15 +335,11 @@ impl<'a> ElabCtx<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_binding(
         &mut self,
-        parent: CellId,
-        parent_dot: &str,
-        parent_upf: &str,
+        parent: &mut ParentScope<'_>,
         pin_width: u32,
         expr: &ParsedExpr,
-        parent_nets: &mut HashMap<String, NetSegId>,
         loc: svlang::Loc,
     ) -> PinConnBinding {
         let pin_range = BitRange::full(pin_width);
@@ -398,8 +371,7 @@ impl<'a> ElabCtx<'a> {
                 loc,
             },
             ParsedExpr::Ref { net, range, invert } => {
-                let nid =
-                    self.ensure_local_net(parent, parent_dot, parent_upf, net, parent_nets, loc);
+                let nid = self.ensure_local_net(parent, net, loc);
                 let nw = self.graph.nets[nid.0 as usize].width;
                 let pr = range
                     .map(|(lo, hi)| BitRange { lo, hi })
@@ -423,14 +395,7 @@ impl<'a> ElabCtx<'a> {
             ParsedExpr::Compound { refs } => {
                 let mut deps = Vec::with_capacity(refs.len());
                 for (rname, rrng) in refs {
-                    let nid = self.ensure_local_net(
-                        parent,
-                        parent_dot,
-                        parent_upf,
-                        rname,
-                        parent_nets,
-                        loc,
-                    );
+                    let nid = self.ensure_local_net(parent, rname, loc);
                     let nw = self.graph.nets[nid.0 as usize].width;
                     let rr = rrng
                         .map(|(lo, hi)| BitRange { lo, hi })
@@ -452,16 +417,12 @@ impl<'a> ElabCtx<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn wire_assign_expr(
         &mut self,
-        cid: CellId,
-        dot_path: &str,
-        upf_path: &str,
+        scope: &mut ParentScope<'_>,
         dst_nid: NetSegId,
         dst_range: BitRange,
         rhs: &ParsedExpr,
-        local_nets: &mut HashMap<String, NetSegId>,
         loc: svlang::Loc,
     ) {
         match rhs {
@@ -488,7 +449,7 @@ impl<'a> ElabCtx<'a> {
                     });
             }
             ParsedExpr::Ref { net, range, invert } => {
-                let src_nid = self.ensure_local_net(cid, dot_path, upf_path, net, local_nets, loc);
+                let src_nid = self.ensure_local_net(scope, net, loc);
                 let sw = self.graph.nets[src_nid.0 as usize].width;
                 let sr = range
                     .map(|(lo, hi)| BitRange { lo, hi })
@@ -523,8 +484,7 @@ impl<'a> ElabCtx<'a> {
             ParsedExpr::Compound { refs } => {
                 let mut deps = Vec::with_capacity(refs.len());
                 for (rname, rrng) in refs {
-                    let nid =
-                        self.ensure_local_net(cid, dot_path, upf_path, rname, local_nets, loc);
+                    let nid = self.ensure_local_net(scope, rname, loc);
                     let nw = self.graph.nets[nid.0 as usize].width;
                     let rr = rrng
                         .map(|(lo, hi)| BitRange { lo, hi })

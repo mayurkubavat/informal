@@ -2,6 +2,8 @@
 //! `PowerIntent` IR, two-phase resolver, symbolic PST SAT solver, and UPF
 //! equivalence checker.
 
+#![warn(missing_docs)]
+
 pub mod compare;
 pub mod cpf;
 pub mod expr_bv;
@@ -10,6 +12,7 @@ pub mod pst;
 pub mod resolve;
 pub mod upf;
 
+/// Legacy combined re-export module for bit-vector expression helpers and PST SAT solver.
 pub mod pst_sat {
     pub use crate::expr_bv::*;
     pub use crate::pst::*;

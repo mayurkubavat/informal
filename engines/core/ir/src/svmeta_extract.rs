@@ -63,7 +63,7 @@ pub fn extract_from_btor2(top: impl Into<String>, model: &Model, raw_bytes: &[u8
                         state_widths.insert(line.id, w);
                     }
                     Some(Sort::Array { element, .. }) => {
-                        state_widths.insert(line.id, element);
+                        state_widths.insert(line.id, model.width(element).unwrap_or(1));
                         array_states.insert(line.id);
                     }
                     None => {
@@ -396,4 +396,29 @@ fn forward_reachable_states(
         }
     }
     reached_states.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::btor2;
+
+    #[test]
+    fn array_state_records_element_bit_width_not_sort_id() {
+        let src = "\
+1 sort bitvec 4
+2 sort bitvec 32
+3 sort array 1 2
+4 state 3 mem_q
+";
+        let model = btor2::parse(src).expect("parse btor2");
+        let meta = extract_from_btor2("top", &model, src.as_bytes());
+        let mem = meta
+            .signals
+            .iter()
+            .find(|s| s.path == "mem_q")
+            .expect("mem_q signal");
+        assert_eq!(mem.width, 32);
+        assert_eq!(mem.role, SignalRole::Memory);
+    }
 }

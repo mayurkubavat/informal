@@ -1,5 +1,7 @@
 //! `informal-taint`: Static forward taint-cone slicer for X-Prop & SPV (RFC-007a).
 
+#![warn(missing_docs)]
+
 pub mod analyze;
 pub mod slice;
 

@@ -1,3 +1,6 @@
+//! Design elaboration, RTL/SVA lowering to BTOR2, and per-property model extraction
+//! for [`Session`].
+
 use super::types::*;
 use super::{drop_assumptions, has_target, only_target, target_name};
 use anyhow::bail;
@@ -80,6 +83,7 @@ impl Session {
             .collect()
     }
 
+    /// Elaborates the analyzed SystemVerilog design (optionally overriding the `top` module).
     pub fn elaborate(&mut self, top: Option<String>) -> anyhow::Result<()> {
         if let Some(t) = top {
             self.design.top = Some(t);

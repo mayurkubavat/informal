@@ -27,9 +27,13 @@ pub struct HelperLemma {
 /// Outcome of [`prove_with_hotcut`].
 #[derive(Debug, Clone, Serialize)]
 pub struct HotCutProofResult {
+    /// Final verdict produced by helper-seeded IC3.
     pub verdict: Verdict,
+    /// Top-ranked latches selected as the hot-cut seed set.
     pub hot_cut: Vec<HotLatch>,
+    /// Certified inductive helper lemmas synthesized over `hot_cut`.
     pub helpers: Vec<HelperLemma>,
+    /// True iff the final verdict passed independent TCB certification.
     pub certified: bool,
 }
 
@@ -221,7 +225,7 @@ where
             certify::check(g, &clauses, &make_sat).is_ok()
         }
         Verdict::Unsafe { depth: Some(d) } => {
-            certify::find_unsafe(g, d as usize, &make_sat, &|| false).is_ok()
+            certify::find_unsafe(g, d as usize, &make_sat, &|| ctx.should_stop()).is_ok()
         }
         _ => false,
     };

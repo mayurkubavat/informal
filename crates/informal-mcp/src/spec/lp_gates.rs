@@ -1,3 +1,7 @@
+//! Low-power signoff gate evaluator for `fvp.spec.json` `low_power` clauses
+//! (`require_upf`, `max_open_lp_errors`, `require_formal_lpv`, and
+//! `allow_manual_lp_waivers`).
+
 use super::schema::LowPowerGates;
 use informal_fpv::lp::{formal::aag::LOW_POWER_TASK, LpSeverity, LpStatus};
 use informal_fpv::{Kind, Session, Status};

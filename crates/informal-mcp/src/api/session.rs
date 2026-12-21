@@ -1,3 +1,8 @@
+//! Session lifecycle (`session_open`, `script_check`, `session_summary`,
+//! `session_log`), property/design queries (`property_*`, `design_*`,
+//! `open_workbench`), desktop window control (`gui_*`), and Tcl escape-hatch
+//! (`tcl_eval`) handlers.
+
 use super::{
     counts, err, find, no_trace_err, opt_bool, opt_str, opt_u64, origin_of, prop_view, req_str,
     strings, Api, ApiError, Mode, Proposal, Reply, State,
@@ -251,8 +256,11 @@ impl Api {
 
     pub(super) fn design_source(&self, args: &Value) -> Reply {
         let file = req_str(args, "file")?;
-        let first = opt_u64(args, "first_line")?.unwrap_or(1).max(1) as usize;
-        let last = opt_u64(args, "last_line")?.map(|l| l as usize);
+        let first = opt_u64(args, "first_line")?
+            .map(|f| usize::try_from(f).unwrap_or(usize::MAX))
+            .unwrap_or(1)
+            .max(1);
+        let last = opt_u64(args, "last_line")?.map(|l| usize::try_from(l).unwrap_or(usize::MAX));
         // A file of the design or a script that made a property may lie
         // outside the root; anything else must be below it.
         let (known, compiled) = if self.state.is_busy() {
@@ -292,14 +300,12 @@ impl Api {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| err("path", format!("{}: {e}", path.display())))?;
         let total = text.lines().count();
-        let last = last
-            .unwrap_or(first + MAX_SOURCE_LINES - 1)
-            .min(first + MAX_SOURCE_LINES - 1)
-            .min(total);
+        let max_last = first.saturating_add(MAX_SOURCE_LINES - 1);
+        let last = last.unwrap_or(max_last).min(max_last).min(total);
         let lines: Vec<&str> = text
             .lines()
             .skip(first - 1)
-            .take((last + 1).saturating_sub(first))
+            .take(last.saturating_add(1).saturating_sub(first))
             .collect();
         let mut reply = json!({
             "schema": "informal.source/1",
@@ -310,7 +316,9 @@ impl Api {
             "lines": lines,
         });
         if let Some(c) = compiled {
-            let calls = c.macro_calls_in_file(&path.to_string_lossy(), first as u32, last as u32);
+            let first_u32 = u32::try_from(first).unwrap_or(u32::MAX);
+            let last_u32 = u32::try_from(last).unwrap_or(u32::MAX);
+            let calls = c.macro_calls_in_file(&path.to_string_lossy(), first_u32, last_u32);
             if !calls.is_empty() {
                 reply["macro_calls"] = json!(calls);
             }
@@ -676,4 +684,52 @@ fn scope_view(sc: &informal_svlang::Scope, depth: u64, signals: bool) -> Value {
             .collect();
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Options;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn design_source_handles_huge_line_numbers_without_overflow() {
+        let dir =
+            std::env::temp_dir().join(format!("informal-mcp-src-overflow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sv = dir.join("sample.sv");
+        std::fs::write(&sv, "line1\nline2\nline3\n").unwrap();
+        let api = Arc::new(Api::spawn(
+            Vec::new(),
+            dir.join("work"),
+            Options {
+                mode: Mode::ReadOnly,
+                root: dir.clone(),
+                workdir: dir.join("work"),
+                max_time: Duration::from_secs(10),
+            },
+        ));
+
+        let huge_first = api
+            .call(
+                "design_source",
+                &json!({"file": "sample.sv", "first_line": u64::MAX}),
+            )
+            .expect("huge first_line must not overflow");
+        assert_eq!(huge_first["lines"], json!([]));
+        assert_eq!(huge_first["total_lines"], 3);
+
+        let huge_last = api
+            .call(
+                "design_source",
+                &json!({"file": "sample.sv", "first_line": 1, "last_line": u64::MAX}),
+            )
+            .expect("huge last_line must not overflow");
+        assert_eq!(huge_last["lines"], json!(["line1", "line2", "line3"]));
+        assert_eq!(huge_last["last_line"], 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

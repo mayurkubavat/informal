@@ -27,17 +27,27 @@ use std::time::Duration;
 
 static XPROP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
+/// Verification status of one X-propagation sink item (`check_xprop`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum XpropStatus {
+    /// Sink has not been checked yet.
     Unprocessed,
+    /// Proven free of X-propagation across all reachable post-reset cycles.
     Proven,
-    Cex { depth: Option<u32> },
+    /// X-propagation counterexample found.
+    Cex {
+        /// Counterexample trace depth in clock cycles, if known.
+        depth: Option<u32>,
+    },
+    /// Solver did not reach a definitive verdict.
     Undetermined,
+    /// Sink matched an active [`XpropWaiver`].
     Waived,
 }
 
 impl XpropStatus {
+    /// Returns the short lowercase status word for CLI tables and JSON.
     pub fn word(self) -> &'static str {
         match self {
             Self::Unprocessed => "unprocessed",
@@ -49,36 +59,56 @@ impl XpropStatus {
     }
 }
 
+/// User-defined X-propagation waiver rule matching source or sink signals.
 #[derive(Debug, Clone, Serialize)]
 pub struct XpropWaiver {
+    /// Sequential waiver identifier.
     pub id: usize,
+    /// Glob or substring pattern matched against signal names.
     pub pattern: String,
+    /// When true, suppresses uninitialized source flops rather than waiving sinks.
     pub source_only: bool,
+    /// Optional human justification note.
     pub comment: Option<String>,
 }
 
+/// One checked X-propagation sink target and its latest verification result.
 #[derive(Debug, Clone, Serialize)]
 pub struct XpropItem {
+    /// Sink signal or assertion name.
     pub name: String,
+    /// Sink category (`outputs`, `control`, `memories`, `assertions`, or `target`).
     pub category: String,
+    /// Latest verification status for this sink.
     pub status: XpropStatus,
+    /// Winning solver engine name, if any.
     pub engine: Option<String>,
+    /// Wall-clock runtime in milliseconds.
     pub ms: u128,
+    /// Path to replayed counterexample VCD trace when `status` is [`XpropStatus::Cex`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<String>,
 }
 
+/// Persistent `check_xprop` configuration, waivers, and verification results on [`Session`].
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct XpropState {
+    /// True once `check_xprop -init` has been executed.
     pub initialized: bool,
+    /// Enabled sink categories (`outputs`, `control`, `memories`, `assertions`).
     pub categories: Vec<String>,
+    /// Additional user-declared X-source signal names (`-x_source`).
     pub x_sources: Vec<String>,
+    /// Explicit sink targets requested via `-to`.
     pub explicit_targets: Vec<String>,
+    /// Active source and sink waivers.
     pub waivers: Vec<XpropWaiver>,
+    /// Checked sink items from the most recent `check_xprop -prove` run.
     pub items: Vec<XpropItem>,
 }
 
 impl XpropState {
+    /// Re-applies all non-`source_only` waivers to non-proven items in [`Self::items`].
     pub fn reapply_sink_waivers(&mut self) {
         for it in &mut self.items {
             if it.status != XpropStatus::Proven
@@ -94,6 +124,7 @@ impl XpropState {
     }
 }
 
+/// Runs 2-copy exact X-propagation proofs for all configured sinks in `s`.
 pub fn prove(
     s: &mut Session,
     task: Option<&str>,
@@ -306,6 +337,7 @@ pub fn prove(
     Ok(())
 }
 
+/// Formats a tabular summary report of `check_xprop` items and verdicts.
 pub fn format_report(state: &XpropState) -> String {
     let mut out = String::new();
     let _ = writeln!(

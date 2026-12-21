@@ -1,16 +1,17 @@
-//! File-based verdict, witness, and certificate validation for external engines (D1/D8).
+//! File-based verdict, witness, and certificate validation for external engines.
 //!
 //! Replaces fragile stdout-only verdict parsing when an external checker writes
 //! structured artifacts (`{cert}` for rIC3 `--cert`, `{cex}` for ABC `write_cex`):
 //! - Witness files are converted to `informalw 1` and independently replayed on
-//!   the original unsimplified AIG (every constraint must hold and `bad` must
-//!   assert at the reported depth). A forged or non-replaying witness withdraws
-//!   an `Unsafe` claim to `Unknown`.
+//!   the original unsimplified AIG (every constraint must hold, `Init::Expr`
+//!   constraints must hold at cycle 0, and `bad` must assert at the reported
+//!   depth). A forged or non-replaying witness withdraws an `Unsafe` claim to
+//!   `Unknown`.
 //! - AIGER proof certificates are structurally parsed and cross-checked with
 //!   `certifaiger` when installed; a corrupt or rejected certificate withdraws
-//!   a `Safe` claim to `Unknown`.
-//! - When stdout wording changes across tool versions, a validated artifact file
-//!   still recovers the exact verdict without relying on regexes.
+//!   a `Safe` claim to `Unknown`. `Verdict::Unknown` is promoted to `Safe` ONLY
+//!   when an independent proof verifier (such as `certifaiger`) confirms the
+//!   certificate—never on syntax checks alone.
 
 use informal_aig::{is_neg, var, Aig, Init, Lit, Node};
 use informal_engine::{ModelFormat, Verdict};
@@ -22,11 +23,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Temporary `{cert}` / `{cex}` output file paths owned by one external run.
 /// Removed automatically when dropped.
 pub struct ArtifactFiles {
+    /// Temporary path substituted for `{cert}`, if referenced by engine args.
     pub cert: Option<PathBuf>,
+    /// Temporary path substituted for `{cex}`, if referenced by engine args.
     pub cex: Option<PathBuf>,
 }
 
 impl ArtifactFiles {
+    /// Allocate unique temporary artifact paths for any `{cert}` / `{cex}`
+    /// placeholders present in `args`.
     pub fn for_args(args: &[String], format: ModelFormat) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let needs_cert = args.iter().any(|a| a.contains("{cert}"));
@@ -48,6 +53,7 @@ impl ArtifactFiles {
         Self { cert, cex }
     }
 
+    /// Replace `{cert}` and `{cex}` placeholders in `arg` with allocated paths.
     pub fn substitute(&self, arg: &str) -> String {
         let mut s = arg.to_string();
         if let Some(p) = &self.cert {
@@ -71,38 +77,61 @@ impl Drop for ArtifactFiles {
     }
 }
 
+/// Inputs to [`reconcile_verdict`].
+pub struct ReconcileInput<'a> {
+    /// Preliminary verdict classified from exit code and stdout/stderr patterns.
+    pub verdict: Verdict,
+    /// Original unsimplified model path on disk.
+    pub model: &'a Path,
+    /// Effective model format seen by the external tool.
+    pub format: ModelFormat,
+    /// True if the model layout was modified by bit-blasting or preprocessing.
+    pub staged: bool,
+    /// Temporary `{cert}` / `{cex}` paths allocated for the run.
+    pub artifacts: &'a ArtifactFiles,
+    /// Captured standard output of the external tool.
+    pub stdout: &'a str,
+    /// Whether the engine emits a parseable AIGER/Btor2 witness on stdout.
+    pub cex_witness: bool,
+    /// Whether raw stdout should be kept as the witness on `Unsafe`.
+    pub witness_on_stdout: bool,
+    /// Fail closed (withdraw claims) when artifact files fail validation.
+    pub validate_files: bool,
+}
+
 /// Result of cross-validating an external engine's classified verdict against
 /// its `{cert}` / `{cex}` artifact files (and optional stdout witness).
 pub struct ValidatedResult {
+    /// Reconciled verdict after artifact validation and conflict checks.
     pub verdict: Verdict,
+    /// Named `informalw 1` (or raw stdout) counterexample witness, if any.
     pub witness: Option<String>,
+    /// Optional diagnostic note emitted to the engine log stream.
     pub note: Option<String>,
 }
 
-/// Reconcile a stdout/exit-code `verdict` with structured `{cert}` / `{cex}`
+/// Outcome of validating a proof certificate file.
+enum CertStatus {
+    /// Independently verified by a dedicated proof checker (e.g. `certifaiger` exit 0).
+    Verified(String),
+    /// Passed basic syntax/parse checks only (no independent proof checker ran).
+    StructuralOnly(String),
+}
+
+/// Reconcile a stdout/exit-code verdict with structured `{cert}` / `{cex}`
 /// files produced by the external engine.
-#[allow(clippy::too_many_arguments)]
-pub fn reconcile_verdict(
-    verdict: Verdict,
-    model: &Path,
-    format: ModelFormat,
-    staged: bool,
-    artifacts: &ArtifactFiles,
-    stdout: &str,
-    cex_witness: bool,
-    witness_on_stdout: bool,
-    validate_files: bool,
-) -> ValidatedResult {
+pub fn reconcile_verdict(input: &ReconcileInput<'_>) -> ValidatedResult {
+    let verdict = input.verdict.clone();
     // 1. Inspect any non-empty artifact file written to `{cex}` or `{cert}`.
-    let cex_text = read_nonempty(artifacts.cex.as_deref());
-    let cert_text = read_nonempty(artifacts.cert.as_deref());
+    let cex_text = read_nonempty(input.artifacts.cex.as_deref());
+    let cert_text = read_nonempty(input.artifacts.cert.as_deref());
 
     // Witness file candidate: explicit `{cex}` first, or `{cert}` if it looks
     // like an AIGER/Btor2 witness (rIC3 writes witnesses into `--cert` on SAT).
     let witness_file: Option<(String, &Path)> = if let Some((t, p)) = cex_text {
         Some((t, p))
     } else if let Some((ref t, p)) = cert_text {
-        if looks_like_witness(t, format) {
+        if looks_like_witness(t, input.format) {
             Some((t.clone(), p))
         } else {
             None
@@ -113,30 +142,44 @@ pub fn reconcile_verdict(
 
     // 2. If a witness file exists and model was not preprocessed, validate it!
     if let Some((raw_text, _path)) = witness_file {
-        if !staged {
-            match convert_and_replay_witness(&raw_text, model, format) {
-                Ok((named, depth)) => {
-                    // File-validated counterexample: confirms Unsafe (and even
-                    // recovers Unsafe if stdout regex failed across versions!).
-                    if matches!(verdict, Verdict::Safe) {
+        if !input.staged {
+            match convert_and_replay_witness(&raw_text, input.model, input.format) {
+                Ok((named, depth, replayed)) => {
+                    if replayed {
+                        // Replayed counterexample: confirms Unsafe (and recovers
+                        // Unsafe if stdout regex failed across tool versions).
+                        if matches!(verdict, Verdict::Safe) {
+                            return ValidatedResult {
+                                verdict: Verdict::Unknown {
+                                    reason: "external engine claimed safe but wrote a valid counterexample witness".into(),
+                                },
+                                witness: None,
+                                note: Some("verdict/witness conflict withdrawn".into()),
+                            };
+                        }
                         return ValidatedResult {
-                            verdict: Verdict::Unknown {
-                                reason: "external engine claimed safe but wrote a valid counterexample witness".into(),
+                            verdict: Verdict::Unsafe {
+                                depth: Some(depth as u32),
                             },
-                            witness: None,
-                            note: Some("verdict/witness conflict withdrawn".into()),
+                            witness: Some(named),
+                            note: None,
                         };
                     }
-                    return ValidatedResult {
-                        verdict: Verdict::Unsafe {
-                            depth: Some(depth as u32),
-                        },
-                        witness: Some(named),
-                        note: None,
-                    };
+                    // Parsed without AIG replay (e.g. array Btor2 model): attach
+                    // witness only when stdout already reported Unsafe; never
+                    // promote Unknown -> Unsafe or withdraw Safe without replay.
+                    if matches!(verdict, Verdict::Unsafe { .. }) {
+                        return ValidatedResult {
+                            verdict: Verdict::Unsafe {
+                                depth: Some(depth as u32),
+                            },
+                            witness: Some(named),
+                            note: Some("witness parsed (AIG replay unavailable)".into()),
+                        };
+                    }
                 }
                 Err(why) => {
-                    if validate_files && matches!(verdict, Verdict::Unsafe { .. }) {
+                    if input.validate_files && matches!(verdict, Verdict::Unsafe { .. }) {
                         // Fail closed: an engine that wrote a bad witness file
                         // must not have its Unsafe claim trusted blindly.
                         return ValidatedResult {
@@ -159,29 +202,48 @@ pub fn reconcile_verdict(
 
     // 3. If a proof certificate file exists on `{cert}` (not a witness), validate it!
     if let Some((ref text, cert_path)) = cert_text {
-        if !looks_like_witness(text, format) && !staged {
-            match validate_proof_cert(model, cert_path, text, format) {
-                Ok(cert_note) => {
+        if !looks_like_witness(text, input.format) && !input.staged {
+            match validate_proof_cert(input.model, cert_path, text, input.format) {
+                Ok(CertStatus::Verified(cert_note)) => {
                     if matches!(verdict, Verdict::Unsafe { .. }) {
                         return ValidatedResult {
                             verdict: Verdict::Unknown {
                                 reason:
-                                    "external engine claimed unsafe but wrote a proof certificate"
+                                    "external engine claimed unsafe but wrote a verified proof certificate"
                                         .into(),
                             },
                             witness: None,
                             note: Some("verdict/certificate conflict withdrawn".into()),
                         };
                     }
-                    // Valid certificate confirms SAFE (even if stdout wording shifted!).
+                    // Independently verified certificate confirms SAFE even if stdout shifted.
                     return ValidatedResult {
                         verdict: Verdict::Safe,
                         witness: None,
-                        note: cert_note,
+                        note: Some(cert_note),
                     };
                 }
+                Ok(CertStatus::StructuralOnly(cert_note)) => {
+                    // Syntax check alone must NEVER promote `Verdict::Unknown` to `Safe`!
+                    if matches!(verdict, Verdict::Safe) {
+                        return ValidatedResult {
+                            verdict: Verdict::Safe,
+                            witness: None,
+                            note: Some(cert_note),
+                        };
+                    }
+                    if matches!(verdict, Verdict::Unknown { .. }) {
+                        return ValidatedResult {
+                            verdict,
+                            witness: None,
+                            note: Some(format!(
+                                "{cert_note}; verdict not promoted without proof verification"
+                            )),
+                        };
+                    }
+                }
                 Err(why) => {
-                    if validate_files {
+                    if input.validate_files {
                         return ValidatedResult {
                             verdict: Verdict::Unknown {
                                 reason: format!("external certificate rejected: {why}"),
@@ -198,9 +260,9 @@ pub fn reconcile_verdict(
     // 4. Fallback: stdout witness extraction when no file artifact was written.
     let witness = if !matches!(verdict, Verdict::Unsafe { .. }) {
         None
-    } else if cex_witness && !staged {
-        match convert_and_replay_witness(stdout, model, format) {
-            Ok((w, depth)) => {
+    } else if input.cex_witness && !input.staged {
+        match convert_and_replay_witness(input.stdout, input.model, input.format) {
+            Ok((w, depth, _replayed)) => {
                 let verdict = match verdict {
                     Verdict::Unsafe { depth: None } => Verdict::Unsafe {
                         depth: Some(depth as u32),
@@ -222,7 +284,7 @@ pub fn reconcile_verdict(
             }
         }
     } else {
-        witness_on_stdout.then(|| stdout.to_string())
+        input.witness_on_stdout.then(|| input.stdout.to_string())
     };
 
     ValidatedResult {
@@ -265,7 +327,7 @@ pub fn convert_and_replay_witness(
     raw_source: &str,
     model: &Path,
     format: ModelFormat,
-) -> Result<(String, usize), String> {
+) -> Result<(String, usize, bool), String> {
     let btor2 = format == ModelFormat::Btor2;
     let raw = informal_engine::witness::extract(raw_source, btor2)
         .ok_or_else(|| "no counterexample witness found".to_string())?;
@@ -309,12 +371,14 @@ pub fn convert_and_replay_witness(
     };
 
     let depth = parse_named_depth(&named).ok_or_else(|| "malformed named witness".to_string())?;
+    let mut replayed = false;
     if let Some(g) = g_opt {
         if !g.bads.is_empty() {
             replay_named_on_aig(&g, &named, depth)?;
+            replayed = true;
         }
     }
-    Ok((named, depth))
+    Ok((named, depth, replayed))
 }
 
 fn parse_named_depth(named: &str) -> Option<usize> {
@@ -328,6 +392,10 @@ fn parse_named_depth(named: &str) -> Option<usize> {
 
 /// Independent bit-level simulation replay of an `informalw 1` named witness
 /// against the original unsimplified AIG `g`.
+///
+/// Validates strict bit tokens (`0`, `1`, `x`, `X`), `Init::Expr` initial-state
+/// equalities at cycle 0, every design constraint at frames `0..=depth`, and
+/// that at least one bad output asserts at frame `depth`.
 fn replay_named_on_aig(g: &Aig, named: &str, depth: usize) -> Result<(), String> {
     let mut lines = named.lines().map(str::trim).filter(|l| !l.is_empty());
     if lines.next() != Some("informalw 1") {
@@ -341,7 +409,16 @@ fn replay_named_on_aig(g: &Aig, named: &str, depth: usize) -> Result<(), String>
             let (k, v) = kv
                 .rsplit_once('=')
                 .ok_or_else(|| format!("bad witness token `{kv}`"))?;
-            m.insert(k.to_string(), v == "1");
+            let bit = match v {
+                "0" | "x" | "X" => false,
+                "1" => true,
+                other => {
+                    return Err(format!(
+                        "malformed witness bit token `{other}` for `{k}` (expected 0/1/x)"
+                    ))
+                }
+            };
+            m.insert(k.to_string(), bit);
         }
         Ok(m)
     };
@@ -379,7 +456,7 @@ fn replay_named_on_aig(g: &Aig, named: &str, depth: usize) -> Result<(), String>
         .map(|(i, l)| match l.init {
             Init::Zero => false,
             Init::One => true,
-            _ => lookup(&init_map, var(l.lit), i, "l"),
+            Init::Free | Init::Expr(_) => lookup(&init_map, var(l.lit), i, "l"),
         })
         .collect();
 
@@ -403,6 +480,21 @@ fn replay_named_on_aig(g: &Aig, named: &str, depth: usize) -> Result<(), String>
                 Node::And(a, b) => lit_val(&val, a) && lit_val(&val, b),
             };
         }
+        // Validate symbolic `Init::Expr` latch equalities at frame 0.
+        if f == 0 {
+            for (i, l) in g.latches.iter().enumerate() {
+                if let Init::Expr(expr) = l.init {
+                    let expected = lit_val(&val, expr);
+                    if state[i] != expected {
+                        return Err(format!(
+                            "latch {i} initial value {} violates Init::Expr (expected {})",
+                            u8::from(state[i]),
+                            u8::from(expected)
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(c) = g.constraints.iter().position(|&c| !lit_val(&val, c)) {
             return Err(format!("constraint {c} violated at frame {f}"));
         }
@@ -425,7 +517,7 @@ fn validate_proof_cert(
     cert_path: &Path,
     text: &str,
     format: ModelFormat,
-) -> Result<Option<String>, String> {
+) -> Result<CertStatus, String> {
     match format {
         ModelFormat::Aiger => {
             // 1. Structural AIGER parse check (catches empty/corrupt/truncated output).
@@ -462,15 +554,17 @@ fn validate_proof_cert(
                         out.status.code()
                     ));
                 }
-                return Ok(Some("certificate confirmed by certifaiger".into()));
+                return Ok(CertStatus::Verified(
+                    "certificate confirmed by certifaiger".into(),
+                ));
             }
-            Ok(Some(
+            Ok(CertStatus::StructuralOnly(
                 "AIGER certificate parsed (certifaiger not on PATH)".into(),
             ))
         }
         ModelFormat::Btor2 => {
-            // Structural Btor2 proof-certificate validation: must contain valid
-            // numbered Btor2 declarations (e.g., `1 sort ...`).
+            // Structural Btor2 proof-certificate check: catches corrupt output,
+            // but NEVER promotes `Unknown` to `Safe` without a real verifier.
             let has_sort = text.lines().any(|l| {
                 let mut w = l.split_whitespace();
                 w.next().and_then(|id| id.parse::<u32>().ok()).is_some() && w.next() == Some("sort")
@@ -478,8 +572,23 @@ fn validate_proof_cert(
             if !has_sort {
                 return Err("Btor2 certificate contains no valid sort declarations".into());
             }
-            Ok(Some("Btor2 certificate structurally validated".into()))
+            Ok(CertStatus::StructuralOnly(
+                "Btor2 certificate structurally parsed (no independent Btor2 verifier)".into(),
+            ))
         }
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
     }
 }
 
@@ -492,25 +601,28 @@ fn find_tool(name: &str) -> Option<PathBuf> {
             name.to_string(),
         ] {
             let cand = base.join(rel);
-            if cand.is_file() {
+            if is_executable_file(&cand) {
                 return Some(cand);
             }
         }
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
+    find_executable(name)
 }
 
 /// Availability and capability report for one configured external engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineProbe {
+    /// Engine name from [`crate::EngineSpec::name`].
     pub name: String,
+    /// Configured executable name or path.
     pub program: String,
+    /// True if an executable file was found for `program`.
     pub available: bool,
+    /// Resolved executable path when `available` is true.
     pub path: Option<PathBuf>,
+    /// Native model formats supported by the engine.
     pub formats: Vec<ModelFormat>,
+    /// True if `{cert}` / `{cex}` artifact validation is enabled.
     pub validates_files: bool,
 }
 
@@ -532,161 +644,18 @@ pub fn probe_specs(specs: &[crate::EngineSpec]) -> Vec<EngineProbe> {
         .collect()
 }
 
-fn find_executable(program: &str) -> Option<PathBuf> {
+/// Locate an executable binary by explicit path or via `PATH` (checking Unix `+x` bits).
+pub fn find_executable(program: &str) -> Option<PathBuf> {
     let p = Path::new(program);
     if p.components().count() > 1 {
-        return p.is_file().then(|| p.to_path_buf());
+        return is_executable_file(p).then(|| p.to_path_buf());
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|d| d.join(program))
-        .find(|cand| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                cand.metadata()
-                    .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                cand.is_file()
-            }
-        })
+        .find(|cand| is_executable_file(cand))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::parse_config;
-    use informal_engine::{CheckRequest, RunContext};
-    use std::time::Duration;
-
-    fn models() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/models")
-    }
-
-    #[test]
-    fn recovers_unsafe_purely_from_validated_cex_file_without_stdout_pattern() {
-        // Fake engine prints NOTHING matching any regex, only writes a valid
-        // AIGER witness to `{cex}`.
-        let toml = r#"
-[[engine]]
-name = "file-only-cex"
-program = "sh"
-args = ["-c", "printf '1\\nb0\\n00\\n1\\n1\\n1\\n0\\n.\\n' > \"$2\"", "sh", "{model}", "{cex}"]
-formats = ["aiger"]
-finds_bugs = true
-validate_files = true
-"#;
-        let e = parse_config(toml).unwrap().remove(0);
-        let req = CheckRequest::new(
-            models().join("counter2_unsafe.aag"),
-            ModelFormat::Aiger,
-            Duration::from_secs(5),
-        );
-        let r = e
-            .check(&req, &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        assert_eq!(r.verdict, Verdict::Unsafe { depth: Some(3) });
-        assert!(r.witness.as_deref().unwrap().contains("informalw 1"));
-    }
-
-    #[test]
-    fn withdraws_unsafe_when_cex_file_fails_replay() {
-        // Fake engine claims SAT on stdout, but writes a bogus witness where en=0
-        // so the 2-bit counter never reaches 3.
-        let toml = r#"
-[[engine]]
-name = "bogus-cex"
-program = "sh"
-args = ["-c", "echo SAT; printf '1\\nb0\\n00\\n0\\n0\\n0\\n0\\n.\\n' > \"$2\"", "sh", "{model}", "{cex}"]
-formats = ["aiger"]
-finds_bugs = true
-validate_files = true
-[engine.patterns]
-unsafe = '(?m)^SAT$'
-"#;
-        let e = parse_config(toml).unwrap().remove(0);
-        let req = CheckRequest::new(
-            models().join("counter2_unsafe.aag"),
-            ModelFormat::Aiger,
-            Duration::from_secs(5),
-        );
-        let r = e
-            .check(&req, &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        assert!(
-            matches!(r.verdict, Verdict::Unknown { ref reason } if reason.contains("failed validation")),
-            "expected withdrawal, got {:?}",
-            r.verdict
-        );
-        assert!(r.witness.is_none());
-    }
-
-    #[test]
-    fn withdraws_safe_when_cert_file_is_corrupt() {
-        let toml = r#"
-[[engine]]
-name = "corrupt-cert"
-program = "sh"
-args = ["-c", "echo UNSAT; echo 'not valid aiger' > \"$2\"", "sh", "{model}", "{cert}"]
-formats = ["aiger"]
-proves = true
-validate_files = true
-[engine.patterns]
-safe = '(?m)^UNSAT$'
-"#;
-        let e = parse_config(toml).unwrap().remove(0);
-        let req = CheckRequest::new(
-            models().join("split_safe.aag"),
-            ModelFormat::Aiger,
-            Duration::from_secs(5),
-        );
-        let r = e
-            .check(&req, &RunContext::new(Duration::from_secs(5)))
-            .unwrap();
-        assert!(
-            matches!(r.verdict, Verdict::Unknown { ref reason } if reason.contains("certificate rejected")),
-            "expected withdrawal, got {:?}",
-            r.verdict
-        );
-    }
-
-    #[test]
-    fn ric3_cert_file_validation_works_end_to_end() {
-        if find_executable("ric3").is_none() {
-            informal_engine::tool_missing("ric3 binary not on PATH");
-            return;
-        }
-        let cfg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config/engines.toml");
-        let engines = crate::load(&cfg).unwrap();
-        let ric3 = engines
-            .iter()
-            .find(|e| e.name() == "ric3-ic3")
-            .expect("ric3-ic3 in config/engines.toml");
-
-        let safe_req = CheckRequest::new(
-            models().join("split_safe.aag"),
-            ModelFormat::Aiger,
-            Duration::from_secs(10),
-        );
-        let safe_res = ric3
-            .check(&safe_req, &RunContext::new(Duration::from_secs(10)))
-            .unwrap();
-        assert_eq!(safe_res.verdict, Verdict::Safe);
-
-        let unsafe_req = CheckRequest::new(
-            models().join("counter2_unsafe.aag"),
-            ModelFormat::Aiger,
-            Duration::from_secs(10),
-        );
-        let unsafe_res = ric3
-            .check(&unsafe_req, &RunContext::new(Duration::from_secs(10)))
-            .unwrap();
-        assert_eq!(unsafe_res.verdict, Verdict::Unsafe { depth: Some(3) });
-        assert!(unsafe_res
-            .witness
-            .as_deref()
-            .is_some_and(|w| w.starts_with("informalw 1\ndepth 3")));
-    }
-}
+#[path = "validate_tests.rs"]
+mod tests;

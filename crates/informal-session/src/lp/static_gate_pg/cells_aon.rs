@@ -12,10 +12,23 @@ use super::ls_ret::{check_ls_cell, check_ret_cell_pins, check_retention_mapping}
 use super::pg_ctx::{needs_level_shifter, pin_parent_nets, push_violation, GatePgCtx};
 use crate::lp::LpViolation;
 
+/// Terminal driver or load reached when tracing through a gate-level netlist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SignalEndpoint {
-    LeafPin { cell: CellId, pin: PinId },
-    TopPort { cell: CellId, pin: PinId },
+    /// Output or input pin of a Liberty leaf standard cell or macro.
+    LeafPin {
+        /// Enclosing leaf cell identifier.
+        cell: CellId,
+        /// Terminal pin identifier.
+        pin: PinId,
+    },
+    /// Primary port on the top-level module boundary.
+    TopPort {
+        /// Top-level cell identifier.
+        cell: CellId,
+        /// Top-level port pin identifier.
+        pin: PinId,
+    },
 }
 
 /// Traces backward from `start` through pure wires, `assign`s, and hierarchical

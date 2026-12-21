@@ -1,3 +1,15 @@
+//! Formal task management, cut points (`stopat` / `snip_driver`), assumption
+//! sanity checks (`check_assumptions`), vacuity toggles (`set_vacuity`), and
+//! content-addressed proof cache configuration (`set_prove_cache*`).
+//!
+//! # Invariants
+//!
+//! - Each task (`<embedded>` or user-created via `task -create`) maintains
+//!   isolated properties and cut points so edits or `stopat` cuts in one task
+//!   never leak into sibling tasks.
+//! - Copied properties are qualified as `<task>::<name>` and start in the
+//!   `unprocessed` state.
+
 use super::{expand_env, note, Args};
 use crate::session::{glob, Fairness, Kind, Session};
 use informal_tcl::Value;

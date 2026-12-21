@@ -9,6 +9,7 @@ use informal_ir::{Entry, Line, Model, Op, Sort};
 /// Appends sorts, value nodes, states, inits, nexts, constraints, bads, and
 /// trace outputs cleanly on top of a parsed base Btor2 [`Model`].
 pub struct BtorEmitter<'a> {
+    /// Immutable base BTOR2 model being extended.
     pub base: &'a Model,
     next_id: u32,
     bv_sorts: HashMap<u32, u32>,
@@ -27,6 +28,7 @@ pub struct BtorEmitter<'a> {
 }
 
 impl<'a> BtorEmitter<'a> {
+    /// Creates a new emitter seeded with all sorts, widths, and symbols from `base`.
     pub fn new(base: &'a Model) -> Self {
         let mut next_id = 1u32;
         let mut bv_sorts = HashMap::new();
@@ -71,28 +73,20 @@ impl<'a> BtorEmitter<'a> {
         }
     }
 
+    /// Allocates and returns the next strictly increasing BTOR2 line ID.
     pub fn alloc(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         id
     }
 
+    /// Sanitizes `base_sym` and appends a numeric suffix if needed to guarantee uniqueness.
     pub fn unique_sym(&mut self, base_sym: &str) -> String {
-        let clean: String = base_sym
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let stem = if clean.is_empty() {
-            "lp_sig".to_string()
-        } else {
-            clean
-        };
+        let stem = crate::sym_util::sanitize_with(
+            base_sym,
+            |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'),
+            "lp_sig",
+        );
         if self.used_syms.insert(stem.clone()) {
             return stem;
         }
@@ -106,6 +100,7 @@ impl<'a> BtorEmitter<'a> {
         }
     }
 
+    /// Returns the BTOR2 sort ID for a `w`-bit bitvector, emitting it if absent.
     pub fn ensure_bv(&mut self, w: u32) -> u32 {
         let w = w.max(1);
         if let Some(&sid) = self.bv_sorts.get(&w) {
@@ -117,16 +112,19 @@ impl<'a> BtorEmitter<'a> {
         sid
     }
 
+    /// Returns the bit width of signed node reference `nref`, if known.
     pub fn width_of(&self, nref: i64) -> Option<u32> {
         let id = nref.unsigned_abs() as u32;
         self.node_widths.get(&id).copied()
     }
 
+    /// Returns the BTOR2 bitvector sort ID matching `nref`'s width, if known.
     pub fn sort_of(&mut self, nref: i64) -> Option<u32> {
         let w = self.width_of(nref)?;
         Some(self.ensure_bv(w))
     }
 
+    /// Emits or reuses a `w`-bit constant zero (`zero`) node.
     pub fn const_zero(&mut self, w: u32) -> i64 {
         let w = w.max(1);
         if let Some(&id) = self.zero_cache.get(&w) {
@@ -140,6 +138,7 @@ impl<'a> BtorEmitter<'a> {
         id as i64
     }
 
+    /// Emits or reuses a `w`-bit constant one (`one`) node.
     pub fn const_one(&mut self, w: u32) -> i64 {
         let w = w.max(1);
         if let Some(&id) = self.one_cache.get(&w) {
@@ -153,6 +152,7 @@ impl<'a> BtorEmitter<'a> {
         id as i64
     }
 
+    /// Emits or reuses a `w`-bit all-ones (`ones`) node.
     pub fn const_ones(&mut self, w: u32) -> i64 {
         let w = w.max(1);
         if let Some(&id) = self.ones_cache.get(&w) {
@@ -166,6 +166,7 @@ impl<'a> BtorEmitter<'a> {
         id as i64
     }
 
+    /// Emits a `w`-bit decimal constant (`constd`) node for `val`.
     pub fn const_u64(&mut self, w: u32, val: u64) -> i64 {
         let w = w.max(1);
         if val == 0 {
@@ -181,6 +182,7 @@ impl<'a> BtorEmitter<'a> {
         id as i64
     }
 
+    /// Emits a unary BTOR2 operator `op` of width `out_w` applied to `a`.
     pub fn unary(&mut self, op: &str, out_w: u32, a: i64) -> i64 {
         let sid = self.ensure_bv(out_w);
         let id = self.alloc();
@@ -189,6 +191,7 @@ impl<'a> BtorEmitter<'a> {
         id as i64
     }
 
+    /// Emits a binary BTOR2 operator `op` of width `out_w` applied to `(a, b)`.
     pub fn binary(&mut self, op: &str, out_w: u32, a: i64, b: i64) -> i64 {
         let sid = self.ensure_bv(out_w);
         let id = self.alloc();
@@ -197,6 +200,7 @@ impl<'a> BtorEmitter<'a> {
         id as i64
     }
 
+    /// Emits an `ite` multiplexer of width `out_w` selecting `t` when `cond` is 1, else `f`.
     pub fn ite(&mut self, out_w: u32, cond: i64, t: i64, f: i64) -> i64 {
         let sid = self.ensure_bv(out_w);
         let id = self.alloc();
@@ -205,6 +209,7 @@ impl<'a> BtorEmitter<'a> {
         id as i64
     }
 
+    /// Emits an arbitrary BTOR2 operation `op` with explicit `sort_id`, `args`, and literal `nums`.
     pub fn emit_raw_op(
         &mut self,
         op: Op,
@@ -228,6 +233,7 @@ impl<'a> BtorEmitter<'a> {
         id
     }
 
+    /// Allocates a fresh `w`-bit primary `input` with a unique sanitized symbol.
     pub fn alloc_input(&mut self, w: u32, sym_hint: &str) -> u32 {
         let sid = self.ensure_bv(w);
         let id = self.alloc();
@@ -237,6 +243,7 @@ impl<'a> BtorEmitter<'a> {
         id
     }
 
+    /// Allocates a fresh `w`-bit `state` register with a unique sanitized symbol.
     pub fn alloc_state(&mut self, w: u32, sym_hint: &str) -> u32 {
         let sid = self.ensure_bv(w);
         let id = self.alloc();
@@ -246,28 +253,34 @@ impl<'a> BtorEmitter<'a> {
         id
     }
 
+    /// Queues an `init` definition for `w`-bit state `st_id`.
     pub fn emit_init(&mut self, w: u32, st_id: u32, init_val: i64) {
         let sid = self.ensure_bv(w);
         self.extra_inits.push((sid, st_id, init_val));
     }
 
+    /// Queues a `next` transition definition for `w`-bit state `st_id`.
     pub fn emit_next(&mut self, w: u32, st_id: u32, next_val: i64) {
         let sid = self.ensure_bv(w);
         self.extra_nexts.push((sid, st_id, next_val));
     }
 
+    /// Queues a 1-bit BTOR2 `constraint` line.
     pub fn emit_constraint(&mut self, cond: i64) {
         self.extra_constraints.push(cond);
     }
 
+    /// Queues a named 1-bit BTOR2 `bad` proof target.
     pub fn emit_bad(&mut self, cond: i64, sym: &str) {
         self.extra_bads.push((cond, sanitize_sym(sym)));
     }
 
+    /// Appends a trace `output` symbol to be emitted in the `; informal-trace-outputs` section.
     pub fn add_output(&mut self, nref: i64, sym: String) {
         self.extra_outputs.push((nref, sym));
     }
 
+    /// Coerces `nref` to a 1-bit boolean reference via `redor` when wider than 1 bit.
     pub fn to_bool(&mut self, nref: i64) -> i64 {
         match self.width_of(nref) {
             Some(1) | None => nref,
@@ -275,11 +288,13 @@ impl<'a> BtorEmitter<'a> {
         }
     }
 
+    /// Emits 1-bit logical negation of `a`.
     pub fn not1(&mut self, a: i64) -> i64 {
         let b = self.to_bool(a);
         self.unary("not", 1, b)
     }
 
+    /// Emits 1-bit logical conjunction of `a` and `b`.
     pub fn and1(&mut self, a: i64, b: i64) -> i64 {
         let a1 = self.to_bool(a);
         let b1 = self.to_bool(b);
@@ -289,6 +304,7 @@ impl<'a> BtorEmitter<'a> {
         self.binary("and", 1, a1, b1)
     }
 
+    /// Emits 1-bit logical disjunction of `a` and `b`.
     pub fn or1(&mut self, a: i64, b: i64) -> i64 {
         let a1 = self.to_bool(a);
         let b1 = self.to_bool(b);
@@ -298,6 +314,7 @@ impl<'a> BtorEmitter<'a> {
         self.binary("or", 1, a1, b1)
     }
 
+    /// Emits 1-bit logical disjunction over all elements of `items` (`0` if empty).
     pub fn any1(&mut self, items: &[i64]) -> i64 {
         let mut it = items.iter().copied();
         let Some(first) = it.next() else {
@@ -457,20 +474,7 @@ fn write_reindexed_line(out: &mut String, id: u32, l: &Line) {
     out.push('\n');
 }
 
+/// Sanitizes a raw signal or rule name into a valid low-power BTOR2 symbol.
 pub fn sanitize_sym(raw: &str) -> String {
-    let s: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if s.is_empty() {
-        "lp_sym".to_string()
-    } else {
-        s
-    }
+    crate::sym_util::sanitize_lp_sym(raw)
 }

@@ -9,6 +9,7 @@ import { ChevronIcon } from "./icons";
 // scope's ports and signals below it (name, width, kind) with a filter, and
 // the design files at the end. Double-click (or Enter on) a signal to add it
 // to the open trace; right-click (or Shift+F10) opens signal actions (stopat).
+/** Hierarchical RTL design browser for inspecting scopes, ports, and signals. */
 export function DesignTree({
   scopes,
   files,

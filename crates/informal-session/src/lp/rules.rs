@@ -2,14 +2,20 @@
 
 use super::{LpSeverity, LpStage};
 
+/// Metadata describing one static or formal low-power verification rule.
 #[derive(Debug, Clone, Copy)]
 pub struct LpRuleMeta {
+    /// Canonical rule identifier (e.g. `ISO_MISSING`).
     pub id: &'static str,
+    /// Verification stage in which the rule is checked.
     pub stage: LpStage,
+    /// Default violation severity.
     pub default_severity: LpSeverity,
+    /// One-line human-readable description of the rule.
     pub summary: &'static str,
 }
 
+/// Complete catalog of built-in low-power verification rules.
 pub const RULES: &[LpRuleMeta] = &[
     // Stage 1: UPF / CPF & PST
     LpRuleMeta {
@@ -404,6 +410,7 @@ pub const RULES: &[LpRuleMeta] = &[
     },
 ];
 
+/// Looks up metadata for a low-power rule by its canonical identifier `id`.
 pub fn lookup_rule(id: &str) -> Option<&'static LpRuleMeta> {
     RULES.iter().find(|r| r.id == id)
 }

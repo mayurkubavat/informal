@@ -1,36 +1,15 @@
 //! Shared lasso extraction, verification, witness formatting, and raw-safety
 //! pre-checking used by both [`crate::klive`] and [`crate::rlive`].
 
-use informal_aig::{lit_val, var, Aig, Init, FALSE};
-use informal_bmc::{certify, ic3, solver};
+use informal_aig::{lit_val, Aig, FALSE};
+use informal_bmc::{certify, format_named_witness as bmc_format_named_witness, ic3, solver};
 use informal_engine::{Certificate, CheckRequest, EngineResult, RunContext, Verdict};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub(crate) fn format_named_witness(g: &Aig, tr: &certify::Trace, d: usize) -> String {
-    let bit = |b: bool| if b { '1' } else { '0' };
-    let mut s = format!("informalw 1\ndepth {d}\ninit");
-    for (idx, l) in g.latches.iter().enumerate() {
-        if matches!(l.init, Init::Zero | Init::One) {
-            continue;
-        }
-        if let Some(name) = g.names.get(&var(l.lit)) {
-            let b = tr.init.get(idx).copied().unwrap_or(false);
-            s += &format!(" {name}={}", bit(b));
-        }
-    }
-    for f in 0..=d {
-        s += &format!("\n@{f}");
-        let row = tr.inputs.get(f).map(Vec::as_slice).unwrap_or(&[]);
-        for (idx, &inp) in g.inputs.iter().enumerate() {
-            if let Some(name) = g.names.get(&var(inp)) {
-                let b = row.get(idx).copied().unwrap_or(false);
-                s += &format!(" {name}={}", bit(b));
-            }
-        }
-    }
-    s.push('\n');
-    s
+    let end = (d + 1).min(tr.inputs.len());
+    bmc_format_named_witness(g, &tr.init, &tr.inputs[..end])
 }
 
 /// Inspect a candidate trace `(ext_init, inputs[0..=d])` over an augmented AIG
@@ -241,7 +220,7 @@ pub(crate) fn prove_raw_safety_bads(
             }
             Some(Ok(()))
         }
-        Verdict::Unsafe { depth: Some(d) } if d <= 64 => {
+        Verdict::Unsafe { depth: Some(d) } => {
             let tr =
                 certify::find_unsafe(&g, d as usize, &|| solver(&sctx), &|| sctx.should_stop())
                     .ok()?;

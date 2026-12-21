@@ -1,3 +1,7 @@
+//! Single-pass and two-pass (`Effort::Low` sweep followed by full-effort
+//! convergence) target proof orchestration for [`Session::prove`].
+
+use super::prove::CheckOneOpts;
 use super::types::*;
 use super::{drop_assumptions, has_target, only_target, target_name, trace_model};
 use crate::progress::Tracker;
@@ -125,15 +129,15 @@ impl Session {
         batch_deadline: Option<Instant>,
     ) -> (usize, bool) {
         let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
-        let res = self.prove_targets_with_hub(
-            targets,
+        let ctx = ProveTargetsCtx {
             lowered,
             engines,
             tracker,
             base,
             batch_deadline,
-            lemma_hub.as_ref(),
-        );
+            lemma_hub: lemma_hub.as_ref(),
+        };
+        let res = self.prove_targets_with_hub(targets, ctx);
         self.last_lemma_stats = lemma_hub.as_ref().map(|h| h.stats());
         if let Some(st) = &self.last_lemma_stats {
             if std::env::var_os("INFORMAL_IC3_STATS").is_some()
@@ -152,17 +156,19 @@ impl Session {
         res
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prove_targets_with_hub(
         &mut self,
         targets: &[usize],
-        lowered: Result<(&str, &[informal_svlang::RtlProperty]), &str>,
-        engines: &[Arc<dyn Engine>],
-        tracker: Option<&Tracker>,
-        base: usize,
-        batch_deadline: Option<Instant>,
-        lemma_hub: Option<&Arc<LemmaHub>>,
+        ctx: ProveTargetsCtx<'_>,
     ) -> (usize, bool) {
+        let ProveTargetsCtx {
+            lowered,
+            engines,
+            tracker,
+            base,
+            batch_deadline,
+            lemma_hub,
+        } = ctx;
         let budget_for = |cap: Duration| -> Option<Duration> {
             match batch_deadline {
                 None => Some(cap),
@@ -201,14 +207,16 @@ impl Session {
                 let outcome = match self.prepare_target_btor(i, lowered) {
                     Err(message) => (Status::Error { message }, None, Vec::new(), None),
                     Ok(out) => self.check_one_with(
-                        engines,
                         i,
                         &out,
-                        tracker.map(|t| (t, slot)),
-                        self.effort,
-                        prop_timeout,
-                        true,
-                        lemma_hub.cloned(),
+                        CheckOneOpts {
+                            engines,
+                            tracker: tracker.map(|t| (t, slot)),
+                            effort: self.effort,
+                            timeout: prop_timeout,
+                            allow_bounded_promote: true,
+                            lemma_hub: lemma_hub.cloned(),
+                        },
                     ),
                 };
                 if self.record_target_result(i, slot, tracker, outcome) {
@@ -231,8 +239,7 @@ impl Session {
             let slot = base + k;
             if self.stop.load(Ordering::SeqCst) {
                 for &(pk, pi, _, _) in &pending {
-                    self.mark_stopped(&[pi]);
-                    let _ = pk;
+                    self.mark_stopped(&[pi], tracker, base + pk);
                 }
                 return (k, true);
             }
@@ -266,18 +273,20 @@ impl Session {
             };
             if self.props[i].bound.is_some() {
                 let outcome = self.check_one_with(
-                    engines,
                     i,
                     &out,
-                    tracker.map(|t| (t, slot)),
-                    self.effort,
-                    p1_timeout,
-                    true,
-                    lemma_hub.cloned(),
+                    CheckOneOpts {
+                        engines,
+                        tracker: tracker.map(|t| (t, slot)),
+                        effort: self.effort,
+                        timeout: p1_timeout,
+                        allow_bounded_promote: true,
+                        lemma_hub: lemma_hub.cloned(),
+                    },
                 );
                 if self.record_target_result(i, slot, tracker, outcome) {
-                    for &(_, pi, _, _) in &pending {
-                        self.mark_stopped(&[pi]);
+                    for &(pk, pi, _, _) in &pending {
+                        self.mark_stopped(&[pi], tracker, base + pk);
                     }
                     return (k + 1, true);
                 }
@@ -285,20 +294,22 @@ impl Session {
             }
             let t0 = Instant::now();
             let (status, trace, runs, stats) = self.check_one_with(
-                engines,
                 i,
                 &out,
-                tracker.map(|t| (t, slot)),
-                Effort::Low,
-                p1_timeout,
-                false,
-                lemma_hub.cloned(),
+                CheckOneOpts {
+                    engines,
+                    tracker: tracker.map(|t| (t, slot)),
+                    effort: Effort::Low,
+                    timeout: p1_timeout,
+                    allow_bounded_promote: false,
+                    lemma_hub: lemma_hub.cloned(),
+                },
             );
             let spent = t0.elapsed();
             if self.stop.load(Ordering::SeqCst) {
                 let _ = self.record_target_result(i, slot, tracker, (status, trace, runs, stats));
-                for &(_, pi, _, _) in &pending {
-                    self.mark_stopped(&[pi]);
+                for &(pk, pi, _, _) in &pending {
+                    self.mark_stopped(&[pi], tracker, base + pk);
                 }
                 return (k + 1, true);
             }
@@ -324,8 +335,8 @@ impl Session {
         for (p_idx, &(k, i, ref out, spent)) in pending.iter().enumerate() {
             let slot = base + k;
             if self.stop.load(Ordering::SeqCst) {
-                for &(_, pi, _, _) in &pending[p_idx..] {
-                    self.mark_stopped(&[pi]);
+                for &(pk, pi, _, _) in &pending[p_idx..] {
+                    self.mark_stopped(&[pi], tracker, base + pk);
                 }
                 return (targets.len(), true);
             }
@@ -343,22 +354,33 @@ impl Session {
                 t.running(slot);
             }
             let outcome = self.check_one_with(
-                engines,
                 i,
                 out,
-                tracker.map(|t| (t, slot)),
-                self.effort,
-                p2_timeout,
-                true,
-                lemma_hub.cloned(),
+                CheckOneOpts {
+                    engines,
+                    tracker: tracker.map(|t| (t, slot)),
+                    effort: self.effort,
+                    timeout: p2_timeout,
+                    allow_bounded_promote: true,
+                    lemma_hub: lemma_hub.cloned(),
+                },
             );
             if self.record_target_result(i, slot, tracker, outcome) {
-                for &(_, pi, _, _) in &pending[p_idx + 1..] {
-                    self.mark_stopped(&[pi]);
+                for &(pk, pi, _, _) in &pending[p_idx + 1..] {
+                    self.mark_stopped(&[pi], tracker, base + pk);
                 }
                 return (targets.len(), true);
             }
         }
         (targets.len(), false)
     }
+}
+
+struct ProveTargetsCtx<'a> {
+    lowered: Result<(&'a str, &'a [informal_svlang::RtlProperty]), &'a str>,
+    engines: &'a [Arc<dyn Engine>],
+    tracker: Option<&'a Tracker>,
+    base: usize,
+    batch_deadline: Option<Instant>,
+    lemma_hub: Option<&'a Arc<LemmaHub>>,
 }

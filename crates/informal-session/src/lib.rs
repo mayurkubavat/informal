@@ -7,6 +7,8 @@
 //! so they are one crate until their state moves out of the session type.
 //! `informal-fpv` re-exports every module here at its old path.
 
+#![warn(missing_docs)]
+
 pub mod ag;
 pub mod app_runner;
 pub mod cache;
@@ -24,6 +26,7 @@ pub mod session;
 pub mod snapshot;
 pub mod spv;
 pub mod stats;
+pub(crate) mod sym_util;
 pub mod xprop;
 
 pub use session::Session;

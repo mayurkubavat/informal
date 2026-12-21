@@ -21,18 +21,30 @@ pub const SVMETA_SCHEMA_V1: &str = "svmeta/v1";
 /// Errors returned when loading, parsing, or validating an [`SvMeta`] sidecar.
 #[derive(Debug, Error)]
 pub enum SvMetaError {
+    /// Filesystem read/write error for an `svmeta/v1` file.
     #[error("failed to read svmeta file {path}: {source}")]
     Io {
+        /// Path that failed I/O.
         path: String,
+        /// Underlying OS I/O error.
         #[source]
         source: std::io::Error,
     },
+    /// JSON serialization or deserialization failure.
     #[error("failed to parse svmeta JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// Sidecar declared an unrecognized `schema` tag.
     #[error("unsupported svmeta schema `{0}` (expected `{SVMETA_SCHEMA_V1}`)")]
     UnsupportedSchema(String),
+    /// Sidecar `model_sha256` did not match the model bytes being verified.
     #[error("svmeta model_sha256 mismatch: expected `{expected}`, actual `{actual}`")]
-    ModelHashMismatch { expected: String, actual: String },
+    ModelHashMismatch {
+        /// Digest recorded in the sidecar.
+        expected: String,
+        /// Digest computed from the model bytes.
+        actual: String,
+    },
+    /// Semantic validation error inside a parsed sidecar.
     #[error("invalid svmeta entry: {0}")]
     Invalid(String),
 }
@@ -41,13 +53,21 @@ pub enum SvMetaError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignalRole {
+    /// Finite-state control or narrow handshake signal.
     Control,
+    /// FIFO/queue head, tail, or read/write pointer.
     Pointer,
+    /// Counter or timer register.
     Counter,
+    /// Wide datapath or arithmetic operand register.
     Datapath,
+    /// Array-backed memory or register file.
     Memory,
+    /// Clock signal.
     Clock,
+    /// Reset signal.
     Reset,
+    /// Unclassified signal role.
     #[default]
     Other,
 }
@@ -85,6 +105,7 @@ pub enum SymmetryKind {
 /// Candidate structural automorphism group $G$ over replicated RTL slots (`Orbit-IC3`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymmetryGroup {
+    /// Family of structural symmetry detected across slots.
     pub kind: SymmetryKind,
     /// Hierarchical scope of the replicated structure (e.g. `rob_top.entries_q`).
     pub scope: String,
@@ -101,21 +122,31 @@ pub struct SymmetryGroup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelPredKind {
+    /// Equality (`lhs == rhs`).
     Eq,
+    /// Inequality (`lhs != rhs`).
     Neq,
+    /// Unsigned strict less-than (`lhs < rhs`).
     Ult,
+    /// Unsigned less-than-or-equal (`lhs <= rhs`).
     Ule,
+    /// Constant-difference equality (`lhs - rhs == aux`).
     DiffEq,
 }
 
 /// One comparator/relational predicate wire linking datapath registers to control logic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationalPred {
+    /// Relational comparison operator.
     pub kind: RelPredKind,
+    /// Left-hand Btor2 state/node ID.
     pub lhs_sid: u32,
+    /// Right-hand Btor2 state/node ID.
     pub rhs_sid: u32,
+    /// Optional auxiliary Btor2 node ID (e.g. predicate output or offset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aux_sid: Option<u32>,
+    /// Optional lowered AIGER literal representing the predicate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aig_lit: Option<u32>,
 }
@@ -123,10 +154,13 @@ pub struct RelationalPred {
 /// Control-bit vs. word-datapath partition metadata (`Split-IC3`, `PolySEC`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartitionMeta {
+    /// Btor2 state IDs classified as control logic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_sids: Vec<u32>,
+    /// Btor2 state IDs classified as datapath or memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub datapath_sids: Vec<u32>,
+    /// Comparator predicates bridging datapath states into control logic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relational_preds: Vec<RelationalPred>,
 }
@@ -140,15 +174,22 @@ pub enum PhaseKind {
     /// Initializes to 1 and once 0 remains 0 forever (e.g. `in_boot_q`).
     Monotone1To0,
     /// Periodic phase ring / modulo-$p$ counter.
-    Periodic { period: u32 },
+    Periodic {
+        /// Counter period (must be `>= 2`).
+        period: u32,
+    },
 }
 
 /// Candidate phase register hint for symbolic phase splitting or period-$p$ folding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseHint {
+    /// Canonical hierarchical path of the phase register.
     pub path: String,
+    /// Btor2 state ID of the phase register.
     pub btor_sid: u32,
+    /// Detected temporal phase behavior.
     pub kind: PhaseKind,
+    /// Optional upper bound on cycles spent in the initial phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bound_hint: Option<u32>,
 }
@@ -156,10 +197,13 @@ pub struct PhaseHint {
 /// Static taint / X-source root metadata for selective 2-copy lowering (`TaintSlice`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaintRoots {
+    /// Btor2 state IDs with no `init` (uninitialized X-sources).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub x_sources: Vec<u32>,
+    /// Optional secret state IDs for information-flow taint slicing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_sids: Vec<u32>,
+    /// State IDs forward-reachable from taint roots through combinational and next-state edges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reachable_latch_ids: Vec<u32>,
 }
@@ -167,18 +211,26 @@ pub struct TaintRoots {
 /// Top-level `svmeta/v1` RTL semantic metadata sidecar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SvMeta {
+    /// Schema identifier string (must equal [`SVMETA_SCHEMA_V1`]).
     pub schema: String,
+    /// Top-level module name.
     pub top: String,
+    /// Optional SHA-256 hex digest binding this sidecar to exact model bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_sha256: Option<String>,
+    /// Per-signal path, ID, width, and role metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<SignalMeta>,
+    /// Candidate structural symmetry groups.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symmetries: Vec<SymmetryGroup>,
+    /// Control vs. datapath state partition and bridging predicates.
     #[serde(default)]
     pub partitions: PartitionMeta,
+    /// Monotone and periodic phase register hints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<PhaseHint>,
+    /// Static X-source and secret taint root cones.
     #[serde(default)]
     pub taint_roots: TaintRoots,
 }

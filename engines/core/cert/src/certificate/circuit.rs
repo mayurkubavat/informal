@@ -214,8 +214,11 @@ fn latch_clauses(g: &Aig, clauses: &[Vec<Lit>]) -> Result<(), String> {
 /// literals for the circuit's first inputs and first latches, in order.
 #[derive(Debug, Clone)]
 pub struct Witness {
+    /// Certifaiger witness AIG whose single bad output is `!P'`.
     pub circuit: Aig,
+    /// Loaded-model input literals corresponding to `circuit.inputs`.
     pub inputs: Vec<Lit>,
+    /// Loaded-model latch literals corresponding to `circuit.latches[..latches.len()]`.
     pub latches: Vec<Lit>,
 }
 

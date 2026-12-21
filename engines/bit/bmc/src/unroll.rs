@@ -10,9 +10,11 @@ use crate::cnf::{self, Template};
 use informal_aig::{is_neg, var, Aig, Init, Node};
 use informal_sat::{Lit, Sat};
 
+/// Incremental time-frame unroller of an [`Aig`] into a [`Sat`] solver.
 pub struct Unroll<'g> {
     g: &'g Aig,
     template: std::sync::Arc<Template>,
+    /// Underlying incremental SAT solver holding the unrolled frames.
     pub sat: Box<dyn Sat>,
     next_var: Lit,
     tru: Lit,
@@ -22,6 +24,10 @@ pub struct Unroll<'g> {
 }
 
 impl<'g> Unroll<'g> {
+    /// Create a fresh unroller for `g` backed by `sat`.
+    ///
+    /// When `free_init` is `true`, frame-0 latches are unconstrained (for
+    /// k-induction step queries); otherwise frame-0 latches enforce `Init`.
     pub fn new(g: &'g Aig, mut sat: Box<dyn Sat>, free_init: bool) -> Self {
         sat.reserve(1);
         sat.add_clause(&[1]);
@@ -64,6 +70,8 @@ impl<'g> Unroll<'g> {
         }
     }
 
+    /// Append one unrolled time frame with all design constraints asserted,
+    /// returning the new frame index.
     pub fn add_frame(&mut self) -> usize {
         self.add_frame_with(true)
     }
@@ -202,12 +210,38 @@ impl<'g> Unroll<'g> {
 
     /// [`Self::differ`], returning `false` if `stop()` triggers mid-loop.
     pub fn differ_until(&mut self, i: usize, j: usize, stop: &dyn Fn() -> bool) -> bool {
+        self.differ_inner(i, j, None, stop)
+    }
+
+    /// Like [`Self::differ_until`], but guards the disjunction clause with
+    /// activation literal `act` (`-act \/ d_0 \/ ...`) so the simple-path
+    /// constraint holds only while `act` is assumed and can later be retired.
+    pub fn differ_guarded_until(
+        &mut self,
+        i: usize,
+        j: usize,
+        act: Lit,
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
+        self.differ_inner(i, j, Some(act), stop)
+    }
+
+    fn differ_inner(
+        &mut self,
+        i: usize,
+        j: usize,
+        guard: Option<Lit>,
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
         if stop() {
             return false;
         }
         let n = self.g.latches.len();
         self.sat.reserve(n as i32);
-        let mut any = Vec::with_capacity(n);
+        let mut any = Vec::with_capacity(n + usize::from(guard.is_some()));
+        if let Some(act) = guard {
+            any.push(-act);
+        }
         for (idx, l) in self.g.latches.iter().enumerate() {
             if (idx & 0xfff) == 0 && stop() {
                 return false;

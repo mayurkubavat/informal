@@ -46,19 +46,7 @@ pub(super) fn strip_targets(btor: &str) -> String {
 }
 
 pub(super) fn sanitize_sym(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for c in raw.chars() {
-        if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$') {
-            out.push(c);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        "n".to_string()
-    } else {
-        out
-    }
+    crate::sym_util::sanitize_cov_sym(raw)
 }
 
 pub(super) fn build_node_names(engine_m: &Model, full_m: &Model) -> HashMap<u32, String> {

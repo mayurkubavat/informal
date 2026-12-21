@@ -60,6 +60,7 @@ ENGINE_META: Dict[str, EngineMeta] = {
 
 
 def raw_features(f: dict) -> List[float]:
+    """Extract the 10 scale-invariant structural features for a benchmark model."""
     states = float(f.get("states", 0))
     state_bits = float(f.get("state_bits", 0) or states)
     nodes = float(f.get("nodes", 0))
@@ -82,6 +83,7 @@ def raw_features(f: dict) -> List[float]:
 
 
 def utility(verdict: str, wall_ms: float, timeout_ms: float) -> float:
+    """Compute bounded solve-speed utility in `[0, 1]` for one engine run."""
     if verdict not in ("safe", "unsafe"):
         return 0.0
     t = max(0.0, min(wall_ms, timeout_ms))
@@ -111,6 +113,7 @@ def solve_linear(a: List[List[float]], b: List[float]) -> List[float]:
 
 
 def standardize_fit(xs: Sequence[Sequence[float]]) -> Tuple[List[float], List[float]]:
+    """Fit per-feature z-score means and standard deviations (leaving bias unscaled)."""
     d = len(xs[0])
     n = max(1, len(xs))
     means = [0.0] + [sum(x[j] for x in xs) / n for j in range(1, d)]
@@ -122,11 +125,15 @@ def standardize_fit(xs: Sequence[Sequence[float]]) -> Tuple[List[float], List[fl
     return means, stds
 
 
-def standardize_apply(x: Sequence[float], means: Sequence[float], stds: Sequence[float]) -> List[float]:
+def standardize_apply(
+    x: Sequence[float], means: Sequence[float], stds: Sequence[float]
+) -> List[float]:
+    """Apply previously fitted feature means and standard deviations to `x`."""
     return [1.0] + [(x[j] - means[j]) / stds[j] for j in range(1, len(x))]
 
 
 def fit_ridge(xs: Sequence[Sequence[float]], ys: Sequence[float], lam: float) -> List[float]:
+    """Fit L2-regularized linear regression weights (with unregularized bias)."""
     d = len(xs[0])
     xtx = [[0.0] * d for _ in range(d)]
     xty = [0.0] * d
@@ -144,10 +151,12 @@ def fit_ridge(xs: Sequence[Sequence[float]], ys: Sequence[float], lam: float) ->
 
 
 def dot(a: Sequence[float], b: Sequence[float]) -> float:
+    """Compute the inner product of two equal-length float sequences."""
     return sum(x * y for x, y in zip(a, b))
 
 
 def is_eligible(engine: str, fmt: str, f: dict) -> bool:
+    """Return True if `engine` supports format `fmt` and model features `f`."""
     meta = ENGINE_META.get(engine)
     if meta is None:
         return False
@@ -276,6 +285,7 @@ def eval_models(
     base_cap: int,
     redundancy_penalty: float,
 ) -> Tuple[int, float]:
+    """Evaluate portfolio selection on `models` and return `(solved_count, par2_s)`."""
     solved = 0
     par2 = 0.0
     for m in models:
@@ -308,6 +318,7 @@ def fit_all_engines(
     fmts: Dict[str, str],
     lam: float,
 ) -> Dict[str, List[float]]:
+    """Fit per-engine Ridge regression weights over eligible training models."""
     weights: Dict[str, List[float]] = {}
     for e in engines:
         # Train each engine strictly on models where it is eligible (format,
@@ -324,10 +335,15 @@ def fit_all_engines(
     return weights
 
 
-def vbs_stats(models: Sequence[str], by_mod: Dict[str, Dict[str, Tuple[str, float, float]]]) -> Tuple[int, float]:
+def vbs_stats(
+    models: Sequence[str], by_mod: Dict[str, Dict[str, Tuple[str, float, float]]]
+) -> Tuple[int, float]:
+    """Compute Virtual Best Solver `(solved_count, par2_s)` over `models`."""
     solved, par2 = 0, 0.0
     for m in models:
-        sols = [w for e, (v, w, _) in by_mod[m].items() if e in ENGINE_META and v in ("safe", "unsafe")]
+        sols = [
+            w for e, (v, w, _) in by_mod[m].items() if e in ENGINE_META and v in ("safe", "unsafe")
+        ]
         t_ms = next(iter(by_mod[m].values()))[2]
         if sols:
             solved += 1
@@ -338,6 +354,7 @@ def vbs_stats(models: Sequence[str], by_mod: Dict[str, Dict[str, Tuple[str, floa
 
 
 def main() -> None:
+    """CLI entrypoint for training and cross-validating the learned selector."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("db", nargs="+", type=Path, help="EachEngine runs.jsonl file(s)")
     ap.add_argument("--lam", type=float, default=50.0, help="Ridge L2 regularization lambda")
@@ -405,13 +422,19 @@ def main() -> None:
             means, stds = standardize_fit(trn_raw)
             trn_x = [standardize_apply(x, means, stds) for x in trn_raw]
             weights = fit_all_engines(trn, trn_x, engines, by_mod, feats, fmts, lam)
-            s, p2 = eval_models(val, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty)
+            s, p2 = eval_models(
+                val, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty
+            )
             cv_s += s
             cv_p2 += p2
             val_a = [m for m in val if fmts[m] == "aiger"]
             val_b = [m for m in val if fmts[m] == "btor2"]
-            sa, p2a = eval_models(val_a, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty)
-            sb, p2b = eval_models(val_b, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty)
+            sa, p2a = eval_models(
+                val_a, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty
+            )
+            sb, p2b = eval_models(
+                val_b, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty
+            )
             cv_as += sa
             cv_ap2 += p2a
             cv_bs += sb
@@ -430,8 +453,13 @@ def main() -> None:
     raw_weights = fit_all_engines(models, all_x, engines, by_mod, feats, fmts, args.lam)
     weights = {e: [round(v, 5) for v in w] for e, w in raw_weights.items()}
 
-    tr_s, tr_p2 = eval_models(models, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty)
-    print(f"\nFull-fit (lam={args.lam}, pen={args.penalty}): {tr_s}/{len(models)} | ideal PAR-2={tr_p2:.1f}s (gap +{tr_p2 - vbs_p2:.1f}s)")
+    tr_s, tr_p2 = eval_models(
+        models, by_mod, feats, fmts, means, stds, weights, args.slots, args.penalty
+    )
+    print(
+        f"\nFull-fit (lam={args.lam}, pen={args.penalty}): "
+        f"{tr_s}/{len(models)} | ideal PAR-2={tr_p2:.1f}s (gap +{tr_p2 - vbs_p2:.1f}s)"
+    )
 
     print("\nExample Wave-0 selections on representative models:")
     by_bname = {names[m]: m for m in models}

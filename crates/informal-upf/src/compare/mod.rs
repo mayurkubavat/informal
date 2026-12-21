@@ -12,39 +12,61 @@ use crate::pst::PstSat;
 use crate::resolve::ResolvedPowerIntent;
 use crate::upf::ObjectFinder;
 
+/// Category of semantic difference reported by [`compare_upf`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UpfDiffKind {
+    /// A power domain present in the golden intent is missing from the revised intent.
     MissingDomain,
+    /// A power domain present in the revised intent has no counterpart in golden.
     ExtraDomain,
+    /// Matched domains cover different design instances.
     DomainMembershipMismatch,
+    /// Two supply sets are equivalent in one intent but not the other.
     SupplyEquivalenceMismatch,
+    /// Power state space consistency differs between golden and revised.
     PstConsistencyMismatch,
+    /// Symbolic crossing isolation requirement differs between golden and revised.
     CrossingIsoRequirementMismatch,
+    /// Symbolic crossing level-shifter requirement differs between golden and revised.
     CrossingLsRequirementMismatch,
+    /// Isolation strategy parameters or applicability differ.
     IsolationStrategyMismatch,
+    /// Level-shifter strategy parameters or applicability differ.
     LevelShifterStrategyMismatch,
+    /// State-retention strategy parameters or applicability differ.
     RetentionStrategyMismatch,
 }
 
+/// Single semantic discrepancy between golden and revised power intents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpfDiffItem {
+    /// Discrepancy category.
     pub kind: UpfDiffKind,
+    /// Domain, crossing, or strategy subject identifier.
     pub subject: String,
+    /// Description of the golden intent behavior.
     pub golden_detail: String,
+    /// Description of the revised intent behavior.
     pub revised_detail: String,
+    /// Source location in the golden file, if known.
     pub golden_loc: Option<UpfLoc>,
+    /// Source location in the revised file, if known.
     pub revised_loc: Option<UpfLoc>,
 }
 
+/// Result report returned by [`compare_upf`] and [`compare_upf_with_config`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpfCompareReport {
+    /// True when golden and revised intents are semantically equivalent (`diffs.is_empty()`).
     pub equivalent: bool,
+    /// All semantic differences detected.
     pub diffs: Vec<UpfDiffItem>,
 }
 
 /// Configuration for [`compare_upf_with_config`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompareConfig {
+    /// Voltage comparison tolerance in microvolts.
     pub tol_uv: i64,
 }
 

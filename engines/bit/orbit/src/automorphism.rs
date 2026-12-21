@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 /// Bijection on AIG input and latch indices (`0..inputs.len()`, `0..latches.len()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AigPermutation {
+    /// Human-readable label identifying this generator (e.g. `slot:rot(4)`).
     pub label: String,
     /// `input_perm[i] = j` maps input index `i` to input index `j`.
     pub input_perm: Vec<usize>,
@@ -103,7 +104,9 @@ fn check_bijection(perm: &[usize], name: &str) -> Result<(), String> {
 /// Summary of verifying a set of candidate generators against an [`Aig`].
 #[derive(Debug, Clone)]
 pub struct AutomorphismAudit {
+    /// Candidate generators proved to be exact automorphisms of `(I, T, C, B)`.
     pub verified: Vec<AigPermutation>,
+    /// Rejected candidates as `(label, failure_reason)` pairs.
     pub rejected: Vec<(String, String)>,
 }
 
@@ -213,6 +216,13 @@ fn split_bracket_index(name: &str) -> Option<(String, usize, String)> {
 }
 
 /// Formally verify that `perm` is an exact automorphism of `g` using a fresh SAT solver.
+///
+/// # Soundness invariant
+/// Both `orig_var` and `perm_var` share the same leaf SAT variables (with
+/// `perm_var[v] = orig_var[perm(v)]`), so `lhs XOR rhs` is UNSAT iff `sigma`
+/// commutes semantically with every `Init::Expr`, every latch next-state
+/// function, the constraint conjunction, and the bad-state disjunction.
+/// `Answer::Unknown` (timeout/cancel) is conservatively rejected as `Err`.
 ///
 /// Returns `Ok(())` only when init, next-state transitions, constraints, and bad-state
 /// disjunction are all proved semantically invariant under `perm`.
