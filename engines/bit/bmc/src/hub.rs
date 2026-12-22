@@ -10,7 +10,7 @@
 
 use crate::prep::{solver, Prepared};
 use crate::{certify, ic3, invariant};
-use informal_aig::{is_neg, neg, var, Aig, Lit, FALSE, TRUE};
+use informal_aig::{is_neg, neg, var, Aig, Lit, Node, FALSE, TRUE};
 use informal_engine::{CanonicalClause, LemmaHub, LemmaScope, RunContext, SharedLemma};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -428,182 +428,233 @@ pub fn publish_certified_to_hub(
     hub.publish_batch(entries);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::prep::prepare_ctx_fold;
-    use informal_engine::{CheckRequest, ModelFormat};
+/// Maximum literals permitted in an intermediate or output expanded clause.
+const MAX_EXPAND_LITS: usize = 64;
+/// Maximum AND-gate expansion steps permitted per seed clause.
+const MAX_EXPAND_STEPS: usize = 512;
 
-    #[test]
-    fn codec_round_trips_positive_complemented_and_constant_latches() {
-        let mut aig = Aig::new();
-        let l0 = aig.latch(informal_aig::Init::Zero);
-        let l1 = aig.latch(informal_aig::Init::Zero);
-        let codec = LatchCodec {
-            p_latch_vars: [var(l0), var(l1)].into_iter().collect(),
-            // orig 0 -> l0 (pos), orig 1 -> !l1 (neg), orig 2 -> FALSE, orig 3 -> None
-            rev: [(var(l0), (0, false)), (var(l1), (1, true))]
-                .into_iter()
-                .collect(),
-            latch_map: vec![Some(l0), Some(neg(l1)), Some(FALSE), None],
-        };
-
-        // Blocked cube `[l0, l1]` means `!(l0 & l1)` = `!orig0 \/ orig1`.
-        let cube = vec![l0, l1];
-        let cl = codec.encode_cube(&cube).unwrap();
-        assert_eq!(cl, vec![(0, true), (1, false)]);
-        let back = codec.decode_clause(&cl).unwrap();
-        assert_eq!(back, cube);
-
-        // Clause mentioning constant FALSE literal (orig 2 positive) drops it cleanly.
-        let with_false = vec![(0, true), (2, false)];
-        assert_eq!(codec.decode_clause(&with_false).unwrap(), vec![l0]);
-
-        // Clause mentioning constant TRUE literal (!orig 2) is tautological -> None.
-        let with_true = vec![(0, true), (2, true)];
-        assert!(codec.decode_clause(&with_true).is_none());
-
-        // Clause mentioning dropped latch (orig 3) -> None.
-        let with_dropped = vec![(0, true), (3, false)];
-        assert!(codec.decode_clause(&with_dropped).is_none());
-    }
-
-    #[test]
-    fn hub_bridge_validates_inductive_and_rejects_false_clauses() {
-        if informal_sat::Cadical::signature().is_none() {
-            return;
-        }
-        // 3-bit wrapping counter 0..=5, bad == 7.
-        let btor = "\
-1 sort bitvec 3
-2 sort bitvec 1
-3 zero 1
-4 state 1 cnt
-5 init 1 4 3
-6 one 1
-7 add 1 4 6
-8 constd 1 5
-9 eq 2 4 8
-10 ite 1 9 3 7
-11 next 1 4 10
-12 constd 1 7
-13 eq 2 4 12
-14 bad 13
-";
-        let dir = std::env::temp_dir().join(format!("informal-hub-unit-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("cnt.btor2");
-        std::fs::write(&path, btor).unwrap();
-        let req = CheckRequest::new(path, ModelFormat::Btor2, Duration::from_secs(10));
-        let hub = Arc::new(LemmaHub::new());
-        let ctx = RunContext::new(req.timeout).with_lemma_hub(hub.clone());
-        let p = prepare_ctx_fold(&req, &ctx, false).unwrap();
-        assert_eq!(p.latches.len(), 3);
-
-        let bits: Vec<Lit> = p.latches.iter().map(|l| l.lit).collect();
-        let val_cube = |v: u32| -> ic3::Cube {
-            let mut c: Vec<Lit> = (0..3)
-                .map(|i| {
-                    if (v >> i) & 1 == 1 {
-                        bits[i]
-                    } else {
-                        neg(bits[i])
-                    }
-                })
-                .collect();
-            c.sort_unstable();
-            c
-        };
-
-        // Publisher A injects two TRUE mutually inductive cubes (not 6, not 7)
-        // AND one FALSE cube (not 3, reachable at step 3!).
-        let pub_a = HubBridge::new(&p, &ctx, "pub-a").unwrap();
-        let added = pub_a.publish_standing(&[val_cube(6), val_cube(7), val_cube(3)]);
-        assert_eq!(added, 3);
-
-        // Receiver B validates via Houdini: MUST accept {6, 7} and REJECT {3}!
-        let (bridge_b, accepted) = seed_from_hub(&p, &ctx, "recv-b");
-        assert!(bridge_b.is_some());
-        let mut got = accepted;
-        got.sort();
-        let mut want = vec![val_cube(6), val_cube(7)];
-        want.sort();
-        assert_eq!(got, want);
-        let st = hub.stats();
-        assert_eq!(st.published_standing, 3);
-        assert_eq!(st.accepted, 2);
-        assert_eq!(st.rejected, 1);
-    }
-
-    #[test]
-    fn ic3_frame_import_opt_in_rejects_false_frame_clauses() {
-        if informal_sat::Cadical::signature().is_none() {
-            return;
-        }
-        // Input-enabled 4-bit counter hitting 5 at depth 5.
-        let btor = "\
-1 sort bitvec 4
-2 sort bitvec 1
-3 zero 1
-4 one 1
-5 state 1 cnt
-6 init 1 5 3
-7 input 2 en
-8 add 1 5 4
-9 ite 1 7 8 5
-10 next 1 5 9
-11 constd 1 5
-12 eq 2 5 11
-13 bad 12
-";
-        let dir = std::env::temp_dir().join(format!("informal-hub-frames-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("cnt5.btor2");
-        std::fs::write(&path, btor).unwrap();
-        let req = CheckRequest::new(path, ModelFormat::Btor2, Duration::from_secs(10));
-        let hub = Arc::new(LemmaHub::new());
-        let ctx = RunContext::new(req.timeout).with_lemma_hub(hub.clone());
-        let p = prepare_ctx_fold(&req, &ctx, false).unwrap();
-
-        // Inject two FALSE frame clauses at level 8: blocking Init (0) and step-1 state (1).
-        let adv = hub.next_publisher_id();
-        hub.publish_batch(vec![
-            SharedLemma {
-                design_hash: p.design_hash,
-                property_hash: p.property_hash,
-                scope: LemmaScope::Frame {
-                    level: 8,
-                    folded: None,
-                },
-                clause: vec![(0, false), (1, false), (2, false), (3, false)],
-                source: "adv".into(),
-                publisher_id: adv,
-            },
-            SharedLemma {
-                design_hash: p.design_hash,
-                property_hash: p.property_hash,
-                scope: LemmaScope::Frame {
-                    level: 8,
-                    folded: None,
-                },
-                clause: vec![(0, true), (1, false), (2, false), (3, false)],
-                source: "adv".into(),
-                publisher_id: adv,
-            },
-        ]);
-
-        // Attach bridge with frame import explicitly enabled and verify both false frames are rejected.
-        let bridge = HubBridge::new(&p, &ctx, "ic3-test")
-            .unwrap()
-            .with_frame_import(true);
-        let c = ctx.clone();
-        let mut runner = ic3::Ic3::new(&p, Box::new(move || solver(&c))).unwrap();
-        runner.attach_hub(bridge);
-        assert_eq!(
-            runner.check(&ctx),
-            informal_engine::Verdict::Unsafe { depth: Some(5) }
-        );
-        assert_eq!(hub.stats().accepted, 0);
-        assert_eq!(hub.stats().rejected, 2);
-    }
+enum ExpandTarget {
+    Leaf,
+    And(Lit, Lit),
+    Invalid,
 }
+
+/// Insert `lit` into `clause`, skipping `FALSE` and duplicates.
+/// Returns `Ok(true)` if `clause` became a tautology (`TRUE` or complementary
+/// literal already present), `Ok(false)` otherwise, or `Err(())` if width exceeds
+/// [`MAX_EXPAND_LITS`].
+fn push_clause_lit(clause: &mut Vec<Lit>, lit: Lit) -> Result<bool, ()> {
+    if lit == TRUE {
+        return Ok(true);
+    }
+    if lit == FALSE {
+        return Ok(false);
+    }
+    if clause.contains(&neg(lit)) {
+        return Ok(true);
+    }
+    if !clause.contains(&lit) {
+        if clause.len() >= MAX_EXPAND_LITS {
+            return Err(());
+        }
+        clause.push(lit);
+    }
+    Ok(false)
+}
+
+/// Bounded CNF expansion over pure-state AND definitions with strict per-clause
+/// literal-width ([`MAX_EXPAND_LITS`]), step ([`MAX_EXPAND_STEPS`]), and total
+/// clause (`max_clauses`) budgets so deep shared DAGs cannot blow up memory/CPU.
+fn expand_and_clauses(
+    seeds: &[certify::Clause],
+    max_clauses: usize,
+    resolve: impl Fn(Lit) -> ExpandTarget,
+) -> Vec<certify::Clause> {
+    if seeds.is_empty() || max_clauses == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<certify::Clause> = Vec::new();
+    for seed in seeds {
+        if out.len() >= max_clauses {
+            break;
+        }
+        let mut init_c = Vec::with_capacity(seed.len().min(MAX_EXPAND_LITS));
+        let mut init_taut = false;
+        let mut init_over = false;
+        for &l in seed {
+            match push_clause_lit(&mut init_c, l) {
+                Ok(true) => {
+                    init_taut = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(()) => {
+                    init_over = true;
+                    break;
+                }
+            }
+        }
+        if init_taut || init_over || init_c.is_empty() {
+            continue;
+        }
+
+        let mut work = vec![init_c];
+        let mut expanded = Vec::new();
+        let mut steps = 0usize;
+        let mut overflow = false;
+        while let Some(mut cur) = work.pop() {
+            let mut found: Option<(usize, Lit, Lit)> = None;
+            for (pos, &l) in cur.iter().enumerate() {
+                match resolve(l) {
+                    ExpandTarget::Leaf => {}
+                    ExpandTarget::And(a, b) => {
+                        found = Some((pos, a, b));
+                        break;
+                    }
+                    ExpandTarget::Invalid => {
+                        overflow = true;
+                        break;
+                    }
+                }
+            }
+            if overflow {
+                break;
+            }
+            if let Some((pos, a, b)) = found {
+                steps += 1;
+                if steps > MAX_EXPAND_STEPS {
+                    overflow = true;
+                    break;
+                }
+                let l = cur.swap_remove(pos);
+                if is_neg(l) {
+                    let t1 = match push_clause_lit(&mut cur, neg(a)) {
+                        Ok(t) => t,
+                        Err(()) => {
+                            overflow = true;
+                            break;
+                        }
+                    };
+                    if t1 {
+                        continue;
+                    }
+                    let t2 = match push_clause_lit(&mut cur, neg(b)) {
+                        Ok(t) => t,
+                        Err(()) => {
+                            overflow = true;
+                            break;
+                        }
+                    };
+                    if !t2 && !cur.is_empty() {
+                        work.push(cur);
+                    }
+                } else {
+                    if out.len() + expanded.len() + work.len() + 2 > max_clauses {
+                        overflow = true;
+                        break;
+                    }
+                    let mut c1 = cur.clone();
+                    match push_clause_lit(&mut c1, a) {
+                        Ok(true) => {}
+                        Ok(false) if !c1.is_empty() => work.push(c1),
+                        Ok(false) => {}
+                        Err(()) => {
+                            overflow = true;
+                            break;
+                        }
+                    }
+                    match push_clause_lit(&mut cur, b) {
+                        Ok(true) => {}
+                        Ok(false) if !cur.is_empty() => work.push(cur),
+                        Ok(false) => {}
+                        Err(()) => {
+                            overflow = true;
+                            break;
+                        }
+                    }
+                }
+            } else if !cur.is_empty() {
+                cur.sort_unstable();
+                expanded.push(cur);
+            }
+        }
+        if !overflow {
+            out.extend(expanded);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Expand a certified [`certify::Clause`] slice that may reference pure-state
+/// `aux_ands` (virtual variables `orig.nodes.len()..`) into pure-latch standing
+/// clauses over `orig`'s latches for [`publish_certified_to_hub`].
+pub fn expand_circuit_clauses_to_latches(
+    orig: &Aig,
+    aux_ands: &[(Lit, Lit)],
+    inv: &[certify::Clause],
+    max_clauses: usize,
+) -> Vec<certify::Clause> {
+    let base = orig.nodes.len();
+    expand_and_clauses(inv, max_clauses, |l| {
+        let v = var(l) as usize;
+        if v < base {
+            ExpandTarget::Leaf
+        } else {
+            match aux_ands.get(v - base) {
+                Some(&(a, b)) => ExpandTarget::And(a, b),
+                None => ExpandTarget::Invalid,
+            }
+        }
+    })
+}
+
+/// Expand every pure-state bad output `b` of `orig` (no `Node::Input` in its
+/// combinational cone) into certified latch-only standing clauses for `!b`.
+///
+/// Only call after `orig` has been independently certified `Safe` (e.g. by
+/// `certify::check_kind_paths`), guaranteeing `b == false` on every reachable
+/// state so `!b` is a sound standing invariant for sibling properties and engines.
+pub fn expand_pure_state_safe_bads(orig: &Aig, max_clauses: usize) -> Vec<certify::Clause> {
+    if orig.bads.is_empty() || max_clauses == 0 {
+        return Vec::new();
+    }
+    let mut seeds: Vec<certify::Clause> = Vec::new();
+    for &bad in &orig.bads {
+        // Reject any bad output whose cone touches a primary input (Mealy property).
+        let mut stack = vec![var(bad)];
+        let mut seen = HashSet::new();
+        let mut pure_state = true;
+        while let Some(v) = stack.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            match orig.nodes.get(v as usize) {
+                Some(Node::Const | Node::Latch) => {}
+                Some(Node::And(a, b)) => {
+                    stack.push(var(*a));
+                    stack.push(var(*b));
+                }
+                _ => {
+                    pure_state = false;
+                    break;
+                }
+            }
+        }
+        if pure_state {
+            seeds.push(vec![neg(bad)]);
+        }
+    }
+    expand_and_clauses(&seeds, max_clauses, |l| {
+        match orig.nodes.get(var(l) as usize) {
+            Some(&Node::And(a, b)) => ExpandTarget::And(a, b),
+            Some(Node::Const | Node::Latch) => ExpandTarget::Leaf,
+            _ => ExpandTarget::Invalid,
+        }
+    })
+}
+
+#[cfg(test)]
+#[path = "hub_tests.rs"]
+mod tests;

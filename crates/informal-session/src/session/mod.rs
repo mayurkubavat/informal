@@ -153,6 +153,20 @@ impl Session {
         witness: Option<&str>,
         depth: Option<u32>,
     ) -> Result<(String, usize), Option<String>> {
+        self.write_trace_with_cert(name, model, witness, depth)
+            .map(|(path, d, _)| (path, d))
+    }
+
+    /// [`Self::write_trace`], also returning any verified `Certificate::Trace`
+    /// recovered when BMC re-ran to produce the counterexample trace (e.g., when
+    /// a word-level engine such as `informal-wbmc` won without a bit-level witness).
+    pub(crate) fn write_trace_with_cert(
+        &self,
+        name: &str,
+        model: &Path,
+        witness: Option<&str>,
+        depth: Option<u32>,
+    ) -> Result<(String, usize, Option<informal_engine::Certificate>), Option<String>> {
         let clock = self.clocks.first().map_or("clk", |c| c.signal.as_str());
         // Replay on the copy with named combinational nets when there is one.
         let with_nets = trace_model(model);
@@ -163,14 +177,14 @@ impl Session {
         };
         let from_winner = witness.and_then(trace::parse_witness).and_then(|w| {
             match trace::replay_witness(replay, &w, name, clock) {
-                Ok(data) => Some((data, w.depth)),
+                Ok(data) => Some((data, w.depth, None)),
                 Err(e) => {
                     self.log(&format!("{name}: the engine's witness does not replay ({e:#}); re-running BMC for the trace"));
                     None
                 }
             }
         });
-        let (data, trace_depth) = match from_winner {
+        let (data, trace_depth, fallback_cert) = match from_winner {
             Some(t) => t,
             None => {
                 self.trace_reruns.fetch_add(1, Ordering::SeqCst);
@@ -179,12 +193,12 @@ impl Session {
                         "{name}: the winning engine gave no witness; tracing with a BMC re-run"
                     ));
                 }
-                let w = match self.trace_bmc(model, depth) {
-                    Ok(w) => w,
+                let (w, cert) = match self.trace_bmc(model, depth) {
+                    Ok(pair) => pair,
                     Err(e) => return Err(Some(format!("{e:#}"))),
                 };
                 match trace::replay_witness(replay, &w, name, clock) {
-                    Ok(data) => (data, w.depth),
+                    Ok(data) => (data, w.depth, cert),
                     Err(e) => return Err(Some(format!("{e:#}"))),
                 }
             }
@@ -205,13 +219,17 @@ impl Session {
             .ok()
             .and_then(|d| path.strip_prefix(d).ok().map(Path::to_path_buf))
             .unwrap_or(path);
-        Ok((shown.display().to_string(), trace_depth))
+        Ok((shown.display().to_string(), trace_depth, fallback_cert))
     }
 
-    /// A witness from informal-bmc on `model`, searching up to `depth` (64
-    /// frames when the winner did not say), within 30 s or the prove time
-    /// limit if shorter.
-    fn trace_bmc(&self, model: &Path, depth: Option<u32>) -> anyhow::Result<trace::Witness> {
+    /// A witness and verified trace certificate from informal-bmc on `model`,
+    /// searching up to `depth` (64 frames when the winner did not say), within
+    /// 30 s or the prove time limit if shorter.
+    fn trace_bmc(
+        &self,
+        model: &Path,
+        depth: Option<u32>,
+    ) -> anyhow::Result<(trace::Witness, Option<informal_engine::Certificate>)> {
         let bmc = informal_bmc::Bmc {
             max_depth: Some(depth.unwrap_or(64) as usize),
             step: 1,
@@ -228,7 +246,7 @@ impl Session {
             &r.verdict,
             r.witness.as_deref().and_then(trace::parse_witness),
         ) {
-            (Verdict::Unsafe { .. }, Some(w)) => Ok(w),
+            (Verdict::Unsafe { .. }, Some(w)) => Ok((w, r.certificate)),
             (Verdict::Unsafe { .. }, None) => anyhow::bail!("informal-bmc gave no named witness"),
             (v, _) => anyhow::bail!("informal-bmc could not reproduce it ({})", v.label()),
         }

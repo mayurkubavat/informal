@@ -10,6 +10,28 @@ use informal_bmc::unroll::Unroll;
 use informal_engine::{RunContext, Verdict};
 use informal_sat::{Answer, Sat};
 use serde::Serialize;
+use std::time::Instant;
+
+fn wrap_sat_ctx<F>(
+    make_sat: F,
+    ctx: &RunContext,
+) -> impl Fn() -> Box<dyn Sat> + Clone + Sync + 'static
+where
+    F: Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
+{
+    let cancel = ctx.cancel.clone();
+    let deadline = ctx.deadline;
+    move || {
+        let mut s = make_sat();
+        let cancel = cancel.clone();
+        s.set_terminate(Box::new(move || {
+            cancel.is_cancelled()
+                || Instant::now() >= deadline
+                || informal_engine::memory::exceeded()
+        }));
+        s
+    }
+}
 
 /// A synthesized and independently verified inductive helper invariant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -156,14 +178,21 @@ pub fn synthesize_helpers<F>(
 where
     F: Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
 {
+    if ctx.should_stop() {
+        return Vec::new();
+    }
     let candidates = generate_candidates(hot_cut);
     if candidates.is_empty() {
         return Vec::new();
     }
-    let Some(inductive_cubes) = houdini(g, candidates, make_sat, ctx) else {
+    let sat_ctx = wrap_sat_ctx(make_sat, ctx);
+    let Some(inductive_cubes) = houdini(g, candidates, sat_ctx.clone(), ctx) else {
         return Vec::new();
     };
-    if inductive_cubes.is_empty() || !verify_inductive_cubes(g, &inductive_cubes, &make_sat) {
+    if ctx.should_stop()
+        || inductive_cubes.is_empty()
+        || !verify_inductive_cubes(g, &inductive_cubes, &sat_ctx)
+    {
         return Vec::new();
     }
 
@@ -197,8 +226,19 @@ where
 {
     let hot_cut = rank_hot_cut(g, seed_cubes, top_k);
     let helpers = synthesize_helpers(g, &hot_cut, make_sat, ctx);
+    if ctx.should_stop() {
+        return HotCutProofResult {
+            verdict: Verdict::Unknown {
+                reason: ctx.stop_reason().into(),
+            },
+            hot_cut,
+            helpers,
+            certified: false,
+        };
+    }
 
-    let Some(mut ic3) = Ic3::new(g, Box::new(make_sat)) else {
+    let sat_ctx = wrap_sat_ctx(make_sat, ctx);
+    let Some(mut ic3) = Ic3::new(g, Box::new(sat_ctx.clone())) else {
         return HotCutProofResult {
             verdict: Verdict::Unknown {
                 reason: "IC3 does not support Init::Expr latches on this AIG".into(),
@@ -213,21 +253,35 @@ where
         ic3.assume_invariant(helper_cubes);
     }
 
-    let verdict = ic3.check(ctx);
-    let certified = match verdict {
-        Verdict::Safe => {
-            let clauses: Vec<Clause> = ic3
-                .invariant()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|c| c.into_iter().map(|l| l ^ 1).collect())
-                .collect();
-            certify::check(g, &clauses, &make_sat).is_ok()
-        }
+    let raw_verdict = ic3.check(ctx);
+    let certified = match &raw_verdict {
+        Verdict::Safe => match ic3.invariant() {
+            Some(cubes) => {
+                let clauses: Vec<Clause> = cubes
+                    .into_iter()
+                    .map(|c| c.into_iter().map(|l| l ^ 1).collect())
+                    .collect();
+                certify::check(g, &clauses, &sat_ctx).is_ok()
+            }
+            None => false,
+        },
         Verdict::Unsafe { depth: Some(d) } => {
-            certify::find_unsafe(g, d as usize, &make_sat, &|| ctx.should_stop()).is_ok()
+            certify::find_unsafe(g, *d as usize, &sat_ctx, &|| ctx.should_stop()).is_ok()
         }
         _ => false,
+    };
+    let verdict = if certified {
+        raw_verdict
+    } else {
+        match raw_verdict {
+            Verdict::Unknown { reason } => Verdict::Unknown { reason },
+            Verdict::Safe => Verdict::Unknown {
+                reason: "hotcut SAFE verdict failed TCB certification".into(),
+            },
+            Verdict::Unsafe { .. } => Verdict::Unknown {
+                reason: "hotcut UNSAFE verdict failed TCB certification".into(),
+            },
+        }
     };
 
     HotCutProofResult {

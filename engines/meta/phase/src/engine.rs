@@ -25,7 +25,7 @@ impl Engine for PhaseEngine {
             domain: EngineDomain::BitLevel,
             kind: EngineKind::Ic3,
             min_effort: Effort::Standard,
-            certifies: true,
+            certifies: false,
             ..Default::default()
         }
     }

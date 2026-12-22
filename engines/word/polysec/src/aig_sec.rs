@@ -9,6 +9,57 @@ use anyhow::{anyhow, bail, Result};
 use informal_aig::{is_neg, var, Aig, Lit, Node};
 use std::collections::{BTreeMap, HashSet};
 
+fn lit_poly(l: Lit, width: u32) -> Poly {
+    let v = var(l);
+    if v == 0 {
+        return Poly::constant(width, u128::from(is_neg(l)));
+    }
+    let p = Poly::var(width, v);
+    if is_neg(l) {
+        Poly::constant(width, 1).sub(&p)
+    } else {
+        p
+    }
+}
+
+fn build_aig_miter_poly(spec_bits: &[Lit], impl_bits: &[Lit], width: u32) -> Poly {
+    let mut rem = Poly::zero(width);
+    for (bit, (&sb, &ib)) in spec_bits.iter().zip(impl_bits.iter()).enumerate() {
+        let weight = 1u128 << bit;
+        let diff = lit_poly(sb, width).sub(&lit_poly(ib, width)).scale(weight);
+        rem = rem.add(&diff);
+    }
+    rem
+}
+
+/// Independently replay `steps` from `spec_bits - impl_bits (mod 2^w)` and confirm
+/// every gate rewrite succeeds and the final remainder is identically `0`.
+pub fn verify_aig_certificate(
+    g: &Aig,
+    spec_bits: &[Lit],
+    impl_bits: &[Lit],
+    width: u32,
+    bool_vars: &HashSet<u32>,
+    max_terms: usize,
+    steps: &[RewriteStep],
+) -> bool {
+    let mut rem = build_aig_miter_poly(spec_bits, impl_bits, width);
+    for step in steps {
+        let v = step.node_id as usize;
+        let Some(&Node::And(a, b)) = g.nodes.get(v) else {
+            return false;
+        };
+        let Ok(repl) = lit_poly(a, width).mul(&lit_poly(b, width), bool_vars, max_terms) else {
+            return false;
+        };
+        let Ok(next_rem) = rem.substitute_var(step.node_id, &repl, bool_vars, max_terms) else {
+            return false;
+        };
+        rem = next_rem;
+    }
+    rem.is_zero()
+}
+
 /// Check bit-level combinational word equivalence directly on an `Aig`
 /// (`sum_i 2^i * spec_bits[i] == sum_i 2^i * impl_bits[i] (mod 2^w)`) via
 /// reverse-topological Groebner-basis rewriting over `Z_{2^w}`.
@@ -21,28 +72,21 @@ pub fn check_aig_word_miter(
     if spec_bits.len() != impl_bits.len() || spec_bits.is_empty() || spec_bits.len() > 128 {
         bail!("spec/impl bit-vectors must have matching width in 1..=128");
     }
+    if !g.constraints.is_empty() {
+        return Ok(PolySecResult {
+            verdict: PolySecVerdict::FallbackNeeded {
+                reason: "AIG contains constraints (unsupported by unconstrained PolySEC)".into(),
+            },
+            domain: None,
+            rewrite_steps: 0,
+            peak_terms: 0,
+            certificate: None,
+        });
+    }
     let width = spec_bits.len() as u32;
     let bool_vars: HashSet<u32> = (1..g.nodes.len() as u32).collect();
 
-    let lit_poly = |l: Lit| -> Poly {
-        let v = var(l);
-        if v == 0 {
-            return Poly::constant(width, u128::from(is_neg(l)));
-        }
-        let p = Poly::var(width, v);
-        if is_neg(l) {
-            Poly::constant(width, 1).sub(&p)
-        } else {
-            p
-        }
-    };
-
-    let mut rem = Poly::zero(width);
-    for (bit, (&sb, &ib)) in spec_bits.iter().zip(impl_bits.iter()).enumerate() {
-        let weight = 1u128 << bit;
-        let diff = lit_poly(sb).sub(&lit_poly(ib)).scale(weight);
-        rem = rem.add(&diff);
-    }
+    let mut rem = build_aig_miter_poly(spec_bits, impl_bits, width);
 
     let mut steps = Vec::new();
     let mut peak_terms = rem.num_terms();
@@ -52,8 +96,8 @@ pub fn check_aig_word_miter(
         }
         match g.nodes[v as usize] {
             Node::And(a, b) => {
-                let pa = lit_poly(a);
-                let pb = lit_poly(b);
+                let pa = lit_poly(a, width);
+                let pb = lit_poly(b, width);
                 let repl = match pa.mul(&pb, &bool_vars, cfg.max_terms) {
                     Ok(p) => p,
                     Err(e) => {
@@ -95,6 +139,26 @@ pub fn check_aig_word_miter(
 
     let domain = AlgebraicDomain::ZMod2W { width };
     if rem.is_zero() {
+        let verified = verify_aig_certificate(
+            g,
+            spec_bits,
+            impl_bits,
+            width,
+            &bool_vars,
+            cfg.max_terms,
+            &steps,
+        );
+        if !verified {
+            return Ok(PolySecResult {
+                verdict: PolySecVerdict::FallbackNeeded {
+                    reason: "AIG Z_{2^w} certificate replay failed".into(),
+                },
+                domain: Some(domain),
+                rewrite_steps: steps.len(),
+                peak_terms,
+                certificate: None,
+            });
+        }
         let cert = PolyCertificate {
             domain: domain.clone(),
             steps: steps.clone(),

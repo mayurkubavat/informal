@@ -55,28 +55,87 @@ pub fn find_unsafe(
             x => e.sat.value(x),
         }
     };
-    let trace = Trace {
-        init: g
-            .latches
-            .iter()
-            .map(|l| cone[var(l.lit) as usize] && val(&e, frames[0].0[var(l.lit) as usize]))
-            .collect(),
-        inputs: frames
-            .iter()
-            .map(|f| {
-                g.inputs
-                    .iter()
-                    .map(|&i| cone[var(i) as usize] && val(&e, f.0[var(i) as usize]))
-                    .collect()
-            })
-            .collect(),
-    };
+    let inputs: Vec<Vec<bool>> = frames
+        .iter()
+        .map(|f| {
+            g.inputs
+                .iter()
+                .map(|&i| cone[var(i) as usize] && val(&e, f.0[var(i) as usize]))
+                .collect()
+        })
+        .collect();
+    let mut init: Vec<bool> = g
+        .latches
+        .iter()
+        .map(|l| match l.init {
+            Init::Zero => false,
+            Init::One => true,
+            Init::Free | Init::Expr(_) => {
+                cone[var(l.lit) as usize] && val(&e, frames[0].0[var(l.lit) as usize])
+            }
+        })
+        .collect();
+    populate_out_of_cone_init_exprs(g, &cone, &mut init, &inputs[0]);
+    let trace = Trace { init, inputs };
     replay_unsafe(g, depth, &trace)?;
     Ok(trace)
 }
 
+/// Evaluate frame-0 `Init::Expr` latches that sit outside the SAT cone so the
+/// extracted `Trace` satisfies every latch initializer on the full un-sliced AIG.
+fn populate_out_of_cone_init_exprs(g: &Aig, cone: &[bool], init: &mut [bool], in0: &[bool]) {
+    let ooc_exprs: Vec<usize> = g
+        .latches
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !cone[var(l.lit) as usize] && matches!(l.init, Init::Expr(_)))
+        .map(|(i, _)| i)
+        .collect();
+    if ooc_exprs.is_empty() {
+        return;
+    }
+    let latch_ix: HashMap<u32, usize> = g
+        .latches
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (var(l.lit), i))
+        .collect();
+    let input_ix: HashMap<u32, usize> = g
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(i, &l)| (var(l), i))
+        .collect();
+    let mut v = vec![false; g.nodes.len()];
+    for _ in 0..ooc_exprs.len() {
+        for (n, node) in g.nodes.iter().enumerate() {
+            v[n] = match *node {
+                Node::Const => false,
+                Node::Input => in0[input_ix[&(n as u32)]],
+                Node::Latch => init[latch_ix[&(n as u32)]],
+                Node::And(a, b) => {
+                    (v[var(a) as usize] ^ is_neg(a)) && (v[var(b) as usize] ^ is_neg(b))
+                }
+            };
+        }
+        let mut changed = false;
+        for &i in &ooc_exprs {
+            if let Init::Expr(x) = g.latches[i].init {
+                let val = v[var(x) as usize] ^ is_neg(x);
+                if init[i] != val {
+                    init[i] = val;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// A counterexample on the model as loaded: the value of every latch in
-/// the initial state (used only for latches whose init is not constant)
+/// the initial state (strictly checked against each latch's [`Init`])
 /// and of every input in each frame, by index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trace {
@@ -119,16 +178,22 @@ pub fn replay_unsafe_bad(g: &Aig, depth: usize, trace: &Trace) -> Result<usize, 
         .enumerate()
         .map(|(i, &l)| (var(l), i))
         .collect();
-    let mut state: Vec<bool> = g
-        .latches
-        .iter()
-        .zip(&trace.init)
-        .map(|(l, &b)| match l.init {
-            Init::Zero => false,
-            Init::One => true,
-            _ => b,
-        })
-        .collect();
+    for (i, (l, &b)) in g.latches.iter().zip(&trace.init).enumerate() {
+        match l.init {
+            Init::Zero if b => {
+                return Err(format!(
+                    "unsafe fails: latch {i} has Init::Zero but trace.init is true"
+                ));
+            }
+            Init::One if !b => {
+                return Err(format!(
+                    "unsafe fails: latch {i} has Init::One but trace.init is false"
+                ));
+            }
+            _ => {}
+        }
+    }
+    let mut state: Vec<bool> = trace.init.clone();
     let mut v = vec![false; g.nodes.len()];
     let lv = |v: &[bool], l: Lit| v[var(l) as usize] ^ is_neg(l);
     let eval = |v: &mut Vec<bool>, state: &[bool], k: usize| {
@@ -141,32 +206,9 @@ pub fn replay_unsafe_bad(g: &Aig, depth: usize, trace: &Trace) -> Result<usize, 
             };
         }
     };
-    let expr_count = g
-        .latches
-        .iter()
-        .filter(|l| matches!(l.init, Init::Expr(_)))
-        .count();
     for k in 0..=depth {
         eval(&mut v, &state, k);
-        if k == 0 && expr_count > 0 {
-            // Inits given by an expression (Btor2) are whatever it says in
-            // frame 0; iterate to fixpoint for chained Init::Expr latches.
-            for _ in 0..expr_count {
-                let mut changed = false;
-                for (i, l) in g.latches.iter().enumerate() {
-                    if let Init::Expr(x) = l.init {
-                        let val = lv(&v, x);
-                        if state[i] != val {
-                            state[i] = val;
-                            changed = true;
-                        }
-                    }
-                }
-                if !changed {
-                    break;
-                }
-                eval(&mut v, &state, k);
-            }
+        if k == 0 {
             for l in &g.latches {
                 if let Init::Expr(x) = l.init {
                     if lv(&v, l.lit) != lv(&v, x) {

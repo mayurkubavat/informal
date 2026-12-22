@@ -12,7 +12,7 @@ use informal_engine::RunContext;
 use informal_hotcut::{
     cluster_diverse_cex, prove_with_hotcut, CexClusterReport, HotCutProofResult,
 };
-use informal_polysec::{check_btor2_miter, PolySecConfig, PolySecVerdict};
+use informal_polysec::{check_btor2_miter_until, PolySecConfig, PolySecVerdict};
 use informal_repair::{repair_invariant, RepairOutcome, SvInvariant};
 use informal_taint::{build_selective_two_copy, SlicedMiter, TaintSpec};
 
@@ -24,8 +24,16 @@ use informal_taint::{build_selective_two_copy, SlicedMiter, TaintSpec};
 /// or unsupported cones so the caller falls through to the standard engine
 /// portfolio (producing full side-by-side VCD traces on CEXs).
 pub fn try_polysec_equiv(btor_text: &str) -> Option<bool> {
+    try_polysec_equiv_until(btor_text, &|| false)
+}
+
+/// [`try_polysec_equiv`] with cooperative timeout/cancellation via `stop`.
+pub fn try_polysec_equiv_until(btor_text: &str, stop: &dyn Fn() -> bool) -> Option<bool> {
+    if stop() {
+        return None;
+    }
     let model = informal_ir::parse(btor_text).ok()?;
-    let res = check_btor2_miter(&model, &PolySecConfig::default()).ok()?;
+    let res = check_btor2_miter_until(&model, &PolySecConfig::default(), stop).ok()?;
     match res.verdict {
         PolySecVerdict::Equivalent if res.certificate.is_some_and(|c| c.verified) => Some(true),
         _ => None,

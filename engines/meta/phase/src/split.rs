@@ -7,6 +7,28 @@ use informal_bmc::unroll::Unroll;
 use informal_engine::{RunContext, Verdict};
 use informal_sat::{Answer, Sat};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+fn wrap_sat_ctx<F>(
+    make_sat: F,
+    ctx: &RunContext,
+) -> impl Fn() -> Box<dyn Sat> + Clone + Sync + 'static
+where
+    F: Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
+{
+    let cancel = ctx.cancel.clone();
+    let deadline = ctx.deadline;
+    move || {
+        let mut s = make_sat();
+        let cancel = cancel.clone();
+        s.set_terminate(Box::new(move || {
+            cancel.is_cancelled()
+                || Instant::now() >= deadline
+                || informal_engine::memory::exceeded()
+        }));
+        s
+    }
+}
 
 /// A formally verified monotone absorbing `0 -> 1` phase latch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,14 +95,20 @@ pub fn detect_monotone_latches(g: &Aig, make_sat: &dyn Fn() -> Box<dyn Sat>) -> 
         // Check if `r_0 == 1 && r_1 == 0` is UNSAT (meaning r == 1 is absorbing).
         let r0 = u.lit(0, l.lit);
         let r1 = u.lit(1, l.lit);
-        if u.sat.solve(&[r0, -r1]) == Answer::Unsat {
-            // Exclude trivial constant-0 latches (`r_0 == 0 && r_1 == 1` also UNSAT).
-            if u.sat.solve(&[-r0, r1]) == Answer::Sat {
-                found.push(MonotoneLatch {
-                    latch_idx: li,
-                    completion_depth: None,
-                });
+        match u.sat.solve(&[r0, -r1]) {
+            Answer::Unsat => {
+                // Exclude trivial constant-0 latches (`r_0 == 0 && r_1 == 1` also UNSAT).
+                match u.sat.solve(&[-r0, r1]) {
+                    Answer::Sat => found.push(MonotoneLatch {
+                        latch_idx: li,
+                        completion_depth: None,
+                    }),
+                    Answer::Unknown => break,
+                    Answer::Unsat => {}
+                }
             }
+            Answer::Unknown => break,
+            Answer::Sat => {}
         }
     }
     found
@@ -99,8 +127,10 @@ pub fn find_completion_depth(
     for d in 0..=max_depth {
         u.add_frame();
         let r_d = u.lit(d, l_lit);
-        if u.sat.solve(&[-r_d]) == Answer::Unsat {
-            return Some(d);
+        match u.sat.solve(&[-r_d]) {
+            Answer::Unsat => return Some(d),
+            Answer::Unknown => return None,
+            Answer::Sat => {}
         }
     }
     None
@@ -117,19 +147,35 @@ pub fn solve_phase_split(
     make_sat: impl Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
     ctx: &RunContext,
 ) -> PhaseSplitOutcome {
-    let mut monos = detect_monotone_latches(g, &make_sat);
+    let sat_ctx = wrap_sat_ctx(make_sat, ctx);
+    let mut monos = detect_monotone_latches(g, &sat_ctx);
     let mut stats = PhaseSplitStats {
         monotone_latches_found: monos.len(),
         ..Default::default()
     };
+    if ctx.should_stop() {
+        return PhaseSplitOutcome {
+            verdict: Verdict::Unknown {
+                reason: ctx.stop_reason().into(),
+            },
+            steady_invariant: None,
+            stats,
+        };
+    }
 
     // Find the monotone latch with the smallest guaranteed completion depth D <= max_phase0_depth.
     let mut chosen: Option<(usize, usize)> = None;
     for m in &mut monos {
         if ctx.should_stop() {
-            break;
+            return PhaseSplitOutcome {
+                verdict: Verdict::Unknown {
+                    reason: ctx.stop_reason().into(),
+                },
+                steady_invariant: None,
+                stats,
+            };
         }
-        if let Some(d) = find_completion_depth(g, m.latch_idx, cfg.max_phase0_depth, &make_sat) {
+        if let Some(d) = find_completion_depth(g, m.latch_idx, cfg.max_phase0_depth, &sat_ctx) {
             m.completion_depth = Some(d);
             if chosen.is_none_or(|(_, best_d)| d < best_d) {
                 chosen = Some((m.latch_idx, d));
@@ -154,7 +200,7 @@ pub fn solve_phase_split(
     // Must strictly distinguish UNSAT (safe at depth `d`) from SAT (confirm CEX via
     // `certify::find_unsafe`, which replays internally) and `Answer::Unknown` / timeout /
     // replay failure (must bail as `Unknown` rather than proceeding to Phase 1!).
-    let mut u_bound = Unroll::new(g, make_sat(), false);
+    let mut u_bound = Unroll::new(g, sat_ctx(), false);
     for d in 0..=depth {
         if u_bound
             .add_frame_until(true, &|| ctx.should_stop())
@@ -173,7 +219,7 @@ pub fn solve_phase_split(
             match u_bound.sat.solve(&[bd]) {
                 Answer::Unsat => {}
                 Answer::Sat => {
-                    return match certify::find_unsafe(g, d, &make_sat, &|| ctx.should_stop()) {
+                    return match certify::find_unsafe(g, d, &sat_ctx, &|| ctx.should_stop()) {
                         Ok(_) => PhaseSplitOutcome {
                             verdict: Verdict::Unsafe {
                                 depth: Some(d as u32),
@@ -206,6 +252,15 @@ pub fn solve_phase_split(
     // Prove exact constant latch values at the Phase-0 -> Phase-1 boundary (frame `depth`).
     let mut steady = g.clone();
     for (li, l) in steady.latches.iter_mut().enumerate() {
+        if ctx.should_stop() {
+            return PhaseSplitOutcome {
+                verdict: Verdict::Unknown {
+                    reason: ctx.stop_reason().into(),
+                },
+                steady_invariant: None,
+                stats,
+            };
+        }
         if li == phase_li {
             l.init = Init::One;
             l.next = TRUE;
@@ -213,20 +268,44 @@ pub fn solve_phase_split(
             continue;
         }
         let lit_d = u_bound.lit(depth, l.lit);
-        if u_bound.sat.solve(&[lit_d]) == Answer::Unsat {
-            l.init = Init::Zero;
-            stats.entry_constants_proved += 1;
-        } else if u_bound.sat.solve(&[-lit_d]) == Answer::Unsat {
-            l.init = Init::One;
-            stats.entry_constants_proved += 1;
-        } else {
-            l.init = Init::Free;
+        match u_bound.sat.solve(&[lit_d]) {
+            Answer::Unsat => {
+                l.init = Init::Zero;
+                stats.entry_constants_proved += 1;
+            }
+            Answer::Unknown => {
+                return PhaseSplitOutcome {
+                    verdict: Verdict::Unknown {
+                        reason: ctx.stop_reason().into(),
+                    },
+                    steady_invariant: None,
+                    stats,
+                };
+            }
+            Answer::Sat => match u_bound.sat.solve(&[-lit_d]) {
+                Answer::Unsat => {
+                    l.init = Init::One;
+                    stats.entry_constants_proved += 1;
+                }
+                Answer::Unknown => {
+                    return PhaseSplitOutcome {
+                        verdict: Verdict::Unknown {
+                            reason: ctx.stop_reason().into(),
+                        },
+                        steady_invariant: None,
+                        stats,
+                    };
+                }
+                Answer::Sat => {
+                    l.init = Init::Free;
+                }
+            },
         }
     }
     steady.constraints.push(steady.latches[phase_li].lit);
 
     // Phase 1: prove steady-state safety on `steady` via IC3.
-    let Some(mut ic3) = Ic3::new(&steady, Box::new(make_sat)) else {
+    let Some(mut ic3) = Ic3::new(&steady, Box::new(sat_ctx.clone())) else {
         return PhaseSplitOutcome {
             verdict: Verdict::Unknown {
                 reason: "steady-state ic3 init failed".into(),
@@ -245,7 +324,7 @@ pub fn solve_phase_split(
                     .collect();
                 // Certify steady-state invariant on `steady` (which soundly over-approximates
                 // all reachable states of `g` at t >= depth) AND re-verify boundary entry!
-                if certify::check(&steady, &clauses, &make_sat).is_ok() {
+                if certify::check(&steady, &clauses, &sat_ctx).is_ok() {
                     stats.steady_invariant_clauses = clauses.len();
                     return PhaseSplitOutcome {
                         verdict: Verdict::Safe,

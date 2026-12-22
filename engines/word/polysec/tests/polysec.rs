@@ -325,3 +325,122 @@ fn wide_intermediate_and_aig_latch_cex_and_cancel() {
     let er = informal_polysec::PolySecEngine.check(&req, &ctx).unwrap();
     assert!(matches!(er.verdict, Verdict::Unknown { .. }));
 }
+
+#[test]
+fn exponent_overflow_x_pow_2_32_plus_1_must_not_prove_equivalent() {
+    // 8-bit miter: spec = x^(2^32 + 1) via 32 repeated squarings + one mul by x;
+    // impl = x. For x = 2: 2^(2^32 + 1) = 0 (mod 256) != 2!
+    // Unchecked u32 addition wrapped 2^32 -> 0, making x^(2^32 + 1) collapse to x^1 == x.
+    let mut btor = String::from(
+        "\
+1 sort bitvec 8
+2 sort bitvec 1
+3 input 1 x
+",
+    );
+    let mut prev = 3u32;
+    for step in 0..32u32 {
+        let id = 4 + step;
+        btor.push_str(&format!("{id} mul 1 {prev} {prev}\n"));
+        prev = id;
+    }
+    let spec_id = prev + 1;
+    let neq_id = spec_id + 1;
+    let bad_id = neq_id + 1;
+    btor.push_str(&format!("{spec_id} mul 1 {prev} 3 spec\n"));
+    btor.push_str(&format!("{neq_id} neq 2 {spec_id} 3\n"));
+    btor.push_str(&format!("{bad_id} bad {neq_id}\n"));
+
+    let model = informal_ir::parse(&btor).expect("parse 8-bit repeated-squaring miter");
+    let res = check_btor2_miter(&model, &PolySecConfig::default()).expect("polysec");
+    assert_ne!(
+        res.verdict,
+        PolySecVerdict::Equivalent,
+        "x^(2^32 + 1) is NOT equivalent to x mod 256 (x = 2 gives 0 != 2)!"
+    );
+    assert!(
+        matches!(res.verdict, PolySecVerdict::FallbackNeeded { .. }),
+        "exponent cap/overflow must yield FallbackNeeded cleanly, got {:?}",
+        res.verdict
+    );
+}
+
+#[test]
+fn poly_eval_handles_huge_exponent_in_log_time_and_degree_uses_u64() {
+    use informal_polysec::{Monomial, Poly};
+    use std::collections::HashMap;
+
+    // Monomial::degree must not overflow u32 when summing multiple large exponents.
+    let m_big = Monomial {
+        factors: vec![(1, u32::MAX), (2, u32::MAX)],
+    };
+    assert_eq!(m_big.degree(), 2 * u64::from(u32::MAX));
+
+    // Poly::eval with e = u32::MAX must complete via O(log e) binary exponentiation.
+    let mut p = Poly::zero(8);
+    p.add_term(
+        Monomial {
+            factors: vec![(1, u32::MAX)],
+        },
+        1,
+    );
+    let mut env = HashMap::new();
+    env.insert(1, 3u128);
+    // Mod 256, phi(256) = 128, and 2^32 - 1 === 127 (mod 128).
+    // 3^127 * 3 === 3^128 === 1 (mod 256) => 3^127 === 3^-1 === 171 (mod 256).
+    let t0 = std::time::Instant::now();
+    assert_eq!(p.eval(&env), 171);
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(1),
+        "Poly::eval took {:?}; expected O(log e) binary exponentiation",
+        t0.elapsed()
+    );
+}
+
+#[test]
+fn aig_sec_rejects_constraints_and_verifies_certificate_and_engine_certifies_false() {
+    use informal_engine::Engine;
+    use informal_polysec::aig_sec::verify_aig_certificate;
+    use std::collections::HashSet;
+
+    // 1. PolySecEngine does not emit an informal_engine::Certificate yet.
+    assert!(!informal_polysec::PolySecEngine.capabilities().certifies);
+
+    // 2. AIG with constraints must return FallbackNeeded (never Equivalent or spurious CEX).
+    let mut g = Aig::new();
+    let a = g.input();
+    let b = g.input();
+    let c = g.and(a, b);
+    g.constraints.push(a);
+    let res = check_aig_word_miter(&g, &[c], &[b], &PolySecConfig::default()).unwrap();
+    assert!(
+        matches!(res.verdict, PolySecVerdict::FallbackNeeded { .. }),
+        "constrained AIG must yield FallbackNeeded, got {:?}",
+        res.verdict
+    );
+
+    // 3. `verify_aig_certificate` accepts valid replay steps and rejects empty/tampered steps.
+    let mut g2 = Aig::new();
+    let x = g2.input();
+    let y = g2.input();
+    let xy = g2.and(x, y);
+    let yx = g2.raw_and(y, x);
+    let res2 = check_aig_word_miter(&g2, &[xy], &[yx], &PolySecConfig::default()).unwrap();
+    assert_eq!(res2.verdict, PolySecVerdict::Equivalent);
+    let cert = res2.certificate.expect("verified cert");
+    assert!(cert.verified);
+    let bool_vars: HashSet<u32> = (1..g2.nodes.len() as u32).collect();
+    assert!(verify_aig_certificate(
+        &g2,
+        &[xy],
+        &[yx],
+        1,
+        &bool_vars,
+        10_000,
+        &cert.steps
+    ));
+    assert!(
+        !verify_aig_certificate(&g2, &[xy], &[yx], 1, &bool_vars, 10_000, &[]),
+        "truncated empty rewrite trace must fail certificate replay"
+    );
+}

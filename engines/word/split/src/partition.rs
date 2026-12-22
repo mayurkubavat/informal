@@ -494,7 +494,17 @@ pub fn build_control_abstraction(
     for entry in model.entries() {
         let Entry::Line(line) = entry else { continue };
         if matches!(line.op, Op::Init | Op::Next) {
-            let target = line.args[0].unsigned_abs() as u32;
+            let target = line
+                .args
+                .first()
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{} line {} missing target state operand",
+                        line.op.name(),
+                        line.id
+                    )
+                })?
+                .unsigned_abs() as u32;
             if abstract_sids.contains(&target) {
                 continue;
             }

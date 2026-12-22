@@ -5,6 +5,23 @@
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Binary exponentiation `base^exp mod 2^w` (`mask = 2^w - 1`) in `O(log exp)` steps.
+#[inline]
+fn pow_mod(mut base: u128, mut exp: u32, mask: u128) -> u128 {
+    let mut acc = 1u128 & mask;
+    base &= mask;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            acc = acc.wrapping_mul(base) & mask;
+        }
+        exp >>= 1;
+        if exp > 0 {
+            base = base.wrapping_mul(base) & mask;
+        }
+    }
+    acc
+}
+
 /// Bitmask for arithmetic modulo `2^w` (`1 <= w <= 128`).
 #[inline]
 pub fn mod_mask(width: u32) -> u128 {
@@ -15,6 +32,10 @@ pub fn mod_mask(width: u32) -> u128 {
         (1u128 << width) - 1
     }
 }
+
+/// Maximum allowed variable exponent in a single [`Monomial`] before cleanly
+/// yielding a term/degree overflow error to trigger SAT/SMT fallback.
+pub const MAX_MONOMIAL_EXP: u32 = 65_536;
 
 /// Canonical product of `(var_id, exponent)` sorted strictly by `var_id`.
 /// Empty `factors` represents the constant monomial `1`.
@@ -40,8 +61,10 @@ impl Monomial {
     }
 
     /// Total degree of this monomial (sum of variable exponents).
-    pub fn degree(&self) -> u32 {
-        self.factors.iter().map(|&(_, e)| e).sum()
+    pub fn degree(&self) -> u64 {
+        self.factors
+            .iter()
+            .fold(0u64, |acc, &(_, e)| acc.saturating_add(u64::from(e)))
     }
 
     /// Return the exponent of `id` in this monomial (`0` if absent).
@@ -67,7 +90,8 @@ impl Monomial {
     }
 
     /// Multiply two monomials, collapsing `x^k -> x` for every variable in `bool_vars`.
-    pub fn mul(&self, other: &Monomial, bool_vars: &HashSet<u32>) -> Monomial {
+    /// Returns an error if any variable exponent overflows `u32` or exceeds [`MAX_MONOMIAL_EXP`].
+    pub fn mul(&self, other: &Monomial, bool_vars: &HashSet<u32>) -> Result<Monomial> {
         let mut out = Vec::with_capacity(self.factors.len() + other.factors.len());
         let (mut i, mut j) = (0, 0);
         while i < self.factors.len() && j < other.factors.len() {
@@ -80,7 +104,19 @@ impl Monomial {
                 out.push((vb, eb));
                 j += 1;
             } else {
-                let e = if bool_vars.contains(&va) { 1 } else { ea + eb };
+                let e = if bool_vars.contains(&va) {
+                    1
+                } else {
+                    let sum = ea
+                        .checked_add(eb)
+                        .ok_or_else(|| anyhow::anyhow!("monomial exponent overflow on var {va}"))?;
+                    if sum > MAX_MONOMIAL_EXP {
+                        bail!(
+                            "monomial exponent {sum} exceeds cap ({MAX_MONOMIAL_EXP}) on var {va}"
+                        );
+                    }
+                    sum
+                };
                 out.push((va, e));
                 i += 1;
                 j += 1;
@@ -88,7 +124,7 @@ impl Monomial {
         }
         out.extend_from_slice(&self.factors[i..]);
         out.extend_from_slice(&other.factors[j..]);
-        Monomial { factors: out }
+        Ok(Monomial { factors: out })
     }
 }
 
@@ -215,7 +251,7 @@ impl Poly {
             for (mb, &cb) in &other.terms {
                 let c = ca.wrapping_mul(cb) & mask;
                 if c != 0 {
-                    out.add_term(ma.mul(mb, bool_vars), c);
+                    out.add_term(ma.mul(mb, bool_vars)?, c);
                     if out.terms.len() > max_terms {
                         bail!("polynomial term limit ({max_terms}) exceeded");
                     }
@@ -282,7 +318,7 @@ impl Poly {
             for (rm, &rc) in &r_pow.terms {
                 let prod_c = c.wrapping_mul(rc) & mask;
                 if prod_c != 0 {
-                    out.add_term(rest.mul(rm, bool_vars), prod_c);
+                    out.add_term(rest.mul(rm, bool_vars)?, prod_c);
                     if out.terms.len() > max_terms {
                         bail!("polynomial term limit ({max_terms}) exceeded during substitution");
                     }
@@ -300,10 +336,7 @@ impl Poly {
             let mut term = c & mask;
             for &(v, e) in &m.factors {
                 let val = env.get(&v).copied().unwrap_or(0) & mask;
-                let mut p = 1u128;
-                for _ in 0..e {
-                    p = p.wrapping_mul(val) & mask;
-                }
+                let p = pow_mod(val, e, mask);
                 term = term.wrapping_mul(p) & mask;
                 if term == 0 {
                     break;

@@ -279,15 +279,19 @@ fn check_inductive(
     e.unsat(&[s], "consecution")
 }
 
-/// Validate that every literal in `inv` refers to a valid variable in
-/// `0 .. g.nodes.len() + aux_len` (or [`OK`] when `allow_ok` is true).
+/// Validate that every literal in `inv` refers to a valid state/aux variable in
+/// `0 .. g.nodes.len() + aux_len` (only `Node::Const` or `Node::Latch` for
+/// variables `< g.nodes.len()`, or [`OK`] when `allow_ok` is true).
 fn validate_inv_lits(
     g: &Aig,
     aux_len: usize,
     inv: &[Clause],
     allow_ok: bool,
 ) -> Result<(), String> {
-    let limit = g.nodes.len() + aux_len;
+    let n = g.nodes.len();
+    let limit = n
+        .checked_add(aux_len)
+        .ok_or_else(|| "invariant variable limit overflow".to_string())?;
     for &l in inv.iter().flatten() {
         if allow_ok && (l | 1 == OK | 1) {
             continue;
@@ -296,6 +300,12 @@ fn validate_inv_lits(
         if v >= limit {
             return Err(format!(
                 "invariant literal {l} (var {v}) out of range (limit {limit})"
+            ));
+        }
+        if v < n && !matches!(g.nodes[v], Node::Const | Node::Latch) {
+            return Err(format!(
+                "invariant literal {l} (var {v}) is not a state node ({:?})",
+                g.nodes[v]
             ));
         }
     }
@@ -397,7 +407,9 @@ pub(crate) fn validate_aux_ands(
 ) -> Result<(), String> {
     let n = g.nodes.len();
     for (k, &(a, b)) in aux_ands.iter().enumerate() {
-        let limit = n + k;
+        let limit = n
+            .checked_add(k)
+            .ok_or_else(|| "aux_and variable limit overflow".to_string())?;
         for l in [a, b] {
             if allow_ok && (l | 1 == OK | 1) {
                 continue;
@@ -470,6 +482,9 @@ pub fn check_kind_paths(
 ) -> Result<usize, String> {
     if k == 0 {
         return Err("k-induction at depth 0".into());
+    }
+    if k.checked_add(1).is_none() {
+        return Err("k-induction depth overflow".into());
     }
     validate_inv_lits(g, 0, inv, false)?;
     let cone = cone(g, inv);
@@ -662,6 +677,15 @@ pub fn check_kind_folded_paths(
     if k == 0 {
         return Err("k-induction at depth 0".into());
     }
+    let two_k = k
+        .checked_mul(2)
+        .ok_or_else(|| "k-induction folded depth overflow".to_string())?;
+    let two_k_plus_1 = two_k
+        .checked_add(1)
+        .ok_or_else(|| "k-induction folded depth overflow".to_string())?;
+    if two_k.checked_add(2).is_none() {
+        return Err("k-induction folded depth overflow".into());
+    }
     validate_inv_lits(g, 0, inv, true)?;
     let cone = cone(g, inv);
     let state: Vec<Lit> = g
@@ -676,7 +700,7 @@ pub fn check_kind_folded_paths(
     let mut e = Enc::new(new_sat());
     let mut f = e.frame(g, &cone, None);
     e.init(g, &cone, &f);
-    for j in 0..2 * k {
+    for j in 0..two_k {
         if stop() {
             return Err("base check stopped".into());
         }
@@ -692,7 +716,7 @@ pub fn check_kind_folded_paths(
     // Step.
     let mut e = Enc::new(new_sat());
     let mut frames = vec![e.frame(g, &cone, None)];
-    for j in 1..=2 * k + 1 {
+    for j in 1..=two_k_plus_1 {
         let f = e.step(g, &cone, &frames[j - 1]);
         frames.push(f);
     }
@@ -700,21 +724,21 @@ pub fn check_kind_folded_paths(
         if j % 2 == 0 {
             e.assert_inv_ok(f, inv, 1);
         }
-        if j <= 2 * k {
+        if j <= two_k {
             e.constraints(g, f);
         }
-        if j < 2 * k {
+        if j < two_k {
             let bad = e.any_bad(g, f);
             e.sat.add_clause(&[-bad]);
         }
     }
     // bad(2k), or bad(2k+1) with that step's constraints.
-    let bad0 = e.any_bad(g, &frames[2 * k]);
-    let bad1 = e.any_bad(g, &frames[2 * k + 1]);
+    let bad0 = e.any_bad(g, &frames[two_k]);
+    let bad1 = e.any_bad(g, &frames[two_k_plus_1]);
     let late = e.fresh();
     e.sat.add_clause(&[-late, bad1]);
     for &c in &g.constraints {
-        let l = frames[2 * k + 1].lit(c);
+        let l = frames[two_k_plus_1].lit(c);
         e.sat.add_clause(&[-late, l]);
     }
     let goal = e.fresh();

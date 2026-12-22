@@ -172,7 +172,7 @@ pub(crate) fn prove_sec_from_btor(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prove_sec_from_btor_timed(
+pub(super) fn prove_sec_from_btor_timed(
     s: &mut Session,
     setup: &SecSetup,
     spec_top: &str,
@@ -288,8 +288,9 @@ fn prove_sec_from_btor_timed(
         }
     }
 
-    // 3. Build equivalence targets (`lec_reg_*` + `lec_out_*` for LEC, `sec_out_*` for SEC).
+    // 3. Build equivalence targets (`lec_init_*` + `lec_reg_*` + `lec_out_*` for LEC, `sec_out_*` for SEC).
     let mut targets: Vec<DualTarget> = Vec::new();
+    let mut init_mismatch_checks: Vec<SecCheck> = Vec::new();
     if setup.lec {
         let spec_next: HashMap<u32, i64> = m_spec
             .with_op(Op::Next)
@@ -301,6 +302,17 @@ fn prove_sec_from_btor_timed(
             .filter(|l| l.args.len() >= 2)
             .map(|l| (l.args[0].unsigned_abs() as u32, l.args[1]))
             .collect();
+        let spec_init: HashMap<u32, i64> = m_spec
+            .with_op(Op::Init)
+            .filter(|l| l.args.len() >= 2)
+            .map(|l| (l.args[0].unsigned_abs() as u32, l.args[1]))
+            .collect();
+        let imp_init: HashMap<u32, i64> = m_imp
+            .with_op(Op::Init)
+            .filter(|l| l.args.len() >= 2)
+            .map(|l| (l.args[0].unsigned_abs() as u32, l.args[1]))
+            .collect();
+        let mut uncut_spec_states: HashSet<u32> = HashSet::new();
         for &(sid, iid, ref rel) in &state_pairs {
             let Some(sk) = m_spec
                 .line(sid)
@@ -313,22 +325,61 @@ fn prove_sec_from_btor_timed(
                 StateSortKey::BitVec(w) => w,
                 StateSortKey::Array { elem_width, .. } => elem_width,
             };
+            let imp_sig = m_imp
+                .line(iid)
+                .and_then(|l| l.symbol.as_deref())
+                .map(|s| strip_top(s, Some(imp_top)).to_string())
+                .unwrap_or_else(|| rel.clone());
+            match (spec_init.get(&sid), imp_init.get(&iid)) {
+                (Some(&is), Some(&ii)) => {
+                    targets.push(DualTarget {
+                        name: format!("lec_init_{}", sanitize_ident(rel)),
+                        kind: "lec_init",
+                        spec_sig: rel.clone(),
+                        imp_sig: imp_sig.clone(),
+                        spec_ref: is,
+                        imp_ref: ii,
+                        width: w,
+                        latency: 0,
+                    });
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    // Only one side defines an initial value: refuse to cut this
+                    // state as a free keypoint and record an explicit init mismatch.
+                    uncut_spec_states.insert(sid);
+                    init_mismatch_checks.push(SecCheck {
+                        name: format!("lec_init_{}", sanitize_ident(rel)),
+                        kind: "lec_init".into(),
+                        spec_sig: rel.clone(),
+                        imp_sig: imp_sig.clone(),
+                        width: w,
+                        latency: 0,
+                        status: SecStatus::Error(format!(
+                            "keypoint `{rel}` defines an initial value on only one side"
+                        )),
+                        engine: None,
+                        ms: 0,
+                        trace: None,
+                    });
+                    continue;
+                }
+                (None, None) => {}
+            }
             if let (Some(&ns), Some(&ni)) = (spec_next.get(&sid), imp_next.get(&iid)) {
                 targets.push(DualTarget {
                     name: format!("lec_reg_{}", sanitize_ident(rel)),
                     kind: "lec_state",
                     spec_sig: rel.clone(),
-                    imp_sig: m_imp
-                        .line(iid)
-                        .and_then(|l| l.symbol.as_deref())
-                        .map(|s| strip_top(s, Some(imp_top)).to_string())
-                        .unwrap_or_else(|| rel.clone()),
+                    imp_sig,
                     spec_ref: ns,
                     imp_ref: ni,
                     width: w,
                     latency: 0,
                 });
             }
+        }
+        if !uncut_spec_states.is_empty() {
+            state_pairs.retain(|(sid, _, _)| !uncut_spec_states.contains(sid));
         }
     }
 
@@ -442,8 +493,13 @@ fn prove_sec_from_btor_timed(
                 || t.imp_sig == pat
                 || t.imp_sig.split('$').next() == Some(pat)
         });
+        init_mismatch_checks.retain(|c| {
+            crate::session::glob(pat, &c.name)
+                || c.imp_sig == pat
+                || c.imp_sig.split('$').next() == Some(pat)
+        });
     }
-    if targets.is_empty() {
+    if targets.is_empty() && init_mismatch_checks.is_empty() {
         return Err("check_sec -prove: no matched outputs or state keypoints to compare".into());
     }
 
@@ -461,8 +517,11 @@ fn prove_sec_from_btor_timed(
     let explicit_filter = !s.engine_filter.is_empty();
     std::fs::create_dir_all(&s.workdir).map_err(|e| format!("check_sec: {e}"))?;
 
-    let mut checks = Vec::with_capacity(targets.len());
+    let mut checks = Vec::with_capacity(targets.len() + init_mismatch_checks.len());
+    checks.extend(init_mismatch_checks);
     let lemma_hub = LemmaHub::is_enabled().then(|| Arc::new(LemmaHub::new()));
+    let allow_polysec = (!explicit_filter || s.engine_filter.iter().any(|e| e == "polysec"))
+        && s.certificates.is_none();
     for tgt in &targets {
         let miter_inp = DualMiterInputs {
             m_spec: &m_spec,
@@ -489,9 +548,18 @@ fn prove_sec_from_btor_timed(
 
         // Fast algebraic LEC path (RFC-008b PolySEC): closes wide arithmetic &
         // GF(2) datapath equivalence cones in microseconds with verified certs.
-        if setup.lec && !matches!(setup.x_mode, SecXMode::CareSet | SecXMode::DualRail) {
+        if setup.lec
+            && allow_polysec
+            && !matches!(setup.x_mode, SecXMode::CareSet | SecXMode::DualRail)
+        {
             let t_poly = Instant::now();
-            if crate::nextgen::try_polysec_equiv(engine_btor) == Some(true) {
+            let deadline = t_poly.checked_add(timeout);
+            let stop_flag = Arc::clone(&s.stop);
+            if crate::nextgen::try_polysec_equiv_until(engine_btor, &|| {
+                stop_flag.load(std::sync::atomic::Ordering::Relaxed)
+                    || deadline.is_some_and(|dl| Instant::now() >= dl)
+            }) == Some(true)
+            {
                 let _ = std::fs::remove_file(&btor_path);
                 let _ = std::fs::remove_file(&trace_btor_path);
                 checks.push(SecCheck {

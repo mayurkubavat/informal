@@ -132,6 +132,12 @@ pub fn certify_circuit_lemmas(
             }
             certify::check_folded_circuit(&orig, &aux_ands, &inv, &|| solver(ctx))?;
             let (clean_aux, clean_inv) = without_ok_circuit(orig.nodes.len(), &aux_ands, inv);
+            if ctx.lemma_hub.is_some() {
+                let latch_inv = crate::hub::expand_circuit_clauses_to_latches(
+                    &orig, &clean_aux, &clean_inv, 256,
+                );
+                crate::hub::publish_certified_to_hub(&orig, p, &latch_inv, ctx);
+            }
             cert = Some(Certificate::CircuitInvariant {
                 aux_ands: clean_aux,
                 clauses: clean_inv,
@@ -151,6 +157,11 @@ pub fn certify_circuit_lemmas(
             return Ok(());
         }
         certify::check_circuit(&orig, &aux_ands, &inv, &|| solver(ctx))?;
+        if ctx.lemma_hub.is_some() {
+            let latch_inv =
+                crate::hub::expand_circuit_clauses_to_latches(&orig, &aux_ands, &inv, 256);
+            crate::hub::publish_certified_to_hub(&orig, p, &latch_inv, ctx);
+        }
         cert = Some(Certificate::CircuitInvariant {
             aux_ands,
             clauses: inv,
@@ -459,10 +470,11 @@ impl PreparedTrace {
         }
     }
 
-    /// The same trace on the loaded model, through `p`'s maps; inputs and
-    /// latches preprocessing dropped get 0.
+    /// The same trace on the loaded model, through `p`'s maps; inputs
+    /// preprocessing dropped get 0, while dropped latches preserve their
+    /// original `Init::One` / `Init::Expr` values so strict replay succeeds.
     pub fn lift(&self, p: &Prepared, orig: &Aig) -> certify::Trace {
-        use informal_aig::{is_neg, var, FALSE, TRUE};
+        use informal_aig::{is_neg, var, Init, Node, FALSE, TRUE};
         let lat: HashMap<u32, usize> = p
             .latches
             .iter()
@@ -475,16 +487,21 @@ impl PreparedTrace {
             .enumerate()
             .map(|(i, &l)| (var(l), i))
             .collect();
-        let init = p
+        let mut init: Vec<bool> = p
             .latch_map
             .iter()
-            .map(|m| match *m {
-                None | Some(FALSE) => false,
+            .enumerate()
+            .map(|(i, m)| match *m {
+                None => match orig.latches[i].init {
+                    Init::One => true,
+                    Init::Zero | Init::Free | Init::Expr(_) => false,
+                },
+                Some(FALSE) => false,
                 Some(TRUE) => true,
-                Some(l) => lat.get(&var(l)).is_some_and(|&i| self.init[i] ^ is_neg(l)),
+                Some(l) => lat.get(&var(l)).is_some_and(|&j| self.init[j] ^ is_neg(l)),
             })
             .collect();
-        let inputs = self
+        let inputs: Vec<Vec<bool>> = self
             .inputs
             .iter()
             .map(|frame| {
@@ -497,7 +514,55 @@ impl PreparedTrace {
                     .collect()
             })
             .collect();
-        let _ = orig;
+        if let Some(in0) = inputs.first() {
+            let dropped_exprs: Vec<usize> = p
+                .latch_map
+                .iter()
+                .enumerate()
+                .filter(|&(i, m)| m.is_none() && matches!(orig.latches[i].init, Init::Expr(_)))
+                .map(|(i, _)| i)
+                .collect();
+            if !dropped_exprs.is_empty() {
+                let orig_lat: HashMap<u32, usize> = orig
+                    .latches
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| (var(l.lit), i))
+                    .collect();
+                let orig_inp: HashMap<u32, usize> = orig
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &l)| (var(l), i))
+                    .collect();
+                let mut v = vec![false; orig.nodes.len()];
+                for _ in 0..dropped_exprs.len() {
+                    for (n, node) in orig.nodes.iter().enumerate() {
+                        v[n] = match *node {
+                            Node::Const => false,
+                            Node::Input => in0[orig_inp[&(n as u32)]],
+                            Node::Latch => init[orig_lat[&(n as u32)]],
+                            Node::And(a, b) => {
+                                (v[var(a) as usize] ^ is_neg(a)) && (v[var(b) as usize] ^ is_neg(b))
+                            }
+                        };
+                    }
+                    let mut changed = false;
+                    for &i in &dropped_exprs {
+                        if let Init::Expr(x) = orig.latches[i].init {
+                            let val = v[var(x) as usize] ^ is_neg(x);
+                            if init[i] != val {
+                                init[i] = val;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+            }
+        }
         certify::Trace { init, inputs }
     }
 }
@@ -537,7 +602,11 @@ pub fn kind_certified(
                 &|| ctx.should_stop(),
             )?;
             let clean = without_ok(inv);
-            crate::hub::publish_certified_to_hub(&orig, p, &clean, ctx);
+            if ctx.lemma_hub.is_some() {
+                let mut hub_inv = clean.clone();
+                hub_inv.extend(crate::hub::expand_pure_state_safe_bads(&orig, 64));
+                crate::hub::publish_certified_to_hub(&orig, p, &hub_inv, ctx);
+            }
             cert = Some(Certificate::TwoStepKInduction {
                 k: k as u32,
                 clauses: clean,
@@ -553,7 +622,11 @@ pub fn kind_certified(
         let differ = certify::check_kind_paths(&orig, &inv, allow_sp, k, &|| solver(ctx), &|| {
             ctx.should_stop()
         })?;
-        crate::hub::publish_certified_to_hub(&orig, p, &inv, ctx);
+        if ctx.lemma_hub.is_some() {
+            let mut hub_inv = inv.clone();
+            hub_inv.extend(crate::hub::expand_pure_state_safe_bads(&orig, 64));
+            crate::hub::publish_certified_to_hub(&orig, p, &hub_inv, ctx);
+        }
         cert = Some(Certificate::KInduction {
             k: k as u32,
             clauses: inv,

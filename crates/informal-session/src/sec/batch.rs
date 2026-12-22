@@ -1,6 +1,7 @@
 //! Batched mutant Sequential Equivalence Checking (`check_sec -mutants`).
 
-use super::{prove_sec_from_btor, SecSetup, SecStatus};
+use super::prove::prove_sec_from_btor_timed;
+use super::{tick_reset_for_clocks, SecSetup, SecStatus};
 use crate::session::Session;
 use informal_engine::EngineKind;
 use serde::{Deserialize, Serialize};
@@ -400,7 +401,7 @@ pub fn run_mutant_batch_with_options(
                     };
                     let lec_dir = orig_workdir.join(format!("sec_mutant_{}_lec", entry.id));
                     let res = with_temp_workdir(s, lec_dir.clone(), |sess| {
-                        prove_sec_from_btor(
+                        prove_sec_from_btor_timed(
                             sess,
                             &lec_setup,
                             &spec_top,
@@ -409,6 +410,8 @@ pub fn run_mutant_batch_with_options(
                             &d_imp_lec,
                             &l_spec_lec.btor2,
                             &l_imp_lec.btor2,
+                            l_spec_lec.half_cycle,
+                            l_imp_lec.half_cycle,
                             None,
                             timeout_override,
                         )
@@ -483,6 +486,7 @@ pub fn run_mutant_batch_with_options(
     // Stage 2: Tier-2 sequential SEC + periodic trimming cadence.
     let mut trim_rounds: usize = 0;
     if !opts.lec_only && !stage2_indices.is_empty() {
+        let tick = tick_reset_for_clocks(&clk_list, effective_reset.is_some());
         let spec_props =
             format_sec_assumptions(&spec.assumes, clk_list.first().map(|c| c.0.as_str()));
         let req_spec_sec = informal_svlang::Request {
@@ -492,6 +496,7 @@ pub fn run_mutant_batch_with_options(
             clocks: clk_list.clone(),
             properties: spec_props,
             reset: effective_reset.clone(),
+            tick: tick.clone(),
             skip_initial_checks: s.design.skip_initial_checks,
             isunknown_is_false: s.design.isunknown_is_false,
             ..Default::default()
@@ -555,6 +560,7 @@ pub fn run_mutant_batch_with_options(
                         trace_outputs: true,
                         clocks: clk_list.clone(),
                         reset: effective_reset.clone(),
+                        tick: tick.clone(),
                         skip_initial_checks: s.design.skip_initial_checks,
                         isunknown_is_false: s.design.isunknown_is_false,
                         ..Default::default()
@@ -593,7 +599,7 @@ pub fn run_mutant_batch_with_options(
                         };
                         let mutant_dir = orig_workdir.join(format!("sec_mutant_{}", entry.id));
                         let res = with_temp_workdir(s, mutant_dir, |sess| {
-                            prove_sec_from_btor(
+                            prove_sec_from_btor_timed(
                                 sess,
                                 &sec_setup,
                                 &spec_top,
@@ -602,6 +608,8 @@ pub fn run_mutant_batch_with_options(
                                 &d_imp_sec,
                                 &l_spec_sec.btor2,
                                 &l_imp_sec.btor2,
+                                l_spec_sec.half_cycle,
+                                l_imp_sec.half_cycle,
                                 None,
                                 timeout_override,
                             )

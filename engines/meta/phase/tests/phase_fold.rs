@@ -179,3 +179,58 @@ fn phase_split_bails_unknown_if_phase0_sat_returns_unknown() {
     );
     assert!(matches!(out.verdict, Verdict::Unknown { .. }));
 }
+
+#[test]
+fn phase_engine_certifies_false_and_wires_sat_termination() {
+    use informal_engine::Engine;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // PhaseEngine does not emit an informal_engine::Certificate over the original model.
+    assert!(!informal_phase::PhaseEngine.capabilities().certifies);
+
+    // Verify `solve_phase_split` wires `ctx` termination callback into SAT solvers.
+    static SAW_TERM: AtomicBool = AtomicBool::new(false);
+    struct RecordingSat {
+        inner: informal_sat::Mini,
+        saw: Arc<AtomicBool>,
+    }
+    impl Sat for RecordingSat {
+        fn add_clause(&mut self, lits: &[i32]) {
+            self.inner.add_clause(lits);
+        }
+        fn solve(&mut self, assumptions: &[i32]) -> informal_sat::Answer {
+            self.inner.solve(assumptions)
+        }
+        fn value(&self, lit: i32) -> bool {
+            self.inner.value(lit)
+        }
+        fn set_terminate(&mut self, f: Box<dyn Fn() -> bool + Send + 'static>) {
+            self.saw.store(true, Ordering::SeqCst);
+            SAW_TERM.store(true, Ordering::SeqCst);
+            self.inner.set_terminate(f);
+        }
+        fn name(&self) -> &'static str {
+            "recording-mini"
+        }
+    }
+    SAW_TERM.store(false, Ordering::SeqCst);
+    let g = build_boot_init_design();
+    let ctx = RunContext::new(Duration::from_secs(5));
+    let out = solve_phase_split(
+        &g,
+        &PhaseSplitConfig::default(),
+        || {
+            Box::new(RecordingSat {
+                inner: informal_sat::Mini::default(),
+                saw: Arc::new(AtomicBool::new(false)),
+            })
+        },
+        &ctx,
+    );
+    assert!(
+        SAW_TERM.load(Ordering::SeqCst),
+        "PhaseFold must wire ctx termination callback into SAT solvers"
+    );
+    assert_eq!(out.verdict, Verdict::Safe);
+}

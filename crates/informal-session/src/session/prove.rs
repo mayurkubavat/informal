@@ -480,15 +480,30 @@ impl Session {
                 },
             };
             let mut trace = None;
+            let mut fallback_cert = None;
             if let Status::Cex { depth, .. } | Status::Covered { depth, .. } = &mut status {
                 let witness = o.winner.as_ref().and_then(|w| w.witness.as_deref());
-                if let Ok((path, d)) = self.write_trace(&self.props[i].name, model, witness, *depth)
+                if let Ok((path, d, cert)) =
+                    self.write_trace_with_cert(&self.props[i].name, model, witness, *depth)
                 {
                     depth.get_or_insert(d as u32);
                     trace = Some(path);
+                    fallback_cert = cert;
                 }
             }
-            let stats = crate::stats::ProofStats::of_run(&status, &o.profile, ms, None, usage);
+            let winner_cert_owned = o
+                .winner
+                .as_ref()
+                .and_then(|w| w.certificate.clone())
+                .or(fallback_cert);
+            self.props[i].certificate = winner_cert_owned.clone();
+            let stats = crate::stats::ProofStats::of_run(
+                &status,
+                &o.profile,
+                ms,
+                winner_cert_owned.as_ref(),
+                usage,
+            );
             return (status, trace, o.profile, Some(stats));
         }
         let cache_ctx = if self.prove_cache && self.certificates.is_none() {
@@ -592,16 +607,18 @@ impl Session {
         };
         let mut status = status;
         let mut trace = None;
+        let mut fallback_cert = None;
         let mut withdrawn = None;
         if let Status::Cex { depth, .. } | Status::Covered { depth, .. } = &mut status {
             if !self.stop.load(Ordering::SeqCst) {
                 let witness = o.winner.as_ref().and_then(|w| w.witness.as_deref());
-                match self.write_trace(&self.props[i].name, model, witness, *depth) {
-                    Ok((path, d)) => {
+                match self.write_trace_with_cert(&self.props[i].name, model, witness, *depth) {
+                    Ok((path, d, cert)) => {
                         // IC3 and external engines often report no depth; the
                         // replayed trace has one.
                         depth.get_or_insert(d as u32);
                         trace = Some(path);
+                        fallback_cert = cert;
                     }
                     Err(reason) => withdrawn = reason,
                 }
@@ -645,11 +662,20 @@ impl Session {
                 | Status::Cex { .. }
                 | Status::Covered { .. }
         )
-        .then(|| o.winner.as_ref().and_then(|w| w.certificate.clone()))
+        .then(|| {
+            o.winner
+                .as_ref()
+                .and_then(|w| w.certificate.clone())
+                .or(fallback_cert)
+        })
         .flatten();
-        let winner_cert = o.winner.as_ref().and_then(|w| w.certificate.as_ref());
-        let mut stats =
-            crate::stats::ProofStats::of_run(&status, &runs, o.wall_ms, winner_cert, usage);
+        let mut stats = crate::stats::ProofStats::of_run(
+            &status,
+            &runs,
+            o.wall_ms,
+            winner_cert_owned.as_ref(),
+            usage,
+        );
         stats.certificate = certificate;
         self.props[i].certificate = winner_cert_owned;
         if let Some((dir, key)) = cache_ctx {

@@ -178,7 +178,15 @@ pub(super) fn build_dual_rail_miter_btor2(
                     Op::Constraint => {
                         let is_svlang_reset = is_model_reset_constraint(l.symbol.as_deref());
                         if (!lec && !align_to_half) || !is_svlang_reset {
-                            let c = v_of(l.args[0], &val_map)?;
+                            let cv = v_of(l.args[0], &val_map)?;
+                            let cx = x_of(l.args[0], &x_map)?;
+                            let c = if is_svlang_reset
+                                || self.zeros.get(&1).copied().map(i64::from) == Some(cx)
+                            {
+                                cv
+                            } else {
+                                self.binop("or", self.sort1, cv, cx) as i64
+                            };
                             if !self.constraints.contains(&c) {
                                 self.constraints.push(c);
                             }
@@ -262,9 +270,10 @@ pub(super) fn build_dual_rail_miter_btor2(
                         let raw = l.symbol.as_deref().unwrap_or("in");
                         let rel = strip_top(raw, Some(top));
                         if is_x_source_input(rel) {
-                            let zv = self.zero(w);
+                            let nid = self.alloc();
+                            let _ = writeln!(self.out, "{nid} input {srt} {side}.{rel}");
                             let ox = self.ones(w);
-                            val_map.insert(l.id, zv);
+                            val_map.insert(l.id, nid);
                             x_map.insert(l.id, ox);
                         } else if let (Some(sh), Some(ov)) = (shared_in, other_val) {
                             if let Some(&spec_in) = sh.get(&l.id) {
@@ -324,9 +333,6 @@ pub(super) fn build_dual_rail_miter_btor2(
                         let st_x = self.alloc();
                         let _ = writeln!(self.out, "{st_x} state {srt} {side}.{rel}_x");
                         if !init_states.contains(&l.id) {
-                            let zv = self.zero(w);
-                            let iv = self.alloc();
-                            let _ = writeln!(self.out, "{iv} init {srt} {st_v} {zv}");
                             let ix_val = if is_internal_helper(rel) {
                                 self.zero(w)
                             } else {
@@ -457,12 +463,9 @@ pub(super) fn build_dual_rail_miter_btor2(
                         let asrt = self.bv_sort(aw);
                         let nv = self.binop(l.op.name(), srt, av, bv);
                         let ax_or_bx = self.binop("or", asrt, ax, bx);
-                        let v_diff = self.binop("xor", asrt, av, bv);
-                        let def_diff_bits =
-                            self.binop("and", asrt, -(ax_or_bx as i64), v_diff as i64);
-                        let def_diff = self.unop("redor", self.sort1, def_diff_bits as i64);
-                        let any_x = self.unop("redor", self.sort1, ax_or_bx as i64);
-                        let nx = self.binop("and", self.sort1, any_x as i64, -(def_diff as i64));
+                        // IEEE 1800-2023 §11.4.5: `==` / `!=` yield `1'bx` whenever any
+                        // bit of either operand is X/Z, even if another known bit differs.
+                        let nx = self.unop("redor", self.sort1, ax_or_bx as i64);
                         val_map.insert(l.id, nv);
                         x_map.insert(l.id, nx);
                     }
@@ -517,6 +520,19 @@ pub(super) fn build_dual_rail_miter_btor2(
                                 None => r,
                                 Some(prev) => self.binop("or", self.sort1, prev as i64, r as i64),
                             });
+                        }
+                        if matches!(l.op, Op::Udiv | Op::Urem | Op::Sdiv | Op::Srem | Op::Smod) {
+                            if let Some(&bv) = v_args.get(1) {
+                                // IEEE 1800-2023 §11.4.3: division/modulo by zero produces all-X.
+                                let div_nonzero = self.unop("redor", self.sort1, bv);
+                                let div_zero = self.unop("not", self.sort1, div_nonzero as i64);
+                                any_x = Some(match any_x {
+                                    None => div_zero,
+                                    Some(prev) => {
+                                        self.binop("or", self.sort1, prev as i64, div_zero as i64)
+                                    }
+                                });
+                            }
                         }
                         let nx = match any_x {
                             None => self.zero(w),

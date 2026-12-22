@@ -47,21 +47,29 @@ impl<'g> Ic3<'g> {
     }
 
     pub(super) fn publish(&self, cube: &Cube, level: usize) {
-        if self.has_inn || (self.share.is_none() && self.hub.is_none()) {
+        if self.share.is_none() && self.hub.is_none() {
             return;
         }
-        // Other IC3s and external engines do not know this one's derived predicates.
-        let expanded = self.expand(cube);
-        if let Some(sh) = &self.share {
-            for c in &expanded {
-                sh.pool.publish(c, level, sh.id);
-            }
-        }
-        if let Some(hub) = &self.hub {
-            if level != usize::MAX && level >= 2 {
+        if !self.has_inn {
+            // Other IC3s and external engines do not know this one's derived predicates.
+            let expanded = self.expand(cube);
+            if let Some(sh) = &self.share {
                 for c in &expanded {
-                    hub.publish_frame(c, level as u32);
+                    sh.pool.publish(c, level, sh.id);
                 }
+            }
+            if let Some(hub) = &self.hub {
+                if level != usize::MAX && level >= 2 {
+                    for c in &expanded {
+                        hub.publish_frame(c, level as u32);
+                    }
+                }
+            }
+        } else if let Some(hub) = &self.hub {
+            // IC3-INN: publish any pure-latch frame cubes directly (`encode_cube`
+            // ignores internal AND-gate shadow literals).
+            if level != usize::MAX && level >= 2 {
+                hub.publish_frame(cube, level as u32);
             }
         }
     }

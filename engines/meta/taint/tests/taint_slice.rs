@@ -133,3 +133,47 @@ fn symmetric_secret_init_and_uninit_non_root_equivalence() {
         "secret root state must be able to diverge at cycle 0"
     );
 }
+
+#[test]
+fn combinational_secret_root_is_rejected_instead_of_collapsing_copies() {
+    use informal_taint::TaintError;
+
+    // Node 6 is a combinational XOR over public inputs 3 and 4.
+    // Treating node 6 as a `secret_id` would duplicate `xor 3 4` identically in Copy B,
+    // collapsing Copy A == Copy B and silently proving a leak SAFE!
+    let btor = "\
+1 sort bitvec 4
+2 input 1 pub_a
+3 input 1 pub_b
+4 xor 1 2 3 comb_node
+";
+    let model = parse(btor).expect("valid btor2");
+    let bad_secret = TaintSpec {
+        x_source_states: BTreeSet::new(),
+        secret_ids: BTreeSet::from([4]),
+    };
+    assert!(
+        matches!(
+            build_selective_two_copy(&model, &bad_secret, &[4]),
+            Err(TaintError::InvalidRoot { id: 4, .. })
+        ),
+        "combinational secret_id must return InvalidRoot"
+    );
+    assert!(
+        matches!(
+            build_full_two_copy(&model, &bad_secret, &[4]),
+            Err(TaintError::InvalidRoot { id: 4, .. })
+        ),
+        "full two-copy must also reject combinational secret_id"
+    );
+
+    // Passing a primary input in `x_source_states` must also be rejected.
+    let bad_xsrc = TaintSpec {
+        x_source_states: BTreeSet::from([2]),
+        secret_ids: BTreeSet::new(),
+    };
+    assert!(matches!(
+        build_selective_two_copy(&model, &bad_xsrc, &[4]),
+        Err(TaintError::InvalidRoot { id: 2, .. })
+    ));
+}

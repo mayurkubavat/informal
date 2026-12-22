@@ -26,7 +26,7 @@ impl Engine for SplitEngine {
             domain: EngineDomain::WordLevel,
             kind: EngineKind::Hybrid,
             min_effort: Effort::Standard,
-            certifies: true,
+            certifies: false,
             ..Default::default()
         }
     }

@@ -45,6 +45,44 @@ impl TaintSpec {
     }
 }
 
+/// Validate that every taint root in `spec` exists in `model` and has an allowed
+/// primary divergence kind (`Op::State` for `x_source_states`, `Op::Input | Op::State`
+/// for `secret_ids`). Combinational `secret_ids` cannot diverge by simple duplication
+/// and would silently collapse Copy A == Copy B if accepted unchecked.
+pub fn validate_taint_roots(model: &Model, spec: &TaintSpec) -> Result<(), (u32, String)> {
+    for &id in &spec.x_source_states {
+        match model.line(id) {
+            None => return Err((id, "x-source state does not exist in model".into())),
+            Some(line) if line.op != Op::State => {
+                return Err((
+                    id,
+                    format!(
+                        "x-source root must be a state node, found `{}`",
+                        line.op.name()
+                    ),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for &id in &spec.secret_ids {
+        match model.line(id) {
+            None => return Err((id, "secret root does not exist in model".into())),
+            Some(line) if !matches!(line.op, Op::Input | Op::State) => {
+                return Err((
+                    id,
+                    format!(
+                        "secret root must be an input or state node, found combinational/other op `{}`",
+                        line.op.name()
+                    ),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// Summary statistics for a static taint-cone slice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaintReport {

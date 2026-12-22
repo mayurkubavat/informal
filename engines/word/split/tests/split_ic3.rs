@@ -163,3 +163,27 @@ fn array_datapath_control_safe_and_axiom_dedup_and_cancel() {
         .expect("cancelled split-ic3");
     assert!(matches!(res_cancel.verdict, Verdict::Unknown { .. }));
 }
+
+#[test]
+fn split_engine_certifies_false_and_malformed_init_does_not_panic() {
+    use informal_engine::Engine;
+    use informal_split::build_control_abstraction;
+    use std::collections::BTreeSet;
+
+    // 1. SplitEngine does not emit an informal_engine::Certificate over the concrete model.
+    assert!(!informal_split::SplitEngine.capabilities().certifies);
+
+    // 2. Malformed `Op::Init` with missing args must return Err instead of panicking on `args[0]`.
+    let malformed = "\
+1 sort bitvec 1
+2 state 1 s
+3 init 1
+";
+    if let Ok(model) = informal_ir::parse(malformed) {
+        let res = build_control_abstraction(&model, &BTreeSet::new(), &[]);
+        assert!(
+            res.is_err(),
+            "malformed empty-args init must return Err, not panic"
+        );
+    }
+}

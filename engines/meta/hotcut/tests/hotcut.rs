@@ -182,3 +182,94 @@ fn diverse_cex_clustering_handles_toggling_handshake_and_free_init_latches() {
         "toggling handshake pair must be proposed, got {exprs:?}"
     );
 }
+
+#[test]
+fn hotcut_downgrades_uncertified_verdict_and_wires_sat_termination() {
+    use informal_hotcut::cluster_diverse_cex_ctx;
+    use informal_sat::{Answer, Mini, Sat};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    // 1. When TCB certification fails (simulated by making the certification SAT
+    //    instance return Unknown after IC3 finishes), `prove_with_hotcut` MUST
+    //    downgrade `verdict` to `Verdict::Unknown` rather than leaking `Safe`.
+    static CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static TERM_WIRED: AtomicBool = AtomicBool::new(false);
+
+    struct FailCertSat {
+        inner: Mini,
+        fail_solve: bool,
+    }
+    impl Sat for FailCertSat {
+        fn add_clause(&mut self, lits: &[i32]) {
+            self.inner.add_clause(lits);
+        }
+        fn solve(&mut self, assumptions: &[i32]) -> Answer {
+            if self.fail_solve {
+                Answer::Unknown
+            } else {
+                self.inner.solve(assumptions)
+            }
+        }
+        fn value(&self, lit: i32) -> bool {
+            self.inner.value(lit)
+        }
+        fn set_terminate(&mut self, f: Box<dyn Fn() -> bool + Send + 'static>) {
+            TERM_WIRED.store(true, Ordering::SeqCst);
+            self.inner.set_terminate(f);
+        }
+        fn name(&self) -> &'static str {
+            "fail-cert-sat"
+        }
+    }
+
+    // Simple safe AIG: latch starts 0, stays 0, bad = latch.
+    // IC3 uses 2 solvers (1 for IC3 frames + 1 for initiation/consecution inside IC3),
+    // then `certify::check` creates fresh solvers for init/consecution/safety.
+    let mut g = Aig::new();
+    let q = g.latch(Init::Zero);
+    g.set_next(q, q);
+    g.bads.push(q);
+
+    // Fail solvers created after IC3 finishes so `certify::check` fails.
+    CALL_COUNT.store(0, Ordering::SeqCst);
+    TERM_WIRED.store(false, Ordering::SeqCst);
+    let ctx = RunContext::new(Duration::from_secs(5));
+    let res = prove_with_hotcut(
+        &g,
+        &[],
+        0,
+        || {
+            let n = CALL_COUNT.fetch_add(1, Ordering::SeqCst);
+            // First 2 solvers serve IC3; subsequent solvers serve `certify::check`.
+            Box::new(FailCertSat {
+                inner: Mini::default(),
+                fail_solve: n >= 2,
+            })
+        },
+        &ctx,
+    );
+    assert!(
+        TERM_WIRED.load(Ordering::SeqCst),
+        "HotCut must wire ctx termination callback into SAT solvers"
+    );
+    assert!(
+        !res.certified,
+        "certification must fail under FailCertSat: {res:?}"
+    );
+    assert!(
+        matches!(res.verdict, Verdict::Unknown { .. }),
+        "uncertified HotCut verdict must be downgraded to Unknown, got {:?}",
+        res.verdict
+    );
+
+    // 2. `cluster_diverse_cex_ctx` respects pre-cancelled RunContext immediately.
+    let mut g_bad = Aig::new();
+    let x = g_bad.input();
+    g_bad.bads.push(x);
+    let cancelled = RunContext::new(Duration::from_secs(5));
+    cancelled.cancel.cancel();
+    let (rep, traces) =
+        cluster_diverse_cex_ctx(&g_bad, 3, 4, informal_sat::best, &cancelled).expect("cancelled");
+    assert_eq!(rep.cex_depth, None);
+    assert!(traces.is_empty());
+}

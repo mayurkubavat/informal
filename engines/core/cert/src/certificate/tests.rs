@@ -505,11 +505,15 @@ fn traces_become_aiger_witnesses_only_when_they_replay() {
     let bad = g.and(q0, q1);
     g.bads.push(bad);
     let steps = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    // q1 starts free: from 10 (q1 = 1) one enabled step reaches 3.
-    // The constant latch is written with its reset whatever the trace says.
+    // q0 has Init::Zero and q1 starts free: valid init "01" reaches 3 in one enabled step.
     assert_eq!(
-        aiger_witness(&g, "11", &steps(&["1", "0"])).unwrap(),
+        aiger_witness(&g, "01", &steps(&["1", "0"])).unwrap(),
         "1\nb0\n01\n1\n0\n.\n"
+    );
+    // Spoofed init "11" violates q0's Init::Zero and must be rejected.
+    assert!(
+        aiger_witness(&g, "11", &steps(&["1", "0"])).is_err(),
+        "spoofed init on Init::Zero latch must be rejected"
     );
     assert!(aiger_witness(&g, "00", &steps(&["1", "0"]))
         .unwrap_err()
@@ -726,4 +730,16 @@ fn btor2_witness_confirms_repo_counter_model() {
     let wit = btor2_witness(&model, &g, &init, &inputs).unwrap();
     assert!(wit.starts_with("sat\nb0\n#0\n"), "{wit}");
     verify_with_btorsim(&btor_text, &wit);
+}
+
+#[test]
+fn two_step_kind_circuit_rejects_depth_overflow() {
+    let mut g = Aig::new();
+    let l = g.latch(Init::Zero);
+    g.set_next(l, l);
+    g.bads.push(l);
+    assert!(
+        circuit::two_step_kind_circuit(&g, &[], usize::MAX / 2).is_err(),
+        "two_step_kind_circuit must reject 2 * k + 2 overflow cleanly"
+    );
 }

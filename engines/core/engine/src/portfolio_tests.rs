@@ -725,3 +725,109 @@ fn pulse_retires_stalled_specialist_and_promotes_delayed_reserve_early() {
         o.wall_ms
     );
 }
+
+#[test]
+fn require_cert_btor2_skips_uncertified_safe_and_waits_for_certificate() {
+    let sched = vec![
+        ScheduledEngine::immediate(Arc::new(CertFake {
+            name: "fast-no-cert",
+            format: ModelFormat::Btor2,
+            delay_ms: 10,
+            verdict: Verdict::Safe,
+            certificate: None,
+        })),
+        ScheduledEngine::immediate(Arc::new(CertFake {
+            name: "slow-with-inv",
+            format: ModelFormat::Btor2,
+            delay_ms: 60,
+            verdict: Verdict::Safe,
+            certificate: Some(Certificate::Invariant { clauses: vec![] }),
+        })),
+    ];
+    let o = run_scheduled(
+        &sched,
+        &req(),
+        None,
+        None,
+        None,
+        ScheduleConfig::with_slots(4).with_require_cert(true),
+    );
+    assert_eq!(verdict(&o), Verdict::Safe);
+    assert_eq!(o.winner.as_ref().unwrap().engine, "slow-with-inv");
+    assert!(o.conflicts.is_empty());
+}
+
+#[test]
+fn require_cert_allows_btor2_liveness_safe_without_witness_but_blocks_on_aiger() {
+    struct LiveFake {
+        name: &'static str,
+        format: ModelFormat,
+    }
+    impl Engine for LiveFake {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                formats: vec![self.format],
+                proves: true,
+                liveness: true,
+                kind: EngineKind::Liveness,
+                certifies: true,
+                ..Default::default()
+            }
+        }
+        fn check(&self, _req: &CheckRequest, _ctx: &RunContext) -> anyhow::Result<EngineResult> {
+            Ok(EngineResult {
+                engine: self.name.into(),
+                verdict: Verdict::Safe,
+                wall_ms: 1,
+                witness: None,
+                certificate: None,
+            })
+        }
+    }
+
+    // On BTOR2, a certifying liveness engine proving Safe without a safety witness is accepted.
+    let sched_btor = vec![ScheduledEngine::immediate(Arc::new(LiveFake {
+        name: "live-btor",
+        format: ModelFormat::Btor2,
+    }))];
+    let o_btor = run_scheduled(
+        &sched_btor,
+        &req(),
+        None,
+        None,
+        None,
+        ScheduleConfig::with_slots(2).with_require_cert(true),
+    );
+    assert_eq!(verdict(&o_btor), Verdict::Safe);
+    assert_eq!(o_btor.winner.as_ref().unwrap().engine, "live-btor");
+
+    // On AIGER, require_cert still requires an externally checkable Certifaiger witness.
+    let mut r_aig = req();
+    r_aig.format = ModelFormat::Aiger;
+    let sched_aig = vec![
+        ScheduledEngine::immediate(Arc::new(LiveFake {
+            name: "live-aig-no-cert",
+            format: ModelFormat::Aiger,
+        })),
+        ScheduledEngine::immediate(Arc::new(CertFake {
+            name: "ic3-aig-with-cert",
+            format: ModelFormat::Aiger,
+            delay_ms: 40,
+            verdict: Verdict::Safe,
+            certificate: Some(Certificate::Invariant { clauses: vec![] }),
+        })),
+    ];
+    let o_aig = run_scheduled(
+        &sched_aig,
+        &r_aig,
+        None,
+        None,
+        None,
+        ScheduleConfig::with_slots(2).with_require_cert(true),
+    );
+    assert_eq!(verdict(&o_aig), Verdict::Safe);
+    assert_eq!(o_aig.winner.as_ref().unwrap().engine, "ic3-aig-with-cert");
+}

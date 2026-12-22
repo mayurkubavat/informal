@@ -6,8 +6,10 @@ use anyhow::Result;
 use informal_aig::{var, Aig, Init};
 use informal_bmc::certify::{self, Trace};
 use informal_bmc::unroll::Unroll;
+use informal_engine::RunContext;
 use informal_sat::{Answer, Sat};
 use serde::Serialize;
+use std::time::{Duration, Instant};
 
 /// A candidate missing environment `assume` proposed by diverse CEX clustering.
 /// Proposals are strictly advisory and never auto-applied.
@@ -50,7 +52,22 @@ pub fn cluster_diverse_cex<F>(
 where
     F: Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
 {
-    if g.bads.is_empty() || max_samples == 0 {
+    let ctx = RunContext::new(Duration::from_secs(3600));
+    cluster_diverse_cex_ctx(g, max_depth, max_samples, make_sat, &ctx)
+}
+
+/// [`cluster_diverse_cex`] honoring cooperative cancellation and SAT termination via `ctx`.
+pub fn cluster_diverse_cex_ctx<F>(
+    g: &Aig,
+    max_depth: usize,
+    max_samples: usize,
+    make_sat: F,
+    ctx: &RunContext,
+) -> Result<(CexClusterReport, Vec<Trace>)>
+where
+    F: Fn() -> Box<dyn Sat> + Copy + Sync + 'static,
+{
+    if g.bads.is_empty() || max_samples == 0 || ctx.should_stop() {
         return Ok((
             CexClusterReport {
                 cex_depth: None,
@@ -62,21 +79,33 @@ where
         ));
     }
 
-    let mut u = Unroll::new(g, make_sat(), false);
+    let mut sat = make_sat();
+    let cancel = ctx.cancel.clone();
+    let deadline = ctx.deadline;
+    sat.set_terminate(Box::new(move || {
+        cancel.is_cancelled() || Instant::now() >= deadline || informal_engine::memory::exceeded()
+    }));
+    let mut u = Unroll::new(g, sat, false);
     let mut found_depth = None;
     for d in 0..=max_depth {
-        u.add_frame();
+        if u.add_frame_until(true, &|| ctx.should_stop()).is_none() {
+            break;
+        }
         let any_bad = u.new_var();
         let mut or_clause = vec![-any_bad];
         for &b in &g.bads {
             or_clause.push(u.lit(d, b));
         }
         u.sat.add_clause(&or_clause);
-        if u.sat.solve(&[any_bad]) == Answer::Sat {
-            found_depth = Some(d);
-            // Fix `any_bad` true permanently at this depth for diverse sampling.
-            u.sat.add_clause(&[any_bad]);
-            break;
+        match u.sat.solve(&[any_bad]) {
+            Answer::Sat => {
+                found_depth = Some(d);
+                // Fix `any_bad` true permanently at this depth for diverse sampling.
+                u.sat.add_clause(&[any_bad]);
+                break;
+            }
+            Answer::Unknown => break,
+            Answer::Unsat => {}
         }
     }
 
@@ -94,7 +123,7 @@ where
 
     let mut traces = Vec::new();
     for _ in 0..max_samples {
-        if u.sat.solve(&[]) != Answer::Sat {
+        if ctx.should_stop() || u.sat.solve(&[]) != Answer::Sat {
             break;
         }
         let mut block_clause = Vec::new();

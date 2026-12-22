@@ -232,22 +232,43 @@ fn replay_unsafe_init_expr_chained_and_unsat_rejected() {
     chained.set_next(s2, s2);
     chained.bads.push(s2);
 
-    // Even with stale trace.init = [false, false], fixpoint evaluation
-    // propagates in0 = true through s1 -> s2 and reaches bad at depth 0.
+    // Consistent trace.init = [true, true] satisfies init s1 = in0, init s2 = s1
+    // and reaches bad at depth 0.
     let t_hit = Trace {
-        init: vec![false, false],
+        init: vec![true, true],
         inputs: vec![vec![true]],
     };
     assert_eq!(replay_unsafe_bad(&chained, 0, &t_hit), Ok(0));
 
-    // When in0 = false, s1 = s2 = false so bad does not trigger.
+    // Spoofed/stale trace.init = [false, false] with in0 = true violates init s1 = in0
+    // and MUST be rejected rather than silently overwritten.
+    let t_spoof_expr = Trace {
+        init: vec![false, false],
+        inputs: vec![vec![true]],
+    };
+    assert_eq!(
+        replay_unsafe_bad(&chained, 0, &t_spoof_expr),
+        Err("unsafe fails: trace violates init expression".into())
+    );
+
+    // Consistent trace.init = [false, false] with in0 = false does not reach bad.
     let t_miss = Trace {
-        init: vec![true, true],
+        init: vec![false, false],
         inputs: vec![vec![false]],
     };
     assert_eq!(
         replay_unsafe_bad(&chained, 0, &t_miss),
         Err("unsafe fails: simulated trace does not reach a bad state".into())
+    );
+
+    // Spoofed trace.init = [true, true] with in0 = false violates init s1 = in0.
+    let t_spoof_miss = Trace {
+        init: vec![true, true],
+        inputs: vec![vec![false]],
+    };
+    assert_eq!(
+        replay_unsafe_bad(&chained, 0, &t_spoof_miss),
+        Err("unsafe fails: trace violates init expression".into())
     );
 
     // (b) Unsatisfiable / cyclic Init::Expr (`init s = !s; bad = TRUE`)
@@ -328,4 +349,84 @@ fn lift_circuit_handles_deep_and_chain_without_stack_overflow() {
     let (aux, inv) = lift_circuit(&g, &lmap, &g, &[vec![cur]], None).expect("iterative lift");
     assert!(!inv.is_empty());
     assert!(aux.len() <= 20_000);
+}
+
+#[test]
+fn replay_rejects_spoofed_init_zero_init_one_and_init_expr() {
+    // Latch 0: Init::Zero, Latch 1: Init::One, bad = Latch 1 (true at cycle 0).
+    let mut g = Aig::new();
+    let l0 = g.latch(Init::Zero);
+    let l1 = g.latch(Init::One);
+    g.set_next(l0, l0);
+    g.set_next(l1, l1);
+    g.bads.push(l1);
+
+    // Valid trace passes.
+    let good = Trace {
+        init: vec![false, true],
+        inputs: vec![vec![]],
+    };
+    assert_eq!(replay_unsafe_bad(&g, 0, &good), Ok(0));
+
+    // Spoofed Init::Zero (`true` instead of `false`) MUST be rejected.
+    let spoof_zero = Trace {
+        init: vec![true, true],
+        inputs: vec![vec![]],
+    };
+    assert!(
+        replay_unsafe_bad(&g, 0, &spoof_zero).is_err(),
+        "spoofed trace.init on Init::Zero must return Err"
+    );
+
+    // Spoofed Init::One (`false` instead of `true`) MUST be rejected.
+    let spoof_one = Trace {
+        init: vec![false, false],
+        inputs: vec![vec![]],
+    };
+    assert!(
+        replay_unsafe_bad(&g, 0, &spoof_one).is_err(),
+        "spoofed trace.init on Init::One must return Err"
+    );
+}
+
+#[test]
+fn tcb_rejects_depth_overflow_and_non_state_inv_literals() {
+    let mut g = Aig::new();
+    let inp = g.input();
+    let l = g.latch(Init::Zero);
+    let gate = g.and(inp, l);
+    g.set_next(l, l);
+    g.bads.push(l);
+
+    // Depth overflow (`k = usize::MAX / 2` -> `2 * k + 2` overflows) must return Err, not panic.
+    assert!(
+        check_kind_folded(&g, &[], usize::MAX / 2, &sat, &|| false).is_err(),
+        "check_kind_folded must reject overflowing k cleanly"
+    );
+    assert!(
+        check_kind(&g, &[], usize::MAX, &sat, &|| false).is_err(),
+        "check_kind must reject k = usize::MAX cleanly"
+    );
+
+    // Node::Input and Node::And literals inside `inv` must be rejected by validate_inv_lits.
+    assert!(
+        check(&g, &[vec![inp]], &sat).is_err(),
+        "Node::Input in inv must be rejected"
+    );
+    assert!(
+        check(&g, &[vec![gate]], &sat).is_err(),
+        "Node::And in inv must be rejected"
+    );
+    assert!(
+        check_circuit(&g, &[], &[vec![inp]], &sat).is_err(),
+        "Node::Input in check_circuit inv must be rejected"
+    );
+    assert!(
+        check_folded(&g, &[vec![inp]], &sat).is_err(),
+        "Node::Input in check_folded inv must be rejected"
+    );
+    assert!(
+        check_kind(&g, &[vec![inp]], 1, &sat, &|| false).is_err(),
+        "Node::Input in check_kind inv must be rejected"
+    );
 }

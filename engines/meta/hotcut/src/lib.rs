@@ -12,5 +12,7 @@ pub use cegis::{
     generate_candidates, prove_with_hotcut, synthesize_helpers, verify_inductive_cubes,
     HelperLemma, HotCutProofResult,
 };
-pub use cex_cluster::{cluster_diverse_cex, CexClusterReport, ProposedAssume};
+pub use cex_cluster::{
+    cluster_diverse_cex, cluster_diverse_cex_ctx, CexClusterReport, ProposedAssume,
+};
 pub use hotcut::{rank_hot_cut, HotLatch};

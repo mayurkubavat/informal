@@ -283,11 +283,19 @@ fn kind_circuit(g: &Aig, clauses: &[Vec<Lit>], k: usize) -> Result<Witness, Stri
 /// fold's `ok` already replaced by true). It keeps `2k + 2` loaded states:
 /// on an even step the last `2k + 1` of them are the step condition's
 /// path, on an odd step all of them, and before that the base applies.
-fn two_step_kind_circuit(g: &Aig, clauses: &[Vec<Lit>], k: usize) -> Result<Witness, String> {
+pub(super) fn two_step_kind_circuit(
+    g: &Aig,
+    clauses: &[Vec<Lit>],
+    k: usize,
+) -> Result<Witness, String> {
     if k == 0 {
         return Err("k-induction at depth 0".into());
     }
-    history_circuit(g, clauses, 2 * k + 2, true)
+    let n = k
+        .checked_mul(2)
+        .and_then(|v| v.checked_add(2))
+        .ok_or_else(|| "k-induction folded depth overflow".to_string())?;
+    history_circuit(g, clauses, n, true)
 }
 
 /// A witness circuit that keeps the last `n` states of the model (the
@@ -558,7 +566,11 @@ fn eval_aux(w: &mut Aig, m: &mut Vec<Lit>, aux_ands: &[(Lit, Lit)]) {
 /// virtual aux variable `g.nodes.len() .. g.nodes.len() + aux_ands.len()`.
 fn circuit_clauses(g: &Aig, aux_ands: &[(Lit, Lit)], clauses: &[Vec<Lit>]) -> Result<(), String> {
     certify::validate_aux_ands(g, aux_ands, false)?;
-    let limit = g.nodes.len() + aux_ands.len();
+    let limit = g
+        .nodes
+        .len()
+        .checked_add(aux_ands.len())
+        .ok_or_else(|| "circuit certificate variable limit overflow".to_string())?;
     for &l in clauses.iter().flatten() {
         let v = var(l) as usize;
         if v >= limit || (v < g.nodes.len() && !matches!(g.nodes[v], Node::Const | Node::Latch)) {

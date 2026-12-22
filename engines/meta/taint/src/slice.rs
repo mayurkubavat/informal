@@ -1,6 +1,9 @@
 //! Selective 2-copy self-composition miter builder over [`informal_ir::Model`].
 
-use crate::analyze::{analyze_taint_cone, verify_cone_closure, TaintCone, TaintReport, TaintSpec};
+use crate::analyze::{
+    analyze_taint_cone, validate_taint_roots, verify_cone_closure, TaintCone, TaintReport,
+    TaintSpec,
+};
 use informal_ir::{Model, Op, Sort};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -14,6 +17,14 @@ pub enum TaintError {
     /// The computed taint cone had a crossing edge into an untainted node or state.
     #[error("taint cone failed closure audit: {0}")]
     ClosureViolation(String),
+    /// A taint root ID is missing or is not an allowed `Op::Input` / `Op::State` root.
+    #[error("invalid taint root node {id}: {reason}")]
+    InvalidRoot {
+        /// Offending Btor2 node ID.
+        id: u32,
+        /// Explanation of why the node cannot serve as a taint root.
+        reason: String,
+    },
     /// The emitted two-copy Btor2 miter failed re-parsing.
     #[error("generated miter failed Btor2 parse check: {0}")]
     InvalidMiter(String),
@@ -41,6 +52,8 @@ pub fn build_selective_two_copy(
     spec: &TaintSpec,
     observe_ids: &[u32],
 ) -> Result<SlicedMiter, TaintError> {
+    validate_taint_roots(model, spec)
+        .map_err(|(id, reason)| TaintError::InvalidRoot { id, reason })?;
     let cone = analyze_taint_cone(model, spec);
     verify_cone_closure(model, &cone).map_err(TaintError::ClosureViolation)?;
     emit_two_copy(model, &cone, observe_ids)
@@ -53,6 +66,8 @@ pub fn build_full_two_copy(
     spec: &TaintSpec,
     observe_ids: &[u32],
 ) -> Result<SlicedMiter, TaintError> {
+    validate_taint_roots(model, spec)
+        .map_err(|(id, reason)| TaintError::InvalidRoot { id, reason })?;
     let mut tainted_nodes = BTreeSet::new();
     let mut tainted_states = BTreeSet::new();
     for line in model.lines() {

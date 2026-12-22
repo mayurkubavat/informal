@@ -25,7 +25,7 @@ impl Engine for PolySecEngine {
             domain: EngineDomain::WordLevel,
             kind: EngineKind::Hybrid,
             min_effort: Effort::Low,
-            certifies: true,
+            certifies: false,
             ..Default::default()
         }
     }
