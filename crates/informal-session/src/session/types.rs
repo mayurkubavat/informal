@@ -452,6 +452,13 @@ pub struct Session {
     pub clocks: Vec<Clock>,
     /// Active-high "in reset" condition, held for the first cycle only.
     pub reset: Option<String>,
+    /// Initial value policy for non-resettable / uninitialized registers
+    /// (`reset -non_resettable_regs 0|1|x`, default `x` = unconstrained).
+    #[serde(
+        default,
+        skip_serializing_if = "informal_svlang::NonResettableRegs::is_default"
+    )]
+    pub non_resettable_regs: informal_svlang::NonResettableRegs,
     /// All assertions, assumptions, and covers across all tasks.
     pub props: Vec<Property>,
     /// The tasks, [`EMBEDDED`] first; never empty.

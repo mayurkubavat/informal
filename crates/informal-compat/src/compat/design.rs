@@ -335,21 +335,40 @@ pub(super) fn clock_cmd(s: &mut Session, a: &[String]) -> Result<Value, String> 
 pub(super) fn reset(s: &mut Session, a: &[String]) -> Result<Value, String> {
     let a = Args::parse(
         a,
-        &[("-expression", 1), ("-expr", 1), ("-none", 0)],
-        &[("-non_resettable_regs", 1), ("-analyze_only", 0)],
+        &[
+            ("-expression", 1),
+            ("-expr", 1),
+            ("-none", 0),
+            ("-non_resettable_regs", 1),
+        ],
+        &[("-analyze_only", 0)],
     )?;
-    let old = s.reset.clone();
-    s.reset = if a.flag("-none") {
-        None
-    } else if let Some(e) = a.val("-expression").or(a.val("-expr")) {
-        Some(e.to_string())
-    } else if !a.pos.is_empty() {
-        Some(a.pos.join(" "))
-    } else {
-        return Ok(s.reset.clone().unwrap_or_default().into());
+    let old_reset = s.reset.clone();
+    let old_nr = s.non_resettable_regs;
+    let nr_opt = match a.val("-non_resettable_regs") {
+        Some(raw) => Some(informal_svlang::NonResettableRegs::parse(raw)?),
+        None => None,
     };
+    let has_reset_arg =
+        a.flag("-none") || a.val("-expression").or(a.val("-expr")).is_some() || !a.pos.is_empty();
+    if !has_reset_arg && nr_opt.is_none() {
+        return Ok(s.reset.clone().unwrap_or_default().into());
+    }
+    if has_reset_arg {
+        s.reset = if a.flag("-none") {
+            None
+        } else if let Some(e) = a.val("-expression").or(a.val("-expr")) {
+            Some(e.to_string())
+        } else {
+            Some(a.pos.join(" "))
+        };
+    }
+    if let Some(nr) = nr_opt {
+        s.non_resettable_regs = nr;
+    }
     if let Err(e) = s.check_reset_and_clocks() {
-        s.reset = old;
+        s.reset = old_reset;
+        s.non_resettable_regs = old_nr;
         return Err(e);
     }
     s.lp.invalidate_formal_waivers();

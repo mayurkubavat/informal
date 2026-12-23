@@ -428,6 +428,48 @@ impl Design {
     }
 }
 
+/// Initial value policy for non-resettable / uninitialized registers
+/// (`reset -non_resettable_regs 0|1|x`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NonResettableRegs {
+    /// Leave non-resettable registers unconstrained (`Init::Free`, formal default).
+    #[default]
+    X,
+    /// Initialize non-resettable registers and unknown initializer bits to `0`.
+    Zero,
+    /// Initialize non-resettable registers and unknown initializer bits to `1`.
+    One,
+}
+
+impl NonResettableRegs {
+    /// Parses a `reset -non_resettable_regs` value (`0`, `1`, or `x`).
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "0" => Ok(Self::Zero),
+            "1" => Ok(Self::One),
+            "x" | "X" => Ok(Self::X),
+            other => Err(format!(
+                "reset -non_resettable_regs: expected `0`, `1`, or `x` (got `{other}`)"
+            )),
+        }
+    }
+
+    /// Returns the canonical flag value string (`"0"`, `"1"`, or `"x"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Zero => "0",
+            Self::One => "1",
+        }
+    }
+
+    /// Returns `true` when this is the default unconstrained (`X`) policy.
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::X)
+    }
+}
+
 /// What to compile, and for a model how.
 #[derive(Debug, Clone, Default)]
 pub struct Request {
@@ -482,6 +524,10 @@ pub struct Request {
     /// drives the clocks. Attempts of a property that start in reset are
     /// not checked.
     pub reset: Option<String>,
+    /// Model only: initial value policy for non-resettable / uninitialized
+    /// registers (`reset -non_resettable_regs 0|1|x`). Defaults to `X`
+    /// (unconstrained `Init::Free`).
+    pub non_resettable_regs: NonResettableRegs,
     /// Model only: the reset's length for a model that drives the clocks
     /// (a design on both clock edges, several clocks or computed clocks).
     pub tick: TickReset,

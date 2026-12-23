@@ -194,8 +194,14 @@ pub(crate) fn model_cancel(
     }
     let mut options = btor2::Options::default();
     // Never allow SVLANG_BTOR2_ZERO_INIT=1 in the ambient environment to silently
-    // zero-initialize non-resettable registers in formal models.
+    // zero-initialize non-resettable registers in formal models; only honor explicit
+    // `reset -non_resettable_regs 0|1|x` via `req.non_resettable_regs`.
     options.zero_init = false;
+    options.non_resettable_init = match req.non_resettable_regs {
+        crate::types::NonResettableRegs::X => btor2::NonResettableInit::Free,
+        crate::types::NonResettableRegs::Zero => btor2::NonResettableInit::Zero,
+        crate::types::NonResettableRegs::One => btor2::NonResettableInit::One,
+    };
     options.trace_outputs = req.trace_outputs;
     options.trace_marker = TRACE_MARKER.into();
     options.name_prefix = "informal".into();

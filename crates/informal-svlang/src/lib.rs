@@ -41,8 +41,8 @@ pub use svlang::semantic::PortDir;
 use svlang::{ElaboratedDesign, ScopeNode, SymbolKind};
 pub use types::{
     split_trace, Btor2XSource, Btor2XSources, ClockInfo, Design, DesignStats, Diagnostic, Instance,
-    Lowered, MacroArgInfo, MacroCallSite, MemoryInfo, Request, ResetInfo, RtlProperty, Scope,
-    ScopeSignal, Signal, SourceSpan, TickReset, TRACE_MARKER,
+    Lowered, MacroArgInfo, MacroCallSite, MemoryInfo, NonResettableRegs, Request, ResetInfo,
+    RtlProperty, Scope, ScopeSignal, Signal, SourceSpan, TickReset, TRACE_MARKER,
 };
 
 /// Memories up to this many words become one register per word; larger

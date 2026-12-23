@@ -24,6 +24,8 @@ pub struct SessionSnapshot {
     pub clocks: Vec<Clock>,
     /// Configured reset expression, if any.
     pub reset: Option<String>,
+    /// Initial value policy for non-resettable registers (`0`, `1`, or `x`).
+    pub non_resettable_regs: informal_svlang::NonResettableRegs,
     /// All properties registered in the session.
     pub props: Vec<Property>,
     /// All formal tasks defined in the session.
@@ -53,6 +55,7 @@ impl SessionSnapshot {
             elaborated: s.elaborated,
             clocks: s.clocks.clone(),
             reset: s.reset.clone(),
+            non_resettable_regs: s.non_resettable_regs,
             props: s.props.clone(),
             tasks: s.tasks.clone(),
             current_task: s.current_task.clone(),

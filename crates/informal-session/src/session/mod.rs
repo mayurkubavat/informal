@@ -42,6 +42,7 @@ impl Session {
             elaborated: false,
             clocks: Vec::new(),
             reset: None,
+            non_resettable_regs: informal_svlang::NonResettableRegs::X,
             props: Vec::new(),
             tasks: vec![Task::new(EMBEDDED)],
             current_task: EMBEDDED.to_string(),

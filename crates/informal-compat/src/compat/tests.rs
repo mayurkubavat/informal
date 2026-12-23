@@ -506,3 +506,69 @@ fn prove_all_logs_hint_when_current_task_is_empty_but_named_task_has_properties(
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reset_non_resettable_regs_flag_parsing_and_preservation() {
+    use informal_svlang::NonResettableRegs;
+
+    let sh = shell(Flavor::Jg);
+    assert_eq!(
+        sh.session.borrow().non_resettable_regs,
+        NonResettableRegs::X
+    );
+
+    // Combined: sets both reset expression and non_resettable_regs.
+    sh.eval("reset -expression {!rst_n} -non_resettable_regs 0")
+        .unwrap();
+    {
+        let s = sh.session.borrow();
+        assert_eq!(s.reset.as_deref(), Some("!rst_n"));
+        assert_eq!(s.non_resettable_regs, NonResettableRegs::Zero);
+    }
+
+    // Standalone: updates non_resettable_regs WITHOUT clobbering s.reset!
+    sh.eval("reset -non_resettable_regs 1").unwrap();
+    {
+        let s = sh.session.borrow();
+        assert_eq!(s.reset.as_deref(), Some("!rst_n"));
+        assert_eq!(s.non_resettable_regs, NonResettableRegs::One);
+    }
+
+    // Case-insensitive `X` reverts to unconstrained while preserving s.reset.
+    sh.eval("reset -non_resettable_regs X").unwrap();
+    {
+        let s = sh.session.borrow();
+        assert_eq!(s.reset.as_deref(), Some("!rst_n"));
+        assert_eq!(s.non_resettable_regs, NonResettableRegs::X);
+    }
+
+    // `-none -non_resettable_regs 0` clears reset and sets Zero.
+    sh.eval("reset -none -non_resettable_regs 0").unwrap();
+    {
+        let s = sh.session.borrow();
+        assert_eq!(s.reset, None);
+        assert_eq!(s.non_resettable_regs, NonResettableRegs::Zero);
+    }
+
+    // Invalid value fails cleanly without mutating session state.
+    let err = sh
+        .eval("reset -expression {rst} -non_resettable_regs 2")
+        .unwrap_err();
+    assert!(
+        err.message.contains("expected `0`, `1`, or `x`"),
+        "{}",
+        err.message
+    );
+    {
+        let s = sh.session.borrow();
+        assert_eq!(s.reset, None);
+        assert_eq!(s.non_resettable_regs, NonResettableRegs::Zero);
+    }
+
+    // `clear -all` resets non_resettable_regs back to default `X`.
+    sh.eval("clear -all").unwrap();
+    assert_eq!(
+        sh.session.borrow().non_resettable_regs,
+        NonResettableRegs::X
+    );
+}

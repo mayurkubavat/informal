@@ -2027,16 +2027,16 @@
           "flag": "-none"
         },
         {
-          "desc": "Report reset structure without changing the session reset",
-          "flag": "-analyze_only"
+          "desc": "Initial value for non-resettable registers (`x` unconstrained by default, `0` zero-init, `1` one-init)",
+          "flag": "-non_resettable_regs <0|1|x>"
         },
         {
-          "desc": "List registers without reset drivers",
-          "flag": "-non_resettable_regs"
+          "desc": "Report reset structure without changing the session reset",
+          "flag": "-analyze_only"
         }
       ],
       "summary": "Declare the formal reset condition held in cycle 0 and released thereafter",
-      "usage": "reset -expression {<expr>} | reset <expr> | reset -none | reset -analyze_only"
+      "usage": "reset -expression {<expr>} [-non_resettable_regs 0|1|x] | reset <expr> | reset -none | reset -non_resettable_regs 0|1|x"
     },
     {
       "category": "properties_and_tasks",

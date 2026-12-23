@@ -129,15 +129,15 @@ clock clk
 Declare the formal reset condition held in cycle 0 and released thereafter
 
 ```tcl
-reset -expression {<expr>} | reset <expr> | reset -none | reset -analyze_only
+reset -expression {<expr>} [-non_resettable_regs 0|1|x] | reset <expr> | reset -none | reset -non_resettable_regs 0|1|x
 ```
 
 | Option | Description |
 | --- | --- |
 | `-expression / -expr <expr>` | Active-high reset predicate (e.g., `{!rst_n}` for active-low reset) |
 | `-none` | Run without an explicit reset constraint |
+| `-non_resettable_regs <0\|1\|x>` | Initial value for non-resettable registers (`x` unconstrained by default, `0` zero-init, `1` one-init) |
 | `-analyze_only` | Report reset structure without changing the session reset |
-| `-non_resettable_regs` | List registers without reset drivers |
 
 **Cross-flavor equivalent:** VCF: `create_reset`
 

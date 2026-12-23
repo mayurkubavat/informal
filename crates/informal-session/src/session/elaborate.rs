@@ -528,6 +528,7 @@ impl Session {
             branch_covers,
             toggle_covers,
             reset: self.reset.clone(),
+            non_resettable_regs: self.non_resettable_regs,
             tick: self.tick_reset(),
             skip_initial_checks: self.design.skip_initial_checks,
             verify_initial_checks: self.design.verify_initial_checks,
