@@ -67,6 +67,10 @@ pub(crate) fn hint(message: &str) -> &'static str {
         " (`set_lowering isunknown_is_false on` lowers $isunknown as 0)"
     } else if message.contains("$countbits with x/z") {
         " (`set_lowering isunknown_is_false on` treats x/z control bits as matching 0 bits)"
+    } else if message.contains("case equality (=== / !==) against X/Z literal") {
+        " (`set_lowering isunknown_is_false on` treats X/Z comparisons as false/true in 2-state)"
+    } else if message.contains("case equality (=== / !==) on 4-state values") {
+        " (`set_lowering strict_case_eq off` lowers known-operand === / !== in 2-state)"
     } else if message.contains("immediate assertion on a non-constant value inside initial block") {
         " (`set_lowering skip_initial_checks on` leaves such checks out)"
     } else {
@@ -90,6 +94,7 @@ fn reset_value(
     design: &svlang::ElaboratedDesign,
     nl: &mut Netlist,
     text: &str,
+    isunknown_is_false: bool,
 ) -> Result<svlang::netlist::ValueId, String> {
     let said = |ds: Vec<String>| format!("reset {{{text}}}: {}", ds.join("; "));
     let mut arena = svlang::ExprArena::new();
@@ -101,7 +106,14 @@ fn reset_value(
         return Err(said(vec!["not a boolean expression".into()]));
     };
     let pairs = nl
-        .lower_external_property_with_trees(comp.trees(), design, &arena, &prop, false)
+        .lower_external_property_with_options(
+            comp.trees(),
+            design,
+            &arena,
+            &prop,
+            false,
+            isunknown_is_false,
+        )
         .map_err(|ds| said(ds.into_iter().map(|d| d.message).collect()))?;
     pairs
         .into_iter()
@@ -142,13 +154,15 @@ pub(crate) fn model_cancel(
     if cancelled() {
         return Err(vec!["cancelled".into()]);
     }
-    crate::ieee_extra::procedural_checker_enables(comp, design, &mut nl).map_err(|e| vec![e])?;
-    let prop_opts = property_options(
+    crate::ieee_extra::procedural_checker_enables(comp, design, &mut nl, req.isunknown_is_false)
+        .map_err(|e| vec![e])?;
+    let mut prop_opts = property_options(
         timing.skip_cycles,
         timing.clock_skips,
         req.precondition_covers,
         req.witness_covers,
     );
+    prop_opts.isunknown_is_false = req.isunknown_is_false;
     let mut properties = rtl_properties(comp.trees(), &mut nl, &prop_opts);
     if cancelled() {
         return Err(vec!["cancelled".into()]);
@@ -161,10 +175,12 @@ pub(crate) fn model_cancel(
             &properties,
             timing.skip_cycles,
             timing.clock_skips,
+            req.isunknown_is_false,
         );
     }
     if req.verify_initial_checks {
-        crate::ieee_extra::initial_time0_checks(comp, design, &mut nl).map_err(|e| vec![e])?;
+        crate::ieee_extra::initial_time0_checks(comp, design, &mut nl, req.isunknown_is_false)
+            .map_err(|e| vec![e])?;
     }
     // The labelled immediate assertions are targets of the model too, under
     // their labels (the ones that cannot be listed were reported at compile).
@@ -207,6 +223,13 @@ pub(crate) fn model_cancel(
     options.name_prefix = "informal".into();
     options.covers = req.cover_targets;
     options.x_is_zero |= req.x_is_zero;
+    options.case_eq_mode = if req.strict_case_eq {
+        btor2::CaseEqMode::Reject
+    } else if req.isunknown_is_false {
+        btor2::CaseEqMode::TwoStateAll
+    } else {
+        btor2::CaseEqMode::TwoStateKnown
+    };
     // A design on both edges of its clock gets two model steps per cycle.
     options.both_edges = true;
     options.clocks = req
@@ -219,13 +242,17 @@ pub(crate) fn model_cancel(
         })
         .collect();
     if let Some(text) = &req.reset {
-        let value = reset_value(comp, design, &mut nl, text).map_err(|e| vec![e])?;
+        let value = reset_value(comp, design, &mut nl, text, req.isunknown_is_false)
+            .map_err(|e| vec![e])?;
         options.reset = Some(btor2::Reset {
             value,
             steps: timing.reset_steps,
         });
     }
-    let mut m = btor2::write(&nl, &options).map_err(|e| vec![e.to_string()])?;
+    let mut m = btor2::write(&nl, &options).map_err(|e| {
+        let msg = e.to_string();
+        vec![format!("{msg}{}", hint(&msg))]
+    })?;
     if req.trace_outputs {
         append_alias_trace_outputs(&nl, &mut m.btor2);
     }

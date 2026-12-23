@@ -134,7 +134,8 @@ informal lower [files] [OPTIONS]
 | `--top <TOP>` | — |  |
 | `-D <DEFINE>` | — | Preprocessor defines (NAME or NAME=VALUE) |
 | `--skip-initial-checks` | — | Leave out assertions in initial blocks that check a signal at time zero (otherwise not supported) |
-| `--isunknown-is-false` | — | Lower $isunknown as 0 (otherwise not supported) |
+| `--isunknown-is-false` | — | Lower $isunknown as 0 and ===/!== against X/Z literals as 0/1 in 2-state |
+| `--strict-case-eq` | — | Reject all 4-state ===/!== comparisons instead of lowering known-operand ones in 2-state |
 | `--x-zero` | — | Lower X/Z constant bits ('x, out-of-range array reads) as 0 instead of fresh free inputs |
 | `--emit-svmeta <EMIT_SVMETA>` | — | Write `svmeta/v1` RTL semantic metadata JSON sidecar (RFC-000) to this path |
 

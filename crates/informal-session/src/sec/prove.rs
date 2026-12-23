@@ -82,6 +82,7 @@ pub fn prove_sec(
         tick: tick.clone(),
         skip_initial_checks: s.design.skip_initial_checks,
         isunknown_is_false: s.design.isunknown_is_false,
+        strict_case_eq: s.design.strict_case_eq,
         x_is_zero: matches!(setup.x_mode, SecXMode::Zero | SecXMode::GoldZero),
         ..Default::default()
     };
@@ -109,6 +110,7 @@ pub fn prove_sec(
         tick,
         skip_initial_checks: s.design.skip_initial_checks,
         isunknown_is_false: s.design.isunknown_is_false,
+        strict_case_eq: s.design.strict_case_eq,
         x_is_zero: matches!(setup.x_mode, SecXMode::Zero),
         ..Default::default()
     };

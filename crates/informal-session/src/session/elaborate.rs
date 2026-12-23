@@ -533,6 +533,7 @@ impl Session {
             skip_initial_checks: self.design.skip_initial_checks,
             verify_initial_checks: self.design.verify_initial_checks,
             isunknown_is_false: self.design.isunknown_is_false,
+            strict_case_eq: self.design.strict_case_eq,
             ..Default::default()
         };
         if let Some(w) = req.bbox_mul_width {
@@ -549,8 +550,11 @@ impl Session {
         if req.skip_initial_checks {
             self.log("set_lowering skip_initial_checks is on: assertions in initial blocks that check a signal at time zero are left out of this model");
         }
-        if req.isunknown_is_false {
-            self.log("set_lowering isunknown_is_false is on: $isunknown is 0 in this model, so a property that only says a signal is known holds without saying anything about the design");
+        match (req.isunknown_is_false, req.strict_case_eq) {
+            (true, false) => self.log("set_lowering isunknown_is_false is on: $isunknown is 0 and ===/!== against X/Z literals are 0/1 in this model"),
+            (true, true) => self.log("set_lowering isunknown_is_false and strict_case_eq are on: $isunknown is 0; all 4-state ===/!== comparisons are rejected"),
+            (false, true) => self.log("set_lowering strict_case_eq is on: all 4-state ===/!== comparisons are rejected"),
+            (false, false) => {}
         }
         if !(req.black_box_modules.is_empty() && req.black_box_instances.is_empty()) {
             self.log(&format!(

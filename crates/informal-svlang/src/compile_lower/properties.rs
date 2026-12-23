@@ -104,6 +104,7 @@ pub(super) fn synthesize_missing_rtl_preconditions(
     properties: &[RtlProperty],
     skip_cycles: u32,
     clock_skips: &[(String, bool, u32)],
+    isunknown_is_false: bool,
 ) {
     let existing: std::collections::HashSet<String> =
         nl.checks.iter().filter_map(|c| c.label.clone()).collect();
@@ -133,7 +134,8 @@ pub(super) fn synthesize_missing_rtl_preconditions(
                 name: pre.clone(),
             })
             .collect();
-        let cov_opts = property_options(skip_cycles, clock_skips, false, false);
+        let mut cov_opts = property_options(skip_cycles, clock_skips, false, false);
+        cov_opts.isunknown_is_false = isunknown_is_false;
         let _ = nl.compile_external_properties_with_trees(comp.trees(), design, &ext, &cov_opts);
     }
 }
@@ -219,6 +221,7 @@ pub(super) fn command_properties(
             let mut cov_opts = PropertyOptions::default();
             cov_opts.skip_cycles = opts.skip_cycles;
             cov_opts.skip_by_clock = opts.skip_by_clock.clone();
+            cov_opts.isunknown_is_false = opts.isunknown_is_false;
             let _ =
                 nl.compile_external_properties_with_trees(comp.trees(), design, &ext, &cov_opts);
         }

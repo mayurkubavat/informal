@@ -105,9 +105,12 @@ pub(crate) enum Cmd {
         /// time zero (otherwise not supported).
         #[arg(long)]
         skip_initial_checks: bool,
-        /// Lower $isunknown as 0 (otherwise not supported).
+        /// Lower $isunknown as 0 and ===/!== against X/Z literals as 0/1 in 2-state.
         #[arg(long)]
         isunknown_is_false: bool,
+        /// Reject all 4-state ===/!== comparisons instead of lowering known-operand ones in 2-state.
+        #[arg(long)]
+        strict_case_eq: bool,
         /// Lower X/Z constant bits ('x, out-of-range array reads) as 0 instead of fresh free inputs.
         #[arg(long)]
         x_zero: bool,

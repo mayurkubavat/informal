@@ -376,6 +376,7 @@ pub(crate) fn initial_time0_checks(
     comp: &svlang::Compilation,
     design: &svlang::ElaboratedDesign,
     nl: &mut Netlist,
+    isunknown_is_false: bool,
 ) -> Result<(), String> {
     use svlang::netlist::{Check, CheckKind, State, StateId, ValueId, ValueKind, ValueNode};
     use svlang::syntax::Child;
@@ -535,7 +536,14 @@ pub(crate) fn initial_time0_checks(
                 ));
             };
             let pairs = nl
-                .lower_external_property_with_trees(comp.trees(), design, &arena, &prop, false)
+                .lower_external_property_with_options(
+                    comp.trees(),
+                    design,
+                    &arena,
+                    &prop,
+                    false,
+                    isunknown_is_false,
+                )
                 .map_err(|ds| {
                     format!(
                         "initial check `{full_name}`: {}",
@@ -572,7 +580,14 @@ pub(crate) fn initial_time0_checks(
                 ));
             };
             let pairs = nl
-                .lower_external_property_with_trees(comp.trees(), design, &arena, &prop, false)
+                .lower_external_property_with_options(
+                    comp.trees(),
+                    design,
+                    &arena,
+                    &prop,
+                    false,
+                    isunknown_is_false,
+                )
                 .map_err(|ds| {
                     format!(
                         "initial check `{full_name}`: {}",
@@ -641,6 +656,7 @@ pub(crate) fn procedural_checker_enables(
     comp: &svlang::Compilation,
     design: &svlang::ElaboratedDesign,
     nl: &mut Netlist,
+    isunknown_is_false: bool,
 ) -> Result<(), String> {
     use svlang::{ElabItemKind, SyntaxKind};
 
@@ -731,7 +747,14 @@ pub(crate) fn procedural_checker_enables(
             continue;
         };
         let pairs = nl
-            .lower_external_property_with_trees(comp.trees(), design, &arena, &prop, false)
+            .lower_external_property_with_options(
+                comp.trees(),
+                design,
+                &arena,
+                &prop,
+                false,
+                isunknown_is_false,
+            )
             .map_err(|ds| {
                 format!(
                     "procedural checker `{checker_path}` enable `{cond_expr}`: {}",

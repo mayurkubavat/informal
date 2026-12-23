@@ -545,6 +545,10 @@ pub struct Request {
     /// (!$isunknown(x))` then always holds and says nothing about the
     /// design. Off unless the user asks.
     pub isunknown_is_false: bool,
+    /// When `true` (`set_lowering strict_case_eq on`), reject all 4-state
+    /// `===`/`!==` comparisons instead of lowering known-operand comparisons
+    /// (such as `disable iff (rst !== 1'b0)`) to 2-state `eq`/`neq`.
+    pub strict_case_eq: bool,
     /// Model only: lower X and Z constant bits (`'x`, out-of-range array
     /// reads) as 0 instead of fresh free `<prefix>_x_<n>` inputs, matching
     /// synthesis refinement (e.g. CIRCT) and Verilator `--x-assign 0`.

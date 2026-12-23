@@ -197,3 +197,140 @@ endmodule
     assert_eq!(sh.eval("get_status a_ret").unwrap(), "proven");
     assert_eq!(sh.eval("get_status a_inst_arr").unwrap(), "proven");
 }
+
+#[test]
+fn case_eq_known_proves_by_default_and_xz_literal_respects_isunknown_is_false() {
+    let dir = new_temp("informal", "case-eq-modes");
+    let sv_known = dir.0.join("known_rst.sv");
+    std::fs::write(
+        &sv_known,
+        r#"
+module known_rst (
+    input  logic       clk,
+    input  logic       creset,
+    input  logic [3:0] d,
+    output logic [3:0] q
+);
+    always_ff @(posedge clk) begin
+        if (creset === 1'b1) q <= 4'd0;
+        else                 q <= d;
+    end
+    p_rst_guard: assert property (@(posedge clk) disable iff (creset !== 1'b0) (q === q));
+    p_track:     assert property (@(posedge clk) disable iff (creset !== 1'b0) ($past(creset) === 1'b0) |-> (q === $past(d)));
+endmodule
+"#,
+    )
+    .unwrap();
+
+    // 1. Default mode (`TwoStateKnown`): `disable iff (creset !== 1'b0)` and `===` on known 4-state
+    //    signals prove cleanly out of the box.
+    let Some(sh) = make_shell(&dir, "known", None) else {
+        return;
+    };
+    sh.eval(&format!(
+        "analyze -sv {{{}}}; elaborate -top known_rst; clock clk; reset -expression {{creset}}; prove -all",
+        sv_known.display()
+    ))
+    .unwrap();
+    assert_eq!(
+        sh.eval("get_status known_rst.p_rst_guard").unwrap(),
+        "proven"
+    );
+    assert_eq!(sh.eval("get_status known_rst.p_track").unwrap(), "proven");
+
+    // 2. `set_lowering strict_case_eq on`: rejects 4-state `===`/`!==` with actionable hint.
+    sh.eval("set_lowering strict_case_eq on").unwrap();
+    assert!(sh
+        .eval("set_lowering")
+        .unwrap()
+        .contains("strict_case_eq on"));
+    sh.eval("elaborate -top known_rst; clock clk; reset -expression {creset}; prove -all")
+        .unwrap();
+    assert_eq!(
+        sh.eval("get_status known_rst.p_rst_guard").unwrap(),
+        "error"
+    );
+    let strict_detail = match &sh
+        .session
+        .borrow()
+        .props
+        .iter()
+        .find(|p| p.name == "known_rst.p_rst_guard")
+        .unwrap()
+        .status
+    {
+        informal_fpv::session::Status::Error { message: msg } => msg.clone(),
+        other => panic!("expected Error status, got {other:?}"),
+    };
+    assert!(
+        strict_detail.contains("===") && strict_detail.contains("strict_case_eq off"),
+        "expected strict_case_eq hint, got: {strict_detail}"
+    );
+    sh.eval("set_lowering strict_case_eq off").unwrap();
+
+    // 3. Explicit X/Z literal comparison fails closed by default with `isunknown_is_false` hint,
+    //    and proves cleanly (along with external-property `$isunknown`) when `isunknown_is_false on`.
+    let sv_xz = dir.0.join("xz_case_eq.sv");
+    std::fs::write(
+        &sv_xz,
+        r#"
+module xz_case_eq (
+    input  logic       clk,
+    input  logic       rst,
+    input  logic [3:0] a,
+    output logic [3:0] q
+);
+    always_ff @(posedge clk) begin
+        if (rst) q <= 4'd0;
+        else     q <= a;
+    end
+    p_not_x: assert property (@(posedge clk) disable iff (rst !== 1'b0) (q !== 4'bxxxx));
+endmodule
+"#,
+    )
+    .unwrap();
+
+    let Some(sh_xz) = make_shell(&dir, "xz", None) else {
+        return;
+    };
+    sh_xz
+        .eval(&format!(
+            "analyze -sv {{{}}}; elaborate -top xz_case_eq; clock clk; reset -expression {{rst}}; prove -all",
+            sv_xz.display()
+        ))
+        .unwrap();
+    assert_eq!(
+        sh_xz.eval("get_status xz_case_eq.p_not_x").unwrap(),
+        "error"
+    );
+    let xz_detail = match &sh_xz
+        .session
+        .borrow()
+        .props
+        .iter()
+        .find(|p| p.name == "xz_case_eq.p_not_x")
+        .unwrap()
+        .status
+    {
+        informal_fpv::session::Status::Error { message: msg } => msg.clone(),
+        other => panic!("expected Error status, got {other:?}"),
+    };
+    assert!(
+        xz_detail.contains("X/Z literal") && xz_detail.contains("isunknown_is_false on"),
+        "expected isunknown_is_false hint, got: {xz_detail}"
+    );
+
+    sh_xz.eval("set_lowering isunknown_is_false on").unwrap();
+    sh_xz
+        .eval("elaborate -top xz_case_eq; clock clk; reset -expression {rst}")
+        .unwrap();
+    sh_xz
+        .eval("assert -name a_ext_no_x {!$isunknown(q)}")
+        .unwrap();
+    sh_xz.eval("prove -all").unwrap();
+    assert_eq!(
+        sh_xz.eval("get_status xz_case_eq.p_not_x").unwrap(),
+        "proven"
+    );
+    assert_eq!(sh_xz.eval("get_status a_ext_no_x").unwrap(), "proven");
+}

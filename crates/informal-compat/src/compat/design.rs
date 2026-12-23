@@ -109,15 +109,19 @@ pub(super) fn set_lowering(s: &mut Session, a: &[String]) -> Result<Value, Strin
         if s.design.verify_initial_checks {
             msg.push_str(" verify_initial_checks on");
         }
+        if s.design.strict_case_eq {
+            msg.push_str(" strict_case_eq on");
+        }
         return Ok(Value::from(msg));
     };
     let option = match name.as_str() {
         "skip_initial_checks" => &mut s.design.skip_initial_checks,
         "verify_initial_checks" => &mut s.design.verify_initial_checks,
         "isunknown_is_false" => &mut s.design.isunknown_is_false,
+        "strict_case_eq" => &mut s.design.strict_case_eq,
         _ => {
             return Err(format!(
-            "set_lowering: unknown option {name}; options: skip_initial_checks, verify_initial_checks, isunknown_is_false"
+            "set_lowering: unknown option {name}; options: skip_initial_checks, verify_initial_checks, isunknown_is_false, strict_case_eq"
         ))
         }
     };

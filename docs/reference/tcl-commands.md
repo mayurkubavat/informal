@@ -1805,20 +1805,22 @@ report_overlay -json
 
 ### `set_lowering` (`common`)
 
-Toggle opt-in SystemVerilog lowering relaxations
+Toggle opt-in SystemVerilog lowering relaxations and strictness overrides
 
 ```tcl
-set_lowering [skip_initial_checks|isunknown_is_false [on|off]]
+set_lowering [skip_initial_checks|verify_initial_checks|isunknown_is_false|strict_case_eq [on|off]]
 ```
 
 | Option | Description |
 | --- | --- |
 | `skip_initial_checks` | Omit time-0 checks in `initial` blocks instead of rejecting them |
-| `isunknown_is_false` | Lower `$isunknown(x)` as constant `0` (2-state) instead of rejecting it |
+| `verify_initial_checks` | Verify immediate assertions/assumptions/covers in `initial` blocks at cycle 0 |
+| `isunknown_is_false` | Lower `$isunknown(x)` as constant `0` and `===`/`!==` against X/Z literals as `0`/`1` in 2-state instead of rejecting them |
+| `strict_case_eq` | Reject all 4-state `===`/`!==` comparisons instead of lowering known-operand comparisons (e.g. `disable iff (rst !== 1'b0)`) in 2-state |
 
-**Cross-flavor equivalent:** CLI: `informal lower --skip-initial-checks --isunknown-is-false`
+**Cross-flavor equivalent:** CLI: `informal lower --skip-initial-checks --isunknown-is-false --strict-case-eq`
 
-**Notes:** Both switches default to `off` (decision D13: never guess silently). Changing a switch invalidates elaboration so the next `elaborate` or `prove` re-lowers.
+**Notes:** All switches default to `off`. By default known-operand 4-state `===`/`!==` lowers to 2-state `eq`/`neq` while explicit X/Z literal comparisons fail closed unless `isunknown_is_false` is enabled. Changing a switch invalidates elaboration so the next `elaborate` or `prove` re-lowers.
 
 ```tcl
 set_lowering isunknown_is_false on

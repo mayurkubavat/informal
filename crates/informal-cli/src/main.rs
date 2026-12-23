@@ -129,6 +129,7 @@ fn main() -> anyhow::Result<()> {
             define,
             skip_initial_checks,
             isunknown_is_false,
+            strict_case_eq,
             x_zero,
             emit_svmeta,
         } => verify::run_lower(verify::LowerOpts {
@@ -137,6 +138,7 @@ fn main() -> anyhow::Result<()> {
             define,
             skip_initial_checks,
             isunknown_is_false,
+            strict_case_eq,
             x_zero,
             emit_svmeta,
         })?,

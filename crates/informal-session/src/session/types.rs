@@ -434,6 +434,10 @@ pub struct Design {
     /// `set_lowering isunknown_is_false on`: `$isunknown(x)` is 0 in the
     /// model, not reported as unsupported.
     pub isunknown_is_false: bool,
+    /// `set_lowering strict_case_eq on`: reject all 4-state `===`/`!==`
+    /// comparisons instead of lowering known-operand comparisons in 2-state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_case_eq: bool,
     /// The scope tree after elaboration: instances with their ports and
     /// named signals (the app's Design browser). Also written to
     /// `<workdir>/design.hierarchy.json`.

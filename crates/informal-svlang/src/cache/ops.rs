@@ -163,6 +163,7 @@ pub fn design_from_compiled(compiled: &CompiledDesign, req: &Request) -> Design 
                         &compiled.compilation,
                         &compiled.elaborated.design,
                         &mut nl,
+                        req.isunknown_is_false,
                     );
                 }
                 crate::immediate_checks(compiled.compilation.trees(), &nl, &mut properties);
