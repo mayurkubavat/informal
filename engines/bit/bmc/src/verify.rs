@@ -59,6 +59,41 @@ pub fn mine_into(g: &Aig, ic3: &mut ic3::Ic3, ctx: &RunContext, name: &str) {
     ic3.assume_invariant(mine_invariant(g, ctx, name));
 }
 
+/// Reload the model for invariant certification, applying `lower_expr_inits`
+/// iff `p.lowered_expr_inits` was applied during preparation.
+fn load_cert_orig(
+    req: &CheckRequest,
+    p: &Prepared,
+) -> Result<(Aig, Option<(Aig, informal_aig::Lit)>), String> {
+    let raw =
+        informal_aig::load(&req.model).map_err(|e| format!("cannot reload the model: {e:#}"))?;
+    if p.lowered_expr_inits {
+        let lowered = informal_aig::aiger::lower_expr_inits(&raw);
+        let init_done = lowered
+            .latches
+            .last()
+            .ok_or("lowered model missing init_done latch")?
+            .lit;
+        Ok((lowered, Some((raw, init_done))))
+    } else {
+        Ok((raw, None))
+    }
+}
+
+/// Project out the synthetic `__aiger_init_done` latch (evaluating it as `TRUE`,
+/// its steady-state value for frames >= 1) so clauses can be checked directly
+/// against the unlowered model when they do not depend on frame-0 phase tracking.
+fn without_init_done(
+    inv: &[certify::Clause],
+    init_done: informal_aig::Lit,
+) -> Vec<certify::Clause> {
+    let neg_done = informal_aig::neg(init_done);
+    inv.iter()
+        .filter(|c| !c.contains(&init_done))
+        .map(|c| c.iter().copied().filter(|&l| l != neg_done).collect())
+        .collect()
+}
+
 /// Certify a set of blocked state cubes `lemmas` on `p` against the original
 /// loaded model at `req.model`. Reusable across IC3, IMC, CAR, and BDD engines.
 pub fn certify_lemmas(
@@ -73,8 +108,7 @@ pub fn certify_lemmas(
     let t = Instant::now();
     let mut cert = None;
     let r = (|| {
-        let orig = informal_aig::load(&req.model)
-            .map_err(|e| format!("cannot reload the model: {e:#}"))?;
+        let (orig, raw_info) = load_cert_orig(req, p)?;
         if let Some(f) = &p.folded {
             // A folded model's invariant is a 2-step one on the loaded
             // model, on the clock's initial phase (not stored on disk: the
@@ -85,7 +119,15 @@ pub fn certify_lemmas(
             certify::check_folded(&orig, &inv, &|| solver(ctx))?;
             let clean = without_ok(inv);
             crate::hub::publish_certified_to_hub(&orig, p, &clean, ctx);
-            cert = Some(Certificate::TwoStep { clauses: clean });
+            cert = match raw_info {
+                None => Some(Certificate::TwoStep { clauses: clean }),
+                Some((raw, id)) => {
+                    let proj = without_init_done(&clean, id);
+                    certify::check_folded(&raw, &proj, &|| solver(ctx))
+                        .ok()
+                        .map(|()| Certificate::TwoStep { clauses: proj })
+                }
+            };
             return Ok(());
         }
         let mut inv = certify::lift(&orig, &p.latch_map, p, lemmas)?;
@@ -95,7 +137,15 @@ pub fn certify_lemmas(
             store_invariant(&orig, p.design_hash, &inv);
         }
         crate::hub::publish_certified_to_hub(&orig, p, &inv, ctx);
-        cert = Some(Certificate::Invariant { clauses: inv });
+        cert = match raw_info {
+            None => Some(Certificate::Invariant { clauses: inv }),
+            Some((raw, id)) => {
+                let proj = without_init_done(&inv, id);
+                certify::check(&raw, &proj, &|| solver(ctx))
+                    .ok()
+                    .map(|()| Certificate::Invariant { clauses: proj })
+            }
+        };
         Ok(())
     })();
     Checked::new(report_certificate(req, r, t, ctx), cert)
@@ -118,8 +168,7 @@ pub fn certify_circuit_lemmas(
     let t = Instant::now();
     let mut cert = None;
     let r = (|| {
-        let orig = informal_aig::load(&req.model)
-            .map_err(|e| format!("cannot reload the model: {e:#}"))?;
+        let (orig, raw_info) = load_cert_orig(req, p)?;
         if let Some(f) = &p.folded {
             let (aux_ands, mut inv) = certify::lift_circuit(&orig, &p.latch_map, p, lemmas, f.ok)?;
             inv.extend(certify::equalities(&p.merged));
@@ -127,7 +176,15 @@ pub fn certify_circuit_lemmas(
                 certify::check_folded(&orig, &inv, &|| solver(ctx))?;
                 let clean = without_ok(inv);
                 crate::hub::publish_certified_to_hub(&orig, p, &clean, ctx);
-                cert = Some(Certificate::TwoStep { clauses: clean });
+                cert = match raw_info {
+                    None => Some(Certificate::TwoStep { clauses: clean }),
+                    Some((raw, id)) => {
+                        let proj = without_init_done(&clean, id);
+                        certify::check_folded(&raw, &proj, &|| solver(ctx))
+                            .ok()
+                            .map(|()| Certificate::TwoStep { clauses: proj })
+                    }
+                };
                 return Ok(());
             }
             certify::check_folded_circuit(&orig, &aux_ands, &inv, &|| solver(ctx))?;
@@ -138,11 +195,13 @@ pub fn certify_circuit_lemmas(
                 );
                 crate::hub::publish_certified_to_hub(&orig, p, &latch_inv, ctx);
             }
-            cert = Some(Certificate::CircuitInvariant {
-                aux_ands: clean_aux,
-                clauses: clean_inv,
-                two_step: true,
-            });
+            if raw_info.is_none() {
+                cert = Some(Certificate::CircuitInvariant {
+                    aux_ands: clean_aux,
+                    clauses: clean_inv,
+                    two_step: true,
+                });
+            }
             return Ok(());
         }
         let (aux_ands, mut inv) = certify::lift_circuit(&orig, &p.latch_map, p, lemmas, None)?;
@@ -153,7 +212,15 @@ pub fn certify_circuit_lemmas(
                 store_invariant(&orig, p.design_hash, &inv);
             }
             crate::hub::publish_certified_to_hub(&orig, p, &inv, ctx);
-            cert = Some(Certificate::Invariant { clauses: inv });
+            cert = match raw_info {
+                None => Some(Certificate::Invariant { clauses: inv }),
+                Some((raw, id)) => {
+                    let proj = without_init_done(&inv, id);
+                    certify::check(&raw, &proj, &|| solver(ctx))
+                        .ok()
+                        .map(|()| Certificate::Invariant { clauses: proj })
+                }
+            };
             return Ok(());
         }
         certify::check_circuit(&orig, &aux_ands, &inv, &|| solver(ctx))?;
@@ -162,11 +229,13 @@ pub fn certify_circuit_lemmas(
                 crate::hub::expand_circuit_clauses_to_latches(&orig, &aux_ands, &inv, 256);
             crate::hub::publish_certified_to_hub(&orig, p, &latch_inv, ctx);
         }
-        cert = Some(Certificate::CircuitInvariant {
-            aux_ands,
-            clauses: inv,
-            two_step: false,
-        });
+        if raw_info.is_none() {
+            cert = Some(Certificate::CircuitInvariant {
+                aux_ands,
+                clauses: inv,
+                two_step: false,
+            });
+        }
         Ok(())
     })();
     Checked::new(report_certificate(req, r, t, ctx), cert)
@@ -487,8 +556,8 @@ impl PreparedTrace {
             .enumerate()
             .map(|(i, &l)| (var(l), i))
             .collect();
-        let mut init: Vec<bool> = p
-            .latch_map
+        let orig_n = orig.latches.len().min(p.latch_map.len());
+        let mut init: Vec<bool> = p.latch_map[..orig_n]
             .iter()
             .enumerate()
             .map(|(i, m)| match *m {
@@ -515,8 +584,7 @@ impl PreparedTrace {
             })
             .collect();
         if let Some(in0) = inputs.first() {
-            let dropped_exprs: Vec<usize> = p
-                .latch_map
+            let dropped_exprs: Vec<usize> = p.latch_map[..orig_n]
                 .iter()
                 .enumerate()
                 .filter(|&(i, m)| m.is_none() && matches!(orig.latches[i].init, Init::Expr(_)))
@@ -584,8 +652,7 @@ pub fn kind_certified(
     let mut cert = None;
     let r = (|| {
         let k = k.ok_or("missing: k-induction said safe without a depth")?;
-        let orig = informal_aig::load(&req.model)
-            .map_err(|e| format!("cannot reload the model: {e:#}"))?;
+        let (orig, raw_info) = load_cert_orig(req, p)?;
         if let Some(f) = &p.folded {
             // A proof on the clock-folded model: checked as one over pairs
             // of loaded steps.
@@ -607,11 +674,30 @@ pub fn kind_certified(
                 hub_inv.extend(crate::hub::expand_pure_state_safe_bads(&orig, 64));
                 crate::hub::publish_certified_to_hub(&orig, p, &hub_inv, ctx);
             }
-            cert = Some(Certificate::TwoStepKInduction {
-                k: k as u32,
-                clauses: clean,
-                simple_path: differ > 0,
-            });
+            cert = match raw_info {
+                None => Some(Certificate::TwoStepKInduction {
+                    k: k as u32,
+                    clauses: clean,
+                    simple_path: differ > 0,
+                }),
+                Some((raw, id)) => {
+                    let proj = without_init_done(&clean, id);
+                    certify::check_kind_folded_paths(
+                        &raw,
+                        &proj,
+                        allow_sp,
+                        k,
+                        &|| solver(ctx),
+                        &|| ctx.should_stop(),
+                    )
+                    .ok()
+                    .map(|d| Certificate::TwoStepKInduction {
+                        k: k as u32,
+                        clauses: proj,
+                        simple_path: d > 0,
+                    })
+                }
+            };
             return Ok(());
         }
         let (mut inv, _) = certify::lift_reps(&orig, &p.latch_map, p, strengthening)?;
@@ -627,11 +713,25 @@ pub fn kind_certified(
             hub_inv.extend(crate::hub::expand_pure_state_safe_bads(&orig, 64));
             crate::hub::publish_certified_to_hub(&orig, p, &hub_inv, ctx);
         }
-        cert = Some(Certificate::KInduction {
-            k: k as u32,
-            clauses: inv,
-            simple_path: differ > 0,
-        });
+        cert = match raw_info {
+            None => Some(Certificate::KInduction {
+                k: k as u32,
+                clauses: inv,
+                simple_path: differ > 0,
+            }),
+            Some((raw, id)) => {
+                let proj = without_init_done(&inv, id);
+                certify::check_kind_paths(&raw, &proj, allow_sp, k, &|| solver(ctx), &|| {
+                    ctx.should_stop()
+                })
+                .ok()
+                .map(|d| Certificate::KInduction {
+                    k: k as u32,
+                    clauses: proj,
+                    simple_path: d > 0,
+                })
+            }
+        };
         Ok(())
     })();
     Checked::new(report_certificate(req, r, t, ctx), cert)

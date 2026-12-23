@@ -162,6 +162,48 @@ impl<'g> Unroll<'g> {
         Some(k)
     }
 
+    /// Build a SAT literal equivalent to `a /\ b`.
+    pub fn and_lit(&mut self, a: Lit, b: Lit) -> Lit {
+        if a == self.tru {
+            return b;
+        }
+        if b == self.tru {
+            return a;
+        }
+        if a == -self.tru || b == -self.tru || a == -b {
+            return -self.tru;
+        }
+        if a == b {
+            return a;
+        }
+        let x = self.new_var();
+        self.sat.add_clause(&[-x, a]);
+        self.sat.add_clause(&[-x, b]);
+        self.sat.add_clause(&[x, -a, -b]);
+        x
+    }
+
+    /// Build a SAT literal equivalent to the conjunction of all design
+    /// constraints in frame `k` (`self.tru` when there are no constraints).
+    pub fn constraints_lit(&mut self, k: usize) -> Lit {
+        let cons: Vec<Lit> = self.g.constraints.iter().map(|&c| self.lit(k, c)).collect();
+        match cons.as_slice() {
+            [] => self.tru,
+            [one] => *one,
+            many => {
+                let x = self.new_var();
+                let mut back = Vec::with_capacity(many.len() + 1);
+                back.push(x);
+                for &c in many {
+                    self.sat.add_clause(&[-x, c]);
+                    back.push(-c);
+                }
+                self.sat.add_clause(&back);
+                x
+            }
+        }
+    }
+
     /// A literal that is true iff some bad output holds in frame `k`.
     pub fn bad(&mut self, k: usize) -> Lit {
         let bads: Vec<Lit> = self.g.bads.iter().map(|&b| self.lit(k, b)).collect();

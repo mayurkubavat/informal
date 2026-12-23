@@ -521,6 +521,75 @@ pub(super) fn build_fsm_state_btor(
     full
 }
 
+/// Returns `true` when `root_ref`'s combinational backward cone touches any
+/// clock-phase or computed-clock helper state in `phase_states`.
+fn depends_on_any_state(m: &Model, root_ref: i64, phase_states: &HashSet<u32>) -> bool {
+    let mut stack = vec![root_ref.unsigned_abs() as u32];
+    let mut seen = HashSet::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if phase_states.contains(&id) {
+            return true;
+        }
+        let Some(l) = m.line(id) else { continue };
+        if matches!(l.op, Op::State | Op::Input) {
+            continue;
+        }
+        for &arg in &l.args {
+            stack.push(arg.unsigned_abs() as u32);
+        }
+    }
+    false
+}
+
+/// Detects the clock-edge enable expression `clk_edge` wrapping `Op::Next` of
+/// `state_id` in dual-edge or multi-clock models (`ite(clk_edge, next_val, state_id)`
+/// or `ite(rst, rst_val, ite(clk_edge, next_val, state_id))`), returning `None`
+/// for single-clock single-edge registers so genuine data-enable self-loops stay intact.
+fn detect_fsm_clk_edge(m: &Model, state_id: u32) -> Option<i64> {
+    let phase_states: HashSet<u32> = m
+        .lines()
+        .filter(|l| {
+            l.op == Op::State
+                && l.symbol.as_deref().is_some_and(|s| {
+                    s.ends_with("_clock_phase")
+                        || s.starts_with("informal_clk_")
+                        || s.starts_with("svlang_clk_")
+                })
+        })
+        .map(|l| l.id)
+        .collect();
+    if phase_states.is_empty() {
+        return None;
+    }
+    let mut cur = m
+        .lines()
+        .find(|l| l.op == Op::Next && l.args.first().copied() == Some(state_id as i64))?
+        .args
+        .get(1)
+        .copied()?;
+    for _ in 0..4 {
+        if cur <= 0 {
+            return None;
+        }
+        let l = m.line(cur as u32)?;
+        if l.op != Op::Ite || l.args.len() < 3 {
+            return None;
+        }
+        let (cond, then_arg, else_arg) = (l.args[0], l.args[1], l.args[2]);
+        if else_arg == state_id as i64 && depends_on_any_state(m, cond, &phase_states) {
+            return Some(cond);
+        }
+        if then_arg == state_id as i64 && depends_on_any_state(m, cond, &phase_states) {
+            return Some(-cond);
+        }
+        cur = else_arg;
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_fsm_trans_btor(
     base_btor: &str,
@@ -532,6 +601,7 @@ pub(super) fn build_fsm_trans_btor(
     skip_steps: u32,
     target_sym: &str,
 ) -> String {
+    let clk_edge = detect_fsm_clk_edge(m, state_id);
     let mut next_id = m.last_id().unwrap_or(0) + 1;
     let mut extra = String::new();
     let sort1 = match find_bv1_sort(m) {
@@ -554,6 +624,9 @@ pub(super) fn build_fsm_trans_btor(
         emit_post_rst_gate(&mut extra, &mut next_id, sort1, z1, o1, skip_steps).unwrap_or(o1);
 
     // Track 1-cycle previous state and post-reset validity so constraints hold at both cycles.
+    // On dual-edge/multi-clock models (`clk_edge` present), latch previous state only on active
+    // clock edges and gate the transition arc with `clk_edge` so idle hold steps never trigger
+    // spurious `S -> S` self-loops.
     let z_st = next_id;
     next_id += 1;
     let _ = writeln!(extra, "{z_st} zero {state_sort}");
@@ -563,11 +636,19 @@ pub(super) fn build_fsm_trans_btor(
     let prev_st_ini = next_id;
     next_id += 1;
     let _ = writeln!(extra, "{prev_st_ini} init {state_sort} {prev_st} {z_st}");
+    let prev_st_src = if let Some(ce) = clk_edge {
+        let upd = next_id;
+        next_id += 1;
+        let _ = writeln!(extra, "{upd} ite {state_sort} {ce} {state_id} {prev_st}");
+        upd
+    } else {
+        state_id
+    };
     let prev_st_nxt = next_id;
     next_id += 1;
     let _ = writeln!(
         extra,
-        "{prev_st_nxt} next {state_sort} {prev_st} {state_id}"
+        "{prev_st_nxt} next {state_sort} {prev_st} {prev_st_src}"
     );
 
     let prev_v = next_id;
@@ -576,9 +657,17 @@ pub(super) fn build_fsm_trans_btor(
     let prev_v_ini = next_id;
     next_id += 1;
     let _ = writeln!(extra, "{prev_v_ini} init {sort1} {prev_v} {z1}");
+    let prev_v_src = if let Some(ce) = clk_edge {
+        let upd = next_id;
+        next_id += 1;
+        let _ = writeln!(extra, "{upd} ite {sort1} {ce} {post_rst} {prev_v}");
+        upd
+    } else {
+        post_rst
+    };
     let prev_v_nxt = next_id;
     next_id += 1;
-    let _ = writeln!(extra, "{prev_v_nxt} next {sort1} {prev_v} {post_rst}");
+    let _ = writeln!(extra, "{prev_v_nxt} next {sort1} {prev_v} {prev_v_src}");
 
     let c_from = next_id;
     next_id += 1;
@@ -596,12 +685,20 @@ pub(super) fn build_fsm_trans_btor(
     let arc = next_id;
     next_id += 1;
     let _ = writeln!(extra, "{arc} and {sort1} {eq_from} {eq_to}");
+    let gated_arc = if let Some(ce) = clk_edge {
+        let ga = next_id;
+        next_id += 1;
+        let _ = writeln!(extra, "{ga} and {sort1} {arc} {ce}");
+        ga
+    } else {
+        arc
+    };
     let valid = next_id;
     next_id += 1;
     let _ = writeln!(extra, "{valid} and {sort1} {prev_v} {post_rst}");
     let final_cond = next_id;
     next_id += 1;
-    let _ = writeln!(extra, "{final_cond} and {sort1} {valid} {arc}");
+    let _ = writeln!(extra, "{final_cond} and {sort1} {valid} {gated_arc}");
     let bad = next_id;
     let _ = writeln!(extra, "{bad} bad {final_cond} {}", sanitize_sym(target_sym));
 

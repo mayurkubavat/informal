@@ -1,8 +1,9 @@
 //! RTL and command-line SVA property compilation, source text extraction,
 //! immediate check listing, and synthesized precondition vacuity covers.
 //!
-//! Concurrent properties that fail `svlang`'s single-clock lowering solely due
-//! to inner multi-clock operators are handed off to [`crate::sva_multiclk`].
+//! All single-clock and multi-clock concurrent properties (safety, liveness,
+//! dual safety+liveness, and precondition covers) are lowered directly through
+//! `svlang`'s unified SVA compiler.
 
 use crate::types::RtlProperty;
 use svlang::netlist::{Netlist, PropertyOptions, PropertyOutcome};
@@ -145,7 +146,6 @@ pub(super) fn command_properties(
     comp: &svlang::Compilation,
     design: &svlang::ElaboratedDesign,
     nl: &mut Netlist,
-    clocks: &[(String, u32, u32)],
     properties: &[(String, String)],
     opts: &PropertyOptions,
     cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -187,44 +187,8 @@ pub(super) fn command_properties(
             })
         })
         .collect();
-    let mut compiled_vec =
+    let compiled_vec =
         nl.compile_external_properties_with_trees(comp.trees(), design, &external, opts);
-    // Fallback multi-clock lowering for command properties rejected solely for inner clocks.
-    {
-        let mut comp_idx = 0usize;
-        for (pi, ((name, _), (arena, b))) in
-            properties.iter().zip(arenas.iter().zip(&bound)).enumerate()
-        {
-            let Ok(prop) = b else { continue };
-            let slot = &mut compiled_vec[comp_idx];
-            comp_idx += 1;
-            let needs_mc = matches!(slot, Err(why) if why.contains("its own clock"));
-            if !needs_mc {
-                continue;
-            }
-            if let Ok(pairs) =
-                nl.lower_external_property_with_trees(comp.trees(), design, arena, prop, false)
-            {
-                let max_id = pairs.iter().map(|(e, _)| e.0 as usize).max().unwrap_or(0);
-                let mut leaves = vec![None; max_id + 1];
-                for (e, v) in pairs {
-                    leaves[e.0 as usize] = Some(v);
-                }
-                let job = crate::sva_multiclk::MulticlockJob {
-                    prop,
-                    name,
-                    proc_en: None,
-                    leaves: &leaves,
-                    clocks,
-                    opts,
-                    uid: 10_000 + pi,
-                };
-                if let Ok(check_idx) = crate::sva_multiclk::compile_external_multiclock(nl, &job) {
-                    *slot = Ok(svlang::netlist::Compiled::Check(check_idx));
-                }
-            }
-        }
-    }
     if opts.precondition_covers {
         let existing: std::collections::HashSet<String> =
             nl.checks.iter().filter_map(|c| c.label.clone()).collect();
@@ -281,6 +245,10 @@ pub(super) fn command_properties(
                 made,
                 Some(Ok(Compiled::Liveness(_) | Compiled::CheckAndLiveness(..)))
             );
+            let safety = matches!(
+                made,
+                Some(Ok(Compiled::Check(_) | Compiled::CheckAndLiveness(..)))
+            );
             let unsupported = made.and_then(Result::err);
             RtlProperty {
                 name: name.clone(),
@@ -288,6 +256,8 @@ pub(super) fn command_properties(
                 unsupported,
                 error,
                 liveness,
+                safety,
+                has_proc_enable: false,
                 text: None,
                 file: None,
                 line: None,
@@ -401,24 +371,23 @@ fn cached_source<'a>(
         .as_deref()
 }
 
-/// Compile all concurrent RTL properties in `nl`, falling back to multi-clock
-/// lowering when required, and annotate each entry with source spans and macro
-/// attribution.
+/// Compile all concurrent RTL properties in `nl` through `svlang`'s unified
+/// single- and multi-clock SVA compiler and annotate each entry with source
+/// spans and macro attribution.
 pub(crate) fn rtl_properties(
     trees: &[svlang::Tree],
     nl: &mut Netlist,
-    clocks: &[(String, u32, u32)],
     opts: &PropertyOptions,
 ) -> Vec<RtlProperty> {
-    let mut outcomes = nl.compile_properties(opts);
-    crate::sva_multiclk::compile_multiclock_properties(nl, clocks, opts, &mut outcomes);
+    let outcomes = nl.compile_properties(opts);
     // The source files the properties stand in, read once each.
     let mut sources: std::collections::HashMap<u32, Option<String>> = Default::default();
     nl.properties
         .iter()
+        .enumerate()
         .zip(&nl.property_names)
         .zip(outcomes)
-        .map(|((p, name), outcome)| {
+        .map(|(((idx, p), name), outcome)| {
             let file = nl
                 .files
                 .get(p.loc.file as usize)
@@ -440,9 +409,21 @@ pub(crate) fn rtl_properties(
             let span = file.as_deref().zip(src).and_then(|(f, s)| {
                 crate::macro_attr::statement_span_in_source(f, s, p.loc.line, p.loc.column)
             });
+            let liveness = matches!(
+                outcome,
+                PropertyOutcome::Liveness { .. }
+                    | PropertyOutcome::Compiled {
+                        liveness: Some(_),
+                        ..
+                    }
+            );
+            let safety = matches!(outcome, PropertyOutcome::Compiled { .. });
+            let has_proc_enable = nl.property_enables.get(idx).and_then(|e| *e).is_some();
             RtlProperty {
                 text,
-                liveness: matches!(outcome, PropertyOutcome::Liveness { .. }),
+                liveness,
+                safety,
+                has_proc_enable,
                 name: name.clone(),
                 kind: match p.kind {
                     PropKind::Assert => "assert",
@@ -514,6 +495,8 @@ pub(crate) fn immediate_checks(
             unsupported: None,
             error: None,
             liveness: false,
+            safety: true,
+            has_proc_enable: false,
             text,
             file,
             line,

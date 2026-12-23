@@ -6,8 +6,8 @@
 //! ([`run_scheduled`]).
 
 use crate::{
-    memory, CancelToken, Capabilities, Certificate, CheckRequest, Engine, EngineKind, EngineResult,
-    HubStats, LemmaHub, ModelFormat, Progress, RunContext, Verdict,
+    memory, CancelToken, Certificate, CheckRequest, Engine, EngineResult, HubStats, LemmaHub,
+    ModelFormat, Progress, RunContext, Verdict,
 };
 use informal_pulse::{PulseAction, PulseController, PulsePolicy};
 use serde::Serialize;
@@ -172,18 +172,10 @@ impl ScheduleConfig {
     }
 }
 
-fn satisfies_cert_requirement(req: &CheckRequest, res: &EngineResult, caps: &Capabilities) -> bool {
+fn satisfies_cert_requirement(req: &CheckRequest, res: &EngineResult) -> bool {
     match (req.format, &res.verdict, &res.certificate) {
         (ModelFormat::Aiger | ModelFormat::Btor2, Verdict::Safe, Some(cert)) => {
             cert.is_externally_certifiable() && !matches!(cert, Certificate::Trace { .. })
-        }
-        (ModelFormat::Btor2, Verdict::Safe, None) => {
-            // Native BTOR2 liveness provers (`klive`, `rlive`) emit `Certificate::Trace`
-            // for UNSAFE lassos and prove SAFE liveness directly without l2s Certifaiger
-            // safety witnesses. Non-liveness BTOR2 engines (e.g. `polysec`, `split`,
-            // `phase`, `wkind`) MUST supply an externally checkable SAFE certificate
-            // under `require_cert`.
-            caps.kind == EngineKind::Liveness && caps.certifies
         }
         (
             ModelFormat::Aiger | ModelFormat::Btor2,
@@ -298,10 +290,6 @@ pub fn run_scheduled_with_pulse(
         .enumerate()
         .collect();
     eligible.sort_by_key(|(idx, s)| (s.delay, *idx));
-    let slot_caps: HashMap<usize, Capabilities> = eligible
-        .iter()
-        .map(|(slot, s)| (*slot, s.engine.capabilities()))
-        .collect();
 
     let pulse: Option<Mutex<PulseController>> = pulse_policy.map(|policy| {
         let mut ctrl = PulseController::new(policy);
@@ -558,10 +546,8 @@ pub fn run_scheduled_with_pulse(
                             } else {
                                 first_definitive = Some((res.engine.clone(), res.verdict.label()));
                             }
-                            let acceptable = !cfg.require_cert
-                                || slot_caps
-                                    .get(&slot)
-                                    .is_some_and(|caps| satisfies_cert_requirement(req, res, caps));
+                            let acceptable =
+                                !cfg.require_cert || satisfies_cert_requirement(req, res);
                             if out.winner.is_none() && acceptable {
                                 out.winner = Some(res.clone());
                                 pending.clear();

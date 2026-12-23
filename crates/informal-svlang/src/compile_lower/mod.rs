@@ -149,7 +149,7 @@ pub(crate) fn model_cancel(
         req.precondition_covers,
         req.witness_covers,
     );
-    let mut properties = rtl_properties(comp.trees(), &mut nl, &req.clocks, &prop_opts);
+    let mut properties = rtl_properties(comp.trees(), &mut nl, &prop_opts);
     if cancelled() {
         return Err(vec!["cancelled".into()]);
     }
@@ -164,22 +164,14 @@ pub(crate) fn model_cancel(
         );
     }
     if req.verify_initial_checks {
-        crate::ieee_extra::initial_time0_checks(comp, design, &mut nl, req).map_err(|e| vec![e])?;
+        crate::ieee_extra::initial_time0_checks(comp, design, &mut nl).map_err(|e| vec![e])?;
     }
     // The labelled immediate assertions are targets of the model too, under
     // their labels (the ones that cannot be listed were reported at compile).
     immediate_checks(comp.trees(), &nl, &mut properties);
     properties.extend(
-        properties::command_properties(
-            comp,
-            design,
-            &mut nl,
-            &req.clocks,
-            &req.properties,
-            &prop_opts,
-            cancel,
-        )
-        .map_err(|e| vec![e])?,
+        properties::command_properties(comp, design, &mut nl, &req.properties, &prop_opts, cancel)
+            .map_err(|e| vec![e])?,
     );
     if cancelled() {
         return Err(vec!["cancelled".into()]);
@@ -201,6 +193,9 @@ pub(crate) fn model_cancel(
         return Err(lost);
     }
     let mut options = btor2::Options::default();
+    // Never allow SVLANG_BTOR2_ZERO_INIT=1 in the ambient environment to silently
+    // zero-initialize non-resettable registers in formal models.
+    options.zero_init = false;
     options.trace_outputs = req.trace_outputs;
     options.trace_marker = TRACE_MARKER.into();
     options.name_prefix = "informal".into();

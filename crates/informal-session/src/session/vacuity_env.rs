@@ -241,7 +241,10 @@ impl Session {
                     _ => return None,
                 }
                 let sym = *w.get(3)?;
-                if sym.ends_with("_reset") && sym.starts_with("svlang") {
+                if sym == "informal_reset"
+                    || (sym.ends_with("_reset")
+                        && (sym.starts_with("informal") || sym.starts_with("svlang")))
+                {
                     return Some((i, "reset".to_string()));
                 }
                 assumes
@@ -423,6 +426,7 @@ impl Session {
         if env.fairness.is_empty() {
             return env;
         }
+        let mut unfair_model: Option<String> = None;
         env.verdict = match self.fair_trace(model) {
             Ok(true) => Fairness::Satisfiable,
             Err(reason) => Fairness::Unknown(reason),
@@ -435,13 +439,21 @@ impl Session {
                 // Undecided here: the contradiction is proven, its cause
                 // is not narrowed.
                 match self.fair_trace(&unfair) {
-                    Ok(false) => Fairness::VacuousConstraints,
+                    Ok(false) => {
+                        unfair_model = Some(unfair);
+                        Fairness::VacuousConstraints
+                    }
                     _ => Fairness::Vacuous,
                 }
             }
         };
         if narrow_set && env.verdict.vacuous() {
-            env.conflict_set = narrow(model, &owners, |m| self.fair_trace(m) == Ok(false));
+            env.conflict_set = if let Some(unfair) = unfair_model.as_deref() {
+                let unfair_owners = self.constraint_owners(unfair, false);
+                narrow(unfair, &unfair_owners, |m| self.fair_trace(m) == Ok(false))
+            } else {
+                narrow(model, &owners, |m| self.fair_trace(m) == Ok(false))
+            };
         }
         env
     }
@@ -549,10 +561,18 @@ fn narrow(
     conflicts: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     let mut names: Vec<&str> = Vec::new();
+    let mut has_reset = false;
     for (_, o) in owners {
+        if o == "reset" {
+            has_reset = true;
+            continue;
+        }
         if !names.contains(&o.as_str()) {
             names.push(o);
         }
+    }
+    if has_reset {
+        names.push("reset");
     }
     // One probe each; past this many, list them all rather than wait.
     if names.is_empty() || names.len() > 64 {

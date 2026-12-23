@@ -154,35 +154,62 @@ pub fn read_raw(bytes: &[u8]) -> Result<Aig> {
             g.raw_and(w[1], w[2]);
         }
     }
-    // Symbols: i<k> name, l<k> name (UTF-8 safe and bounds-checked).
+    // Symbols: i<k>, l<k>, o<k>, b<k>, c<k>, j<k>, f<k> name (UTF-8 safe and
+    // bounds-checked). Comment section starts only on a bare `"c"` line, NOT
+    // on `c<k> <name>` constraint symbols.
+    let mut out_names: Vec<Option<String>> = vec![None; no as usize];
+    let mut bad_names: Vec<Option<String>> = vec![None; nb as usize];
+    let mut constraint_names: Vec<Option<String>> = vec![None; nc as usize];
+    let mut justice_names: Vec<Option<String>> = vec![None; nj as usize];
+    let mut fairness_names: Vec<Option<String>> = vec![None; nf as usize];
     while let Ok(line) = r.line() {
-        if line.starts_with('c') {
+        let line = line.trim_end_matches('\r');
+        if line == "c" {
             break;
         }
         if let Some((tag, name)) = line.split_once(' ') {
             let mut chars = tag.chars();
             if let Some(kind) = chars.next() {
                 if let Ok(i) = chars.as_str().parse::<u32>() {
-                    let v = match kind {
-                        'i' if i < ni => Some(1 + i),
-                        'l' if i < nl => Some(first_latch + i),
-                        _ => None,
-                    };
-                    if let Some(v) = v {
-                        g.names.insert(v, name.to_string());
+                    let idx = i as usize;
+                    match kind {
+                        'i' if i < ni => {
+                            g.names.insert(1 + i, name.to_string());
+                        }
+                        'l' if i < nl => {
+                            g.names.insert(first_latch + i, name.to_string());
+                        }
+                        'o' if i < no => out_names[idx] = Some(name.to_string()),
+                        'b' if i < nb => bad_names[idx] = Some(name.to_string()),
+                        'c' if i < nc => constraint_names[idx] = Some(name.to_string()),
+                        'j' if i < nj => justice_names[idx] = Some(name.to_string()),
+                        'f' if i < nf => fairness_names[idx] = Some(name.to_string()),
+                        _ => {}
                     }
                 }
             }
         }
     }
-    g.bads = if bads.is_empty() && justice.is_empty() {
-        outs
-    } else {
-        bads
+    let trim_names = |v: Vec<Option<String>>| {
+        if v.iter().any(Option::is_some) {
+            v
+        } else {
+            Vec::new()
+        }
     };
+    let use_outs_as_bads = bads.is_empty() && justice.is_empty();
+    g.bads = if use_outs_as_bads { outs } else { bads };
+    g.bad_names = trim_names(if use_outs_as_bads {
+        out_names
+    } else {
+        bad_names
+    });
     g.constraints = cons;
+    g.constraint_names = trim_names(constraint_names);
     g.justice = justice;
+    g.justice_names = trim_names(justice_names);
     g.fairness = fairness;
+    g.fairness_names = trim_names(fairness_names);
     let maxv = g.num_vars();
     for l in g
         .bads
@@ -312,9 +339,45 @@ fn format_header(tag: &str, max_var: u32, g: &Aig) -> String {
     s
 }
 
-/// ASCII AIGER 1.9 text. Latches with an [`Init::Expr`] reset are written
-/// as uninitialized unless lowered first with [`lower_expr_inits`].
+fn append_prop_symbols(g: &Aig, out: &mut String) {
+    use std::fmt::Write;
+    for (idx, name) in g.bad_names.iter().enumerate().take(g.bads.len()) {
+        if let Some(name) = name {
+            let _ = writeln!(out, "b{idx} {name}");
+        }
+    }
+    for (idx, name) in g
+        .constraint_names
+        .iter()
+        .enumerate()
+        .take(g.constraints.len())
+    {
+        if let Some(name) = name {
+            let _ = writeln!(out, "c{idx} {name}");
+        }
+    }
+    for (idx, name) in g.justice_names.iter().enumerate().take(g.justice.len()) {
+        if let Some(name) = name {
+            let _ = writeln!(out, "j{idx} {name}");
+        }
+    }
+    for (idx, name) in g.fairness_names.iter().enumerate().take(g.fairness.len()) {
+        if let Some(name) = name {
+            let _ = writeln!(out, "f{idx} {name}");
+        }
+    }
+}
+
+/// ASCII AIGER 1.9 text. Any [`Init::Expr`] latch resets are automatically
+/// lowered via [`lower_expr_inits`] so initial-state semantics are preserved.
 pub fn write_ascii(g: &Aig) -> String {
+    let lowered;
+    let g = if g.latches.iter().any(|l| matches!(l.init, Init::Expr(_))) {
+        lowered = lower_expr_inits(g);
+        &lowered
+    } else {
+        g
+    };
     // Renumber: inputs, latches, ands.
     let mut map = vec![0u32; g.nodes.len()];
     let mut next = 1;
@@ -367,13 +430,21 @@ pub fn write_ascii(g: &Aig) -> String {
             s += &format!("{} {} {}\n", 2 * map[v], m(a), m(b));
         }
     }
+    append_prop_symbols(g, &mut s);
     s
 }
 
-/// Binary AIGER 1.9 (the format ABC and rIC3 read fastest). Latches with
-/// an [`Init::Expr`] reset are written as uninitialized unless lowered first
-/// with [`lower_expr_inits`].
+/// Binary AIGER 1.9 (the format ABC and rIC3 read fastest). Any [`Init::Expr`]
+/// latch resets are automatically lowered via [`lower_expr_inits`] so
+/// initial-state semantics are preserved.
 pub fn write_binary(g: &Aig) -> Vec<u8> {
+    let lowered;
+    let g = if g.latches.iter().any(|l| matches!(l.init, Init::Expr(_))) {
+        lowered = lower_expr_inits(g);
+        &lowered
+    } else {
+        g
+    };
     let mut map = vec![0u32; g.nodes.len()];
     let mut next = 1;
     for &i in &g.inputs {
@@ -430,6 +501,9 @@ pub fn write_binary(g: &Aig) -> Vec<u8> {
             varint(&mut out, hi - lo);
         }
     }
+    let mut syms = String::new();
+    append_prop_symbols(g, &mut syms);
+    out.extend(syms.bytes());
     out
 }
 

@@ -364,7 +364,8 @@ impl Engine for KLive {
             domain: EngineDomain::BitLevel,
             kind: EngineKind::Liveness,
             min_effort: Effort::Low,
-            certifies: true,
+            // Emits `Certificate::Trace` on `Unsafe`, but `Safe` returns `certificate: None`.
+            certifies: false,
             ..Default::default()
         }
     }

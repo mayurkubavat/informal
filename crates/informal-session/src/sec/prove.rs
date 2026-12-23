@@ -5,7 +5,7 @@ use super::miter_dual_rail::build_dual_rail_miter_btor2;
 use super::{
     find_input_line, find_state_line, is_internal_helper, is_x_input, sanitize_ident,
     state_sort_key, strip_top, tick_reset_for_clocks, top_ports, DualMiterInputs, DualTarget,
-    SecCheck, SecSetup, SecState, SecStatus, SecXMode, StateSortKey,
+    SecCheck, SecSetup, SecState, SecStatus, SecXMeta, SecXMode, StateSortKey,
 };
 use crate::app_runner::{run_app_target, AppRunOpts};
 use crate::miter::{parse_full_model, resolve_signal};
@@ -124,7 +124,9 @@ pub fn prove_sec(
     s.sec.imp_compiled = Some(Arc::clone(&imp_cd));
     let d_imp = informal_svlang::design_from_compiled(&imp_cd, &base_imp);
 
-    let checks = prove_sec_from_btor_timed(
+    let spec_meta = SecXMeta::from_lowered(&l_spec);
+    let imp_meta = SecXMeta::from_lowered(&l_imp);
+    let checks = prove_sec_from_btor_with_meta(
         s,
         &setup,
         &spec_top,
@@ -135,6 +137,8 @@ pub fn prove_sec(
         &l_imp.btor2,
         l_spec.half_cycle,
         l_imp.half_cycle,
+        Some(&spec_meta),
+        Some(&imp_meta),
         filter_name,
         timeout_override,
     )?;
@@ -155,7 +159,7 @@ pub(crate) fn prove_sec_from_btor(
     filter_name: Option<&str>,
     timeout_override: Option<Duration>,
 ) -> Result<Vec<SecCheck>, String> {
-    prove_sec_from_btor_timed(
+    prove_sec_from_btor_with_meta(
         s,
         setup,
         spec_top,
@@ -166,6 +170,8 @@ pub(crate) fn prove_sec_from_btor(
         imp_btor,
         false,
         false,
+        None,
+        None,
         filter_name,
         timeout_override,
     )
@@ -183,6 +189,41 @@ pub(super) fn prove_sec_from_btor_timed(
     imp_btor: &str,
     spec_half_cycle: bool,
     imp_half_cycle: bool,
+    filter_name: Option<&str>,
+    timeout_override: Option<Duration>,
+) -> Result<Vec<SecCheck>, String> {
+    prove_sec_from_btor_with_meta(
+        s,
+        setup,
+        spec_top,
+        imp_top,
+        d_spec,
+        d_imp,
+        spec_btor,
+        imp_btor,
+        spec_half_cycle,
+        imp_half_cycle,
+        None,
+        None,
+        filter_name,
+        timeout_override,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_sec_from_btor_with_meta(
+    s: &mut Session,
+    setup: &SecSetup,
+    spec_top: &str,
+    imp_top: &str,
+    d_spec: &informal_svlang::Design,
+    d_imp: &informal_svlang::Design,
+    spec_btor: &str,
+    imp_btor: &str,
+    spec_half_cycle: bool,
+    imp_half_cycle: bool,
+    spec_x_meta: Option<&SecXMeta>,
+    imp_x_meta: Option<&SecXMeta>,
     filter_name: Option<&str>,
     timeout_override: Option<Duration>,
 ) -> Result<Vec<SecCheck>, String> {
@@ -271,7 +312,7 @@ pub(super) fn prove_sec_from_btor_timed(
             continue;
         };
         let rel_s = strip_top(sym_s, Some(spec_top));
-        if is_internal_helper(rel_s) {
+        if is_internal_helper(rel_s) && !spec_x_meta.is_some_and(|xm| xm.is_uninit_x(sym_s)) {
             continue;
         }
         if let Some((iid, iw, _)) = find_state_line(&m_imp, imp_top, rel_s) {
@@ -365,17 +406,39 @@ pub(super) fn prove_sec_from_btor_timed(
                 }
                 (None, None) => {}
             }
-            if let (Some(&ns), Some(&ni)) = (spec_next.get(&sid), imp_next.get(&iid)) {
-                targets.push(DualTarget {
-                    name: format!("lec_reg_{}", sanitize_ident(rel)),
-                    kind: "lec_state",
-                    spec_sig: rel.clone(),
-                    imp_sig,
-                    spec_ref: ns,
-                    imp_ref: ni,
-                    width: w,
-                    latency: 0,
-                });
+            match (spec_next.get(&sid), imp_next.get(&iid)) {
+                (Some(&ns), Some(&ni)) => {
+                    targets.push(DualTarget {
+                        name: format!("lec_reg_{}", sanitize_ident(rel)),
+                        kind: "lec_state",
+                        spec_sig: rel.clone(),
+                        imp_sig,
+                        spec_ref: ns,
+                        imp_ref: ni,
+                        width: w,
+                        latency: 0,
+                    });
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    // Only one side defines a next-state transition: refuse to cut this
+                    // state as a shared free keypoint and record an explicit mismatch error.
+                    uncut_spec_states.insert(sid);
+                    init_mismatch_checks.push(SecCheck {
+                        name: format!("lec_reg_{}", sanitize_ident(rel)),
+                        kind: "lec_state".into(),
+                        spec_sig: rel.clone(),
+                        imp_sig,
+                        width: w,
+                        latency: 0,
+                        status: SecStatus::Error(format!(
+                            "keypoint `{rel}` defines a next-state transition on only one side"
+                        )),
+                        engine: None,
+                        ms: 0,
+                        trace: None,
+                    });
+                }
+                (None, None) => {}
             }
         }
         if !uncut_spec_states.is_empty() {
@@ -530,6 +593,8 @@ pub(super) fn prove_sec_from_btor_timed(
             imp_top,
             input_pairs: &input_pairs,
             state_pairs: &state_pairs,
+            spec_x_meta,
+            imp_x_meta,
             lec: setup.lec,
             skip_steps,
             spec_half_cycle,

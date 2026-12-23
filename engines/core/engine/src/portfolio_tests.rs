@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Capabilities, ModelFormat};
+use crate::{Capabilities, EngineKind, ModelFormat};
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
@@ -441,6 +441,17 @@ impl Engine for CertFake {
     }
 }
 
+fn run_cert(sched: &[ScheduledEngine], r: &CheckRequest) -> PortfolioOutcome {
+    run_scheduled(
+        sched,
+        r,
+        None,
+        None,
+        None,
+        ScheduleConfig::with_slots(4).with_require_cert(true),
+    )
+}
+
 #[test]
 fn require_cert_skips_uncertifiable_kind_and_waits_for_invariant() {
     let mut r = req();
@@ -465,14 +476,7 @@ fn require_cert_skips_uncertifiable_kind_and_waits_for_invariant() {
             certificate: Some(Certificate::Invariant { clauses: vec![] }),
         })),
     ];
-    let o = run_scheduled(
-        &sched,
-        &r,
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(4).with_require_cert(true),
-    );
+    let o = run_cert(&sched, &r);
     assert_eq!(verdict(&o), Verdict::Safe);
     assert_eq!(o.winner.as_ref().unwrap().engine, "slow-ic3-inv");
     assert!(o.conflicts.is_empty());
@@ -502,14 +506,7 @@ fn require_cert_accepts_stutter_k1_simple_path() {
             certificate: Some(Certificate::Invariant { clauses: vec![] }),
         })),
     ];
-    let o = run_scheduled(
-        &sched,
-        &r,
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(4).with_require_cert(true),
-    );
+    let o = run_cert(&sched, &r);
     assert_eq!(verdict(&o), Verdict::Safe);
     assert_eq!(o.winner.as_ref().unwrap().engine, "fast-kind-sp1");
     assert!(o.wall_ms < 1_000, "slow engine should be cancelled");
@@ -536,14 +533,7 @@ fn require_cert_btor2_waits_for_trace_on_unsafe() {
             }),
         })),
     ];
-    let o = run_scheduled(
-        &sched,
-        &req(),
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(4).with_require_cert(true),
-    );
+    let o = run_cert(&sched, &req());
     assert_eq!(verdict(&o), Verdict::Unsafe { depth: Some(2) });
     assert_eq!(o.winner.as_ref().unwrap().engine, "slow-with-trace");
 }
@@ -571,14 +561,7 @@ fn require_cert_flags_conflict_even_against_uncertifiable_run() {
             }),
         })),
     ];
-    let o = run_scheduled(
-        &sched,
-        &r,
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(4).with_require_cert(true),
-    );
+    let o = run_cert(&sched, &r);
     assert_eq!(o.conflicts.len(), 1);
     assert!(matches!(verdict(&o), Verdict::Unknown { .. }));
 }
@@ -607,14 +590,7 @@ fn require_cert_upgrades_bulky_kind_to_compact_invariant_within_grace_window() {
             certificate: Some(Certificate::Invariant { clauses: vec![] }),
         })),
     ];
-    let o = run_scheduled(
-        &sched,
-        &r,
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(4).with_require_cert(true),
-    );
+    let o = run_cert(&sched, &r);
     assert_eq!(verdict(&o), Verdict::Safe);
     assert_eq!(o.winner.as_ref().unwrap().engine, "compact-ic3");
 }
@@ -644,14 +620,7 @@ fn require_cert_keeps_bulky_kind_when_no_compact_invariant_arrives() {
             certificate: Some(Certificate::Invariant { clauses: vec![] }),
         })),
     ];
-    let o = run_scheduled(
-        &sched,
-        &r,
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(4).with_require_cert(true),
-    );
+    let o = run_cert(&sched, &r);
     assert_eq!(verdict(&o), Verdict::Safe);
     assert_eq!(o.winner.as_ref().unwrap().engine, "bulky-kind");
 }
@@ -744,21 +713,14 @@ fn require_cert_btor2_skips_uncertified_safe_and_waits_for_certificate() {
             certificate: Some(Certificate::Invariant { clauses: vec![] }),
         })),
     ];
-    let o = run_scheduled(
-        &sched,
-        &req(),
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(4).with_require_cert(true),
-    );
+    let o = run_cert(&sched, &req());
     assert_eq!(verdict(&o), Verdict::Safe);
     assert_eq!(o.winner.as_ref().unwrap().engine, "slow-with-inv");
     assert!(o.conflicts.is_empty());
 }
 
 #[test]
-fn require_cert_allows_btor2_liveness_safe_without_witness_but_blocks_on_aiger() {
+fn require_cert_rejects_uncertified_liveness_safe_on_both_btor2_and_aiger() {
     struct LiveFake {
         name: &'static str,
         format: ModelFormat,
@@ -788,46 +750,38 @@ fn require_cert_allows_btor2_liveness_safe_without_witness_but_blocks_on_aiger()
         }
     }
 
-    // On BTOR2, a certifying liveness engine proving Safe without a safety witness is accepted.
-    let sched_btor = vec![ScheduledEngine::immediate(Arc::new(LiveFake {
-        name: "live-btor",
-        format: ModelFormat::Btor2,
-    }))];
-    let o_btor = run_scheduled(
-        &sched_btor,
-        &req(),
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(2).with_require_cert(true),
-    );
-    assert_eq!(verdict(&o_btor), Verdict::Safe);
-    assert_eq!(o_btor.winner.as_ref().unwrap().engine, "live-btor");
+    // MC-5: Under `require_cert`, Safe with `certificate: None` must NEVER be accepted on
+    // BTOR2 or AIGER — even from a liveness engine — so sibling l2s+IC3 is not canceled
+    // before producing its Certifaiger witness.
+    for format in [ModelFormat::Btor2, ModelFormat::Aiger] {
+        let mut r = req();
+        r.format = format;
 
-    // On AIGER, require_cert still requires an externally checkable Certifaiger witness.
-    let mut r_aig = req();
-    r_aig.format = ModelFormat::Aiger;
-    let sched_aig = vec![
-        ScheduledEngine::immediate(Arc::new(LiveFake {
-            name: "live-aig-no-cert",
-            format: ModelFormat::Aiger,
-        })),
-        ScheduledEngine::immediate(Arc::new(CertFake {
-            name: "ic3-aig-with-cert",
-            format: ModelFormat::Aiger,
-            delay_ms: 40,
-            verdict: Verdict::Safe,
-            certificate: Some(Certificate::Invariant { clauses: vec![] }),
-        })),
-    ];
-    let o_aig = run_scheduled(
-        &sched_aig,
-        &r_aig,
-        None,
-        None,
-        None,
-        ScheduleConfig::with_slots(2).with_require_cert(true),
-    );
-    assert_eq!(verdict(&o_aig), Verdict::Safe);
-    assert_eq!(o_aig.winner.as_ref().unwrap().engine, "ic3-aig-with-cert");
+        // Alone: uncertified Safe yields no winner under require_cert.
+        let solo = vec![ScheduledEngine::immediate(Arc::new(LiveFake {
+            name: "live-no-cert",
+            format,
+        }))];
+        let o_solo = run_cert(&solo, &r);
+        assert!(o_solo.winner.is_none(), "expected no winner for {format:?}");
+        assert!(matches!(verdict(&o_solo), Verdict::Unknown { .. }));
+
+        // With a sibling prover that emits an invariant certificate: sibling wins.
+        let pair = vec![
+            ScheduledEngine::immediate(Arc::new(LiveFake {
+                name: "live-no-cert",
+                format,
+            })),
+            ScheduledEngine::immediate(Arc::new(CertFake {
+                name: "ic3-with-cert",
+                format,
+                delay_ms: 40,
+                verdict: Verdict::Safe,
+                certificate: Some(Certificate::Invariant { clauses: vec![] }),
+            })),
+        ];
+        let o_pair = run_cert(&pair, &r);
+        assert_eq!(verdict(&o_pair), Verdict::Safe);
+        assert_eq!(o_pair.winner.as_ref().unwrap().engine, "ic3-with-cert");
+    }
 }

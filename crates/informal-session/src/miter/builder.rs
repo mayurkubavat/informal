@@ -128,9 +128,10 @@ pub fn build_miter_btor2(m: &Model, spec: &MiterSpec) -> Result<String, String> 
                     used_syms.insert(s1_name);
                     raw_map1.insert(l.id, id1);
 
-                    let is_bv = matches!(m.sort(orig_srt), Some(Sort::BitVec(_)));
+                    let is_tieable =
+                        matches!(m.sort(orig_srt), Some(Sort::BitVec(_) | Sort::Array { .. }));
                     let has_init = initialized_states.contains(&l.id);
-                    if is_bv
+                    if is_tieable
                         && !has_init
                         && (!spec.uninit_states_diverge || spec.tied_uninit_states.contains(&l.id))
                     {

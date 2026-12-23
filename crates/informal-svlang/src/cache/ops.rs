@@ -10,7 +10,7 @@ use super::{
     LowerKey,
 };
 use crate::compile_lower::{property_options, ModelTiming};
-use crate::types::{Design, Diagnostic, Instance, Lowered, Request};
+use crate::types::{Btor2XSource, Btor2XSources, Design, Diagnostic, Instance, Lowered, Request};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -156,18 +156,13 @@ pub fn design_from_compiled(compiled: &CompiledDesign, req: &Request) -> Design 
                 let mut nl = nl_ref.clone();
                 stats = Some(crate::design_stats(&nl));
                 let prop_opts = property_options(0, &[], false, false);
-                properties = crate::rtl_properties(
-                    compiled.compilation.trees(),
-                    &mut nl,
-                    &req.clocks,
-                    &prop_opts,
-                );
+                properties =
+                    crate::rtl_properties(compiled.compilation.trees(), &mut nl, &prop_opts);
                 if req.verify_initial_checks {
                     let _ = crate::ieee_extra::initial_time0_checks(
                         &compiled.compilation,
                         &compiled.elaborated.design,
                         &mut nl,
-                        req,
                     );
                 }
                 crate::immediate_checks(compiled.compilation.trees(), &nl, &mut properties);
@@ -346,6 +341,21 @@ pub fn lower_from_compiled_cancel(
                     ));
                 }
             }
+            let map_xs = |xs: Vec<svlang::btor2::Btor2XSource>| -> Vec<Btor2XSource> {
+                xs.into_iter()
+                    .map(|s| Btor2XSource {
+                        node: s.node,
+                        symbol: s.symbol,
+                        width: s.width,
+                    })
+                    .collect()
+            };
+            let x_sources = Btor2XSources {
+                uninit_states: map_xs(m.x_sources.uninit_states),
+                x_const_inputs: map_xs(m.x_sources.x_const_inputs),
+                undriven_inputs: map_xs(m.x_sources.undriven_inputs),
+            };
+            let anyconst_states = map_xs(m.anyconst_states);
             Lowered {
                 ok: true,
                 errors: Vec::new(),
@@ -353,6 +363,8 @@ pub fn lower_from_compiled_cancel(
                 btor2: m.btor2,
                 properties,
                 half_cycle: m.steps_per_cycle > 1,
+                x_sources,
+                anyconst_states,
             }
         }
         Err(errors) => fail(errors),

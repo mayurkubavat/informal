@@ -167,7 +167,11 @@ impl Session {
         witness: Option<&str>,
         depth: Option<u32>,
     ) -> Result<(String, usize, Option<informal_engine::Certificate>), Option<String>> {
-        let clock = self.clocks.first().map_or("clk", |c| c.signal.as_str());
+        let clocks: Vec<&str> = if self.clocks.is_empty() {
+            vec!["clk"]
+        } else {
+            self.clocks.iter().map(|c| c.signal.as_str()).collect()
+        };
         // Replay on the copy with named combinational nets when there is one.
         let with_nets = trace_model(model);
         let replay = if with_nets.is_file() {
@@ -176,7 +180,7 @@ impl Session {
             model
         };
         let from_winner = witness.and_then(trace::parse_witness).and_then(|w| {
-            match trace::replay_witness(replay, &w, name, clock) {
+            match trace::replay_witness_multi(replay, &w, name, &clocks) {
                 Ok(data) => Some((data, w.depth, None)),
                 Err(e) => {
                     self.log(&format!("{name}: the engine's witness does not replay ({e:#}); re-running BMC for the trace"));
@@ -197,7 +201,7 @@ impl Session {
                     Ok(pair) => pair,
                     Err(e) => return Err(Some(format!("{e:#}"))),
                 };
-                match trace::replay_witness(replay, &w, name, clock) {
+                match trace::replay_witness_multi(replay, &w, name, &clocks) {
                     Ok(data) => (data, w.depth, cert),
                     Err(e) => return Err(Some(format!("{e:#}"))),
                 }
@@ -223,15 +227,16 @@ impl Session {
     }
 
     /// A witness and verified trace certificate from informal-bmc on `model`,
-    /// searching up to `depth` (64 frames when the winner did not say), within
-    /// 30 s or the prove time limit if shorter.
+    /// searching up to `depth` (unbounded within timeout when the winner did not
+    /// say, unless `max_trace_length` is set), within 30 s or the prove time
+    /// limit if shorter.
     fn trace_bmc(
         &self,
         model: &Path,
         depth: Option<u32>,
     ) -> anyhow::Result<(trace::Witness, Option<informal_engine::Certificate>)> {
         let bmc = informal_bmc::Bmc {
-            max_depth: Some(depth.unwrap_or(64) as usize),
+            max_depth: depth.or(self.max_trace_length).map(|d| d as usize),
             step: 1,
         };
         let req = CheckRequest::new(
@@ -286,10 +291,17 @@ impl Session {
                 Status::Proven { engine, ms } | Status::Unreachable { engine, ms } => {
                     (engine.clone(), format!("{:.2} s", *ms as f64 / 1000.0))
                 }
-                Status::BoundedProven { engine, bound, ms } => (
-                    engine.clone(),
-                    format!("bound {bound} in {:.2} s", *ms as f64 / 1000.0),
-                ),
+                Status::BoundedProven { engine, bound, ms } => {
+                    let lbl = if self.is_liveness_prop(p) {
+                        "lasso step bound"
+                    } else {
+                        "bound"
+                    };
+                    (
+                        engine.clone(),
+                        format!("{lbl} {bound} in {:.2} s", *ms as f64 / 1000.0),
+                    )
+                }
                 Status::Cex { engine, depth, ms } | Status::Covered { engine, depth, ms } => (
                     engine.clone(),
                     format!(
@@ -329,6 +341,27 @@ impl Session {
             ]);
         }
         rows
+    }
+
+    /// True when `p` is a liveness property (`s_eventually`, `s_until`, `strong(...)`).
+    fn is_liveness_prop(&self, p: &Property) -> bool {
+        let orig = p.copy_of.as_deref().unwrap_or(&p.name);
+        if self
+            .elab
+            .as_ref()
+            .is_some_and(|d| d.properties.iter().any(|f| f.name == orig && f.liveness))
+        {
+            return true;
+        }
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+        ["s_eventually", "s_until", "s_until_with", "strong"]
+            .iter()
+            .any(|word| {
+                p.expr.match_indices(word).any(|(i, _)| {
+                    !p.expr[..i].chars().next_back().is_some_and(ident)
+                        && !p.expr[i + word.len()..].chars().next().is_some_and(ident)
+                })
+            })
     }
 
     /// A JasperGold-style summary table.

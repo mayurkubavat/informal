@@ -315,32 +315,33 @@ pub fn from_btor2_raw(m: &Model) -> Result<Aig> {
                 }
                 bits
             }
-            Op::Init => {
+            Op::Init | Op::Next => {
                 let sid = state_target(m, l)?;
                 let s = f
                     .get(&sid)
                     .ok_or_else(|| anyhow!("line {}: unknown state {sid}", l.id))?
                     .clone();
                 let v = bb.get(&f, &g, l.args[1])?;
-                for (b, x) in s.iter().zip(v) {
-                    let init = match x {
-                        FALSE => Init::Zero,
-                        TRUE => Init::One,
-                        e => Init::Expr(e),
-                    };
-                    g.set_init(*b, init);
+                if s.len() != v.len() || l.sort.is_some() && bb.width(l)? as usize != s.len() {
+                    bail!(
+                        "line {}: {} width mismatch (state {}, value {})",
+                        l.id,
+                        l.op.name(),
+                        s.len(),
+                        v.len()
+                    );
                 }
-                continue;
-            }
-            Op::Next => {
-                let sid = state_target(m, l)?;
-                let s = f
-                    .get(&sid)
-                    .ok_or_else(|| anyhow!("line {}: unknown state {sid}", l.id))?
-                    .clone();
-                let v = bb.get(&f, &g, l.args[1])?;
                 for (b, x) in s.iter().zip(v) {
-                    g.set_next(*b, x);
+                    if l.op == Op::Init {
+                        let init = match x {
+                            FALSE => Init::Zero,
+                            TRUE => Init::One,
+                            e => Init::Expr(e),
+                        };
+                        g.set_init(*b, init);
+                    } else {
+                        g.set_next(*b, x);
+                    }
                 }
                 continue;
             }
@@ -379,8 +380,8 @@ pub fn from_btor2_raw(m: &Model) -> Result<Aig> {
         f.insert(l.id, w);
     }
     // A state with no `next` keeps a free value every cycle: model it as a
-    // latch fed by a fresh input.
-    let missing: Vec<Lit> = {
+    // latch fed by a named fresh input so named witnesses and replay preserve it.
+    let missing: Vec<(Lit, String)> = {
         let mut has: HashSet<u32> = HashSet::new();
         for l in m.with_op(Op::Next) {
             if !array_tainted.contains(&l.id) {
@@ -389,11 +390,24 @@ pub fn from_btor2_raw(m: &Model) -> Result<Aig> {
         }
         m.with_op(Op::State)
             .filter(|l| !array_tainted.contains(&l.id) && !has.contains(&l.id))
-            .flat_map(|l| f[&l.id].clone())
+            .flat_map(|l| {
+                let sym = l.symbol.clone().unwrap_or_else(|| format!("s{}", l.id));
+                let bits = &f[&l.id];
+                let w = bits.len();
+                bits.iter().enumerate().map(move |(bit, &b)| {
+                    let name = if w == 1 {
+                        format!("{sym}$next_free")
+                    } else {
+                        format!("{sym}[{bit}]$next_free")
+                    };
+                    (b, name)
+                })
+            })
             .collect()
     };
-    for b in missing {
+    for (b, name) in missing {
         let i = g.input();
+        g.names.insert(i >> 1, name);
         g.set_next(b, i);
     }
     Ok(g)
@@ -420,6 +434,9 @@ impl Blaster<'_> {
 
     fn encode(&self, g: &mut Aig, f: &HashMap<u32, Word>, l: &Line) -> Result<Word> {
         let w = self.width(l)? as usize;
+        if w == 0 {
+            bail!("line {}: zero-width bit-vector sort", l.id);
+        }
         let arg = |i: usize| -> Result<Word> { self.get(f, g, l.args[i]) };
         let num = |i: usize| -> Result<usize> {
             l.nums
@@ -427,40 +444,70 @@ impl Blaster<'_> {
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| anyhow!("line {}: bad number", l.id))
         };
-        let a = if !l.args.is_empty() {
-            Some(arg(0)?)
-        } else {
-            None
+        let a = (!l.args.is_empty()).then(|| arg(0)).transpose()?;
+        let b = (l.args.len() > 1).then(|| arg(1)).transpose()?;
+        let c = (l.args.len() > 2).then(|| arg(2)).transpose()?;
+        fn req(opt: Option<&Word>, id: u32, idx: usize) -> Result<&Word> {
+            opt.ok_or_else(|| anyhow!("line {id}: missing operand {idx}"))
+        }
+        let un = || -> Result<&Word> {
+            let x = req(a.as_ref(), l.id, 1)?;
+            if x.len() != w {
+                bail!("line {}: {} width mismatch", l.id, l.op.name());
+            }
+            Ok(x)
         };
-        let b = if l.args.len() > 1 {
-            Some(arg(1)?)
-        } else {
-            None
+        let red = || -> Result<&Word> {
+            if w != 1 {
+                bail!("line {}: {} sort width must be 1", l.id, l.op.name());
+            }
+            req(a.as_ref(), l.id, 1)
         };
-        let c = if l.args.len() > 2 {
-            Some(arg(2)?)
-        } else {
-            None
+        let eq_pair = |exp: Option<usize>| -> Result<(&Word, &Word)> {
+            let (x, y) = (req(a.as_ref(), l.id, 1)?, req(b.as_ref(), l.id, 2)?);
+            if x.len() != y.len() || exp.is_some_and(|e| x.len() != e) {
+                bail!("line {}: {} width mismatch", l.id, l.op.name());
+            }
+            Ok((x, y))
         };
-        let (a_, b_) = (a.as_ref(), b.as_ref());
-        let a1 = || a_.unwrap();
-        let b1 = || b_.unwrap();
-        let bit = |x: Lit1| vec![x];
-        type Lit1 = Lit;
+        let bin = |g: &mut Aig, op: fn(&mut Aig, &Word, &Word) -> Word| -> Result<Word> {
+            let (x, y) = eq_pair(Some(w))?;
+            Ok(op(g, x, y))
+        };
+        let zip_op = |g: &mut Aig, op: fn(&mut Aig, Lit, Lit) -> Lit| -> Result<Word> {
+            let (x, y) = eq_pair(Some(w))?;
+            Ok(g.zip(x, y, op))
+        };
+        let cmp_raw = || -> Result<(&Word, &Word)> {
+            if w != 1 {
+                bail!("line {}: {} sort width must be 1", l.id, l.op.name());
+            }
+            eq_pair(None)
+        };
+        let cmp = |g: &mut Aig, op: fn(&mut Aig, &Word, &Word) -> Lit| -> Result<Word> {
+            let (x, y) = cmp_raw()?;
+            Ok(vec![op(g, x, y)])
+        };
+        let bit = |x: Lit| vec![x];
+        let num0 = || {
+            l.nums
+                .first()
+                .ok_or_else(|| anyhow!("line {}: missing constant", l.id))
+        };
         Ok(match l.op {
             Op::Zero => g.konst((0..w).map(|_| false)),
             Op::One => g.konst((0..w).map(|i| i == 0)),
             Op::Ones => g.konst((0..w).map(|_| true)),
             Op::Const => {
-                let s = &l.nums[0];
+                let s = num0()?;
                 g.konst(
                     (0..w).map(|i| s.as_bytes().get(s.len().wrapping_sub(1 + i)) == Some(&b'1')),
                 )
             }
-            Op::Constd => g.konst(decimal_bits(&l.nums[0], w)?),
-            Op::Consth => g.konst(hex_bits(&l.nums[0], w)?),
+            Op::Constd => g.konst(decimal_bits(num0()?, w)?),
+            Op::Consth => g.konst(hex_bits(num0()?, w)?),
             Op::Sext | Op::Uext => {
-                let mut v = a1().clone();
+                let mut v = req(a.as_ref(), l.id, 1)?.clone();
                 if w < v.len() {
                     bail!(
                         "line {}: {} target width {w} is smaller than operand width {}",
@@ -480,124 +527,125 @@ impl Blaster<'_> {
             }
             Op::Slice => {
                 let (hi, lo) = (num(0)?, num(1)?);
-                let x = a1();
+                let x = req(a.as_ref(), l.id, 1)?;
                 if lo > hi || hi >= x.len() {
                     bail!(
                         "slice [{hi}:{lo}] out of range for a {}-bit operand",
                         x.len()
                     );
                 }
+                if hi - lo + 1 != w {
+                    bail!("line {}: slice [{hi}:{lo}] width != sort width {w}", l.id);
+                }
                 x[lo..=hi].to_vec()
             }
-            Op::Not => g.not_w(a1()),
-            Op::Inc => {
-                let one = g.konst((0..w).map(|i| i == 0));
-                g.add(a1(), &one)
-            }
-            Op::Dec => {
-                let one = g.konst((0..w).map(|i| i == 0));
-                g.sub_c(a1(), &one).0
-            }
-            Op::Neg => g.neg(a1()),
-            Op::Redand => bit(g.and_all(a1())),
-            Op::Redor => bit(g.or_all(a1())),
-            Op::Redxor => bit(a1().iter().fold(FALSE, |acc, &x| g.xor(acc, x))),
-            Op::Iff | Op::Xnor => g.zip(a1(), b1(), |g, x, y| neg(g.xor(x, y))),
-            Op::Implies => g.zip(a1(), b1(), |g, x, y| g.or(neg(x), y)),
-            Op::Eq => bit(g.eq_w(a1(), b1())),
-            Op::Neq => bit(neg(g.eq_w(a1(), b1()))),
-            Op::Ult => bit(g.ult(a1(), b1())),
-            Op::Ulte => bit(neg(g.ult(b1(), a1()))),
-            Op::Ugt => bit(g.ult(b1(), a1())),
-            Op::Ugte => bit(neg(g.ult(a1(), b1()))),
-            Op::Slt => bit(g.slt(a1(), b1())),
-            Op::Slte => bit(neg(g.slt(b1(), a1()))),
-            Op::Sgt => bit(g.slt(b1(), a1())),
-            Op::Sgte => bit(neg(g.slt(a1(), b1()))),
-            Op::And => g.zip(a1(), b1(), Aig::and),
-            Op::Nand => g.zip(a1(), b1(), |g, x, y| neg(g.and(x, y))),
-            Op::Or => g.zip(a1(), b1(), Aig::or),
-            Op::Nor => g.zip(a1(), b1(), |g, x, y| neg(g.or(x, y))),
-            Op::Xor => g.zip(a1(), b1(), Aig::xor),
-            Op::Add => g.add(a1(), b1()),
-            Op::Sub => g.sub_c(a1(), b1()).0,
-            Op::Mul => g.mul(a1(), b1()),
-            Op::Udiv => g.udivrem(a1(), b1()).0,
-            Op::Urem => g.udivrem(a1(), b1()).1,
-            Op::Sdiv => g.sdiv(a1(), b1()),
-            Op::Srem => g.srem(a1(), b1()),
-            Op::Smod => g.smod(a1(), b1()),
-            Op::Sll => g.shift(a1(), b1(), true, FALSE),
-            Op::Srl => g.shift(a1(), b1(), false, FALSE),
-            Op::Sra => {
-                let s = *a1().last().unwrap();
-                g.shift(a1(), b1(), false, s)
-            }
-            Op::Rol => g.rotate(a1(), b1(), true),
-            Op::Ror => g.rotate(a1(), b1(), false),
+            Op::Not => g.not_w(un()?),
+            Op::Inc => g.add(un()?, &g.konst((0..w).map(|i| i == 0))),
+            Op::Dec => g.sub_c(un()?, &g.konst((0..w).map(|i| i == 0))).0,
+            Op::Neg => g.neg(un()?),
+            Op::Redand => bit(g.and_all(red()?)),
+            Op::Redor => bit(g.or_all(red()?)),
+            Op::Redxor => bit(red()?.iter().fold(FALSE, |acc, &x| g.xor(acc, x))),
+            Op::Iff | Op::Xnor => zip_op(g, |g, x, y| neg(g.xor(x, y)))?,
+            Op::Implies => zip_op(g, |g, x, y| g.or(neg(x), y))?,
+            Op::Eq => cmp(g, Aig::eq_w)?,
+            Op::Neq => cmp(g, |g, x, y| neg(g.eq_w(x, y)))?,
+            Op::Ult => cmp(g, Aig::ult)?,
+            Op::Ulte => cmp(g, |g, x, y| neg(g.ult(y, x)))?,
+            Op::Ugt => cmp(g, |g, x, y| g.ult(y, x))?,
+            Op::Ugte => cmp(g, |g, x, y| neg(g.ult(x, y)))?,
+            Op::Slt => cmp(g, Aig::slt)?,
+            Op::Slte => cmp(g, |g, x, y| neg(g.slt(y, x)))?,
+            Op::Sgt => cmp(g, |g, x, y| g.slt(y, x))?,
+            Op::Sgte => cmp(g, |g, x, y| neg(g.slt(x, y)))?,
+            Op::And => zip_op(g, Aig::and)?,
+            Op::Nand => zip_op(g, |g, x, y| neg(g.and(x, y)))?,
+            Op::Or => zip_op(g, Aig::or)?,
+            Op::Nor => zip_op(g, |g, x, y| neg(g.or(x, y)))?,
+            Op::Xor => zip_op(g, Aig::xor)?,
+            Op::Add => bin(g, Aig::add)?,
+            Op::Sub => bin(g, |g, x, y| g.sub_c(x, y).0)?,
+            Op::Mul => bin(g, Aig::mul)?,
+            Op::Udiv => bin(g, |g, x, y| g.udivrem(x, y).0)?,
+            Op::Urem => bin(g, |g, x, y| g.udivrem(x, y).1)?,
+            Op::Sdiv => bin(g, Aig::sdiv)?,
+            Op::Srem => bin(g, Aig::srem)?,
+            Op::Smod => bin(g, Aig::smod)?,
+            Op::Sll => bin(g, |g, x, y| g.shift(x, y, true, FALSE))?,
+            Op::Srl => bin(g, |g, x, y| g.shift(x, y, false, FALSE))?,
+            Op::Sra => bin(g, |g, x, y| g.shift(x, y, false, *x.last().unwrap()))?,
+            Op::Rol => bin(g, |g, x, y| g.rotate(x, y, true))?,
+            Op::Ror => bin(g, |g, x, y| g.rotate(x, y, false))?,
             Op::Concat => {
-                // `concat a b`: a is the high part.
-                let mut v = b1().clone();
-                v.extend_from_slice(a1());
+                let (x, y) = (req(a.as_ref(), l.id, 1)?, req(b.as_ref(), l.id, 2)?);
+                if x.len() + y.len() != w {
+                    bail!("line {}: concat width mismatch", l.id);
+                }
+                let mut v = y.clone();
+                v.extend_from_slice(x);
                 v
             }
             Op::Ite => {
-                let c = c.as_ref().unwrap();
-                g.ite_w(a1()[0], b1(), c)
-            }
-            Op::Uaddo => bit(g.add_c(a1(), b1(), FALSE).1),
-            Op::Saddo => {
-                let s = g.add(a1(), b1());
-                let (sa, sb, ss) = (
-                    *a1().last().unwrap(),
-                    *b1().last().unwrap(),
-                    *s.last().unwrap(),
+                let (cond, t, e) = (
+                    req(a.as_ref(), l.id, 1)?,
+                    req(b.as_ref(), l.id, 2)?,
+                    req(c.as_ref(), l.id, 3)?,
                 );
+                if cond.len() != 1 || t.len() != w || e.len() != w {
+                    bail!("line {}: ite width mismatch", l.id);
+                }
+                g.ite_w(cond[0], t, e)
+            }
+            Op::Uaddo => cmp(g, |g, x, y| g.add_c(x, y, FALSE).1)?,
+            Op::Saddo => {
+                let (x, y) = cmp_raw()?;
+                let s = g.add(x, y);
+                let (sa, sb, ss) = (*x.last().unwrap(), *y.last().unwrap(), *s.last().unwrap());
                 let same = neg(g.xor(sa, sb));
                 let flip = g.xor(ss, sa);
                 bit(g.and(same, flip))
             }
-            Op::Usubo => bit(g.ult(a1(), b1())),
+            Op::Usubo => cmp(g, Aig::ult)?,
             Op::Ssubo => {
-                let s = g.sub_c(a1(), b1()).0;
-                let (sa, sb, ss) = (
-                    *a1().last().unwrap(),
-                    *b1().last().unwrap(),
-                    *s.last().unwrap(),
-                );
+                let (x, y) = cmp_raw()?;
+                let s = g.sub_c(x, y).0;
+                let (sa, sb, ss) = (*x.last().unwrap(), *y.last().unwrap(), *s.last().unwrap());
                 let differ = g.xor(sa, sb);
                 let flip = g.xor(ss, sa);
                 bit(g.and(differ, flip))
             }
             Op::Umulo => {
-                let n = a1().len();
-                let mut x = a1().clone();
-                let mut y = b1().clone();
+                let (xa, yb) = cmp_raw()?;
+                let n = xa.len();
+                let (mut x, mut y) = (xa.clone(), yb.clone());
                 x.resize(2 * n, FALSE);
                 y.resize(2 * n, FALSE);
                 let p = g.mul(&x, &y);
                 bit(g.or_all(&p[n..]))
             }
             Op::Smulo => {
-                let n = a1().len();
-                let (sa, sb) = (*a1().last().unwrap(), *b1().last().unwrap());
-                let mut x = a1().clone();
-                let mut y = b1().clone();
+                let (xa, yb) = cmp_raw()?;
+                let n = xa.len();
+                let (sa, sb) = (*xa.last().unwrap(), *yb.last().unwrap());
+                let (mut x, mut y) = (xa.clone(), yb.clone());
                 x.resize(2 * n, sa);
                 y.resize(2 * n, sb);
                 let p = g.mul(&x, &y);
-                // Overflow unless bits n-1 .. 2n-1 all equal.
                 let top = p[n - 1];
                 let diffs: Vec<_> = p[n..].iter().map(|&q| g.xor(q, top)).collect();
                 bit(g.or_all(&diffs))
             }
-            Op::Udivo => bit(FALSE),
+            Op::Udivo => {
+                let _ = cmp_raw()?;
+                bit(FALSE)
+            }
             Op::Sdivo => {
-                let n = a1().len();
+                let (xa, yb) = cmp_raw()?;
+                let n = xa.len();
                 let min = g.konst((0..n).map(|i| i == n - 1));
                 let ones = g.konst((0..n).map(|_| true));
-                let x = g.eq_w(a1(), &min);
-                let y = g.eq_w(b1(), &ones);
+                let x = g.eq_w(xa, &min);
+                let y = g.eq_w(yb, &ones);
                 bit(g.and(x, y))
             }
             Op::Read | Op::Write => bail!("arrays are not supported by this engine yet"),

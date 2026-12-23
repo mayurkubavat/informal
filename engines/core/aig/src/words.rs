@@ -22,16 +22,19 @@ impl Aig {
 
     /// Apply a binary gate builder `f` bitwise across equal-width words `a` and `b`.
     pub fn zip(&mut self, a: &Word, b: &Word, f: fn(&mut Aig, Lit, Lit) -> Lit) -> Word {
+        assert_eq!(a.len(), b.len(), "Aig::zip width mismatch");
         a.iter().zip(b).map(|(&x, &y)| f(self, x, y)).collect()
     }
 
     /// Bitwise multiplexer (`if c { a } else { b }`) over two words.
     pub fn ite_w(&mut self, c: Lit, a: &Word, b: &Word) -> Word {
+        assert_eq!(a.len(), b.len(), "Aig::ite_w width mismatch");
         a.iter().zip(b).map(|(&x, &y)| self.ite(c, x, y)).collect()
     }
 
     /// Bitwise equality predicate (`a == b`), returning a 1-bit literal.
     pub fn eq_w(&mut self, a: &Word, b: &Word) -> Lit {
+        assert_eq!(a.len(), b.len(), "Aig::eq_w width mismatch");
         let bits: Vec<Lit> = a
             .iter()
             .zip(b)
@@ -42,6 +45,7 @@ impl Aig {
 
     /// Sum and carry out.
     pub fn add_c(&mut self, a: &Word, b: &Word, mut carry: Lit) -> (Word, Lit) {
+        assert_eq!(a.len(), b.len(), "Aig::add_c width mismatch");
         let mut out = Vec::with_capacity(a.len());
         for (&x, &y) in a.iter().zip(b) {
             let p = self.xor(x, y);
@@ -87,6 +91,7 @@ impl Aig {
 
     /// Modular bit-vector multiplication (`a * b`).
     pub fn mul(&mut self, a: &Word, b: &Word) -> Word {
+        assert_eq!(a.len(), b.len(), "Aig::mul width mismatch");
         let w = a.len();
         let mut acc = self.konst((0..w).map(|_| false));
         for (i, &bi) in b.iter().enumerate() {
@@ -102,6 +107,7 @@ impl Aig {
     /// Restoring division: quotient and remainder. Division by zero gives
     /// all-ones and the dividend, as Btor2 (SMT-LIB) defines.
     pub fn udivrem(&mut self, a: &Word, b: &Word) -> (Word, Word) {
+        assert_eq!(a.len(), b.len(), "Aig::udivrem width mismatch");
         let w = a.len();
         let mut b1 = b.clone();
         b1.push(FALSE);

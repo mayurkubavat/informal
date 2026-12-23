@@ -576,7 +576,8 @@ impl Engine for RLive {
             domain: EngineDomain::BitLevel,
             kind: EngineKind::Liveness,
             min_effort: Effort::Standard,
-            certifies: true,
+            // Emits `Certificate::Trace` on `Unsafe`, but `Safe` returns `certificate: None`.
+            certifies: false,
             ..Default::default()
         }
     }

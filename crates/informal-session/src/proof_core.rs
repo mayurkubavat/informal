@@ -15,7 +15,7 @@
 //!      engine prioritized at the front of Wave 0.
 //! 2. The tight state and input support of `(target + needed_assumptions)`.
 
-use crate::session::{drop_assumptions, only_target, Session, Status};
+use crate::session::{drop_assumptions, only_target, target_name, Kind, Session, Status};
 use informal_aig::{var, Aig, Lit};
 use informal_bmc::certify;
 use informal_engine::portfolio::ScheduledEngine;
@@ -52,30 +52,25 @@ fn cone_from_roots(
     state_deps: &HashMap<u32, Vec<u32>>,
 ) -> (Vec<String>, Vec<String>, HashSet<u32>) {
     let mut todo: Vec<u32> = roots.to_vec();
-    let mut seen: HashSet<u32> = HashSet::new();
-    let mut states = Vec::new();
-    let mut inputs = Vec::new();
+    let (mut seen, mut states, mut inputs) = (HashSet::new(), Vec::new(), Vec::new());
     while let Some(id) = todo.pop() {
         if !seen.insert(id) {
             continue;
         }
         let Some(l) = m.line(id) else { continue };
+        let push_sym = |dst: &mut Vec<String>, sym: &Option<String>| {
+            if let Some(s) = sym.as_deref() {
+                if !s.starts_with("informal_") && !dst.iter().any(|x| x == s) {
+                    dst.push(s.to_string());
+                }
+            }
+        };
         match l.op {
             Op::State => {
-                if let Some(sym) = &l.symbol {
-                    if !sym.starts_with("informal_") && !states.contains(sym) {
-                        states.push(sym.clone());
-                    }
-                }
+                push_sym(&mut states, &l.symbol);
                 todo.extend(state_deps.get(&id).into_iter().flatten().copied());
             }
-            Op::Input => {
-                if let Some(sym) = &l.symbol {
-                    if !sym.starts_with("informal_") && !inputs.contains(sym) {
-                        inputs.push(sym.clone());
-                    }
-                }
-            }
+            Op::Input => push_sym(&mut inputs, &l.symbol),
             _ => todo.extend(l.args.iter().map(|a| a.unsigned_abs() as u32)),
         }
     }
@@ -106,10 +101,7 @@ fn build_latch_map(orig: &Aig, trial: &Aig) -> Option<HashMap<u32, Lit>> {
 }
 
 fn remap_latch_lit(l: Lit, latch_map: &HashMap<u32, Lit>, allow_ok: bool) -> Option<Lit> {
-    if allow_ok && (l | 1 == certify::OK | 1) {
-        return Some(l);
-    }
-    if var(l) == 0 {
+    if var(l) == 0 || (allow_ok && (l | 1 == certify::OK | 1)) {
         return Some(l);
     }
     latch_map.get(&var(l)).map(|&tl| tl ^ (l & 1))
@@ -138,14 +130,8 @@ fn remap_circuit_lit(
     latch_map: &HashMap<u32, Lit>,
     allow_ok: bool,
 ) -> Option<Lit> {
-    if allow_ok && (l | 1 == certify::OK | 1) {
-        return Some(l);
-    }
-    if var(l) == 0 {
-        return Some(l);
-    }
-    if let Some(&tl) = latch_map.get(&var(l)) {
-        return Some(tl ^ (l & 1));
+    if let Some(mapped) = remap_latch_lit(l, latch_map, allow_ok) {
+        return Some(mapped);
     }
     let v = var(l) as usize;
     if v >= orig_base && v < orig_base + aux_limit {
@@ -163,27 +149,33 @@ fn remap_circuit(
     latch_map: &HashMap<u32, Lit>,
     allow_ok: bool,
 ) -> Option<certify::LiftedCircuit> {
-    let mut remapped_aux = Vec::with_capacity(aux_ands.len());
-    for (k, &(a, b)) in aux_ands.iter().enumerate() {
-        let ra = remap_circuit_lit(a, orig_base, trial_base, k, latch_map, allow_ok)?;
-        let rb = remap_circuit_lit(b, orig_base, trial_base, k, latch_map, allow_ok)?;
-        remapped_aux.push((ra, rb));
-    }
-    let mut remapped_clauses = Vec::with_capacity(clauses.len());
-    for cl in clauses {
-        let mut out = Vec::with_capacity(cl.len());
-        for &l in cl {
-            out.push(remap_circuit_lit(
-                l,
-                orig_base,
-                trial_base,
-                aux_ands.len(),
-                latch_map,
-                allow_ok,
-            )?);
-        }
-        remapped_clauses.push(out);
-    }
+    let remapped_aux = aux_ands
+        .iter()
+        .enumerate()
+        .map(|(k, &(a, b))| {
+            Some((
+                remap_circuit_lit(a, orig_base, trial_base, k, latch_map, allow_ok)?,
+                remap_circuit_lit(b, orig_base, trial_base, k, latch_map, allow_ok)?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let remapped_clauses = clauses
+        .iter()
+        .map(|cl| {
+            cl.iter()
+                .map(|&l| {
+                    remap_circuit_lit(
+                        l,
+                        orig_base,
+                        trial_base,
+                        aux_ands.len(),
+                        latch_map,
+                        allow_ok,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some((remapped_aux, remapped_clauses))
 }
 
@@ -242,41 +234,39 @@ fn try_replay_certificate(
             k,
             clauses,
             simple_path,
-        } => {
-            if *k == 0 || *k > 32 {
-                return Err("k-induction depth out of fast-replay range".into());
-            }
-            let inv = remap_clauses(clauses, &latch_map, false)
-                .ok_or_else(|| "k-induction invariant remap failed".to_string())?;
-            certify::check_kind_paths(
-                trial_aig,
-                &inv,
-                *simple_path,
-                *k as usize,
-                &new_sat,
-                &stop_fn,
-            )
-            .map(|_| ())
         }
-        Certificate::TwoStepKInduction {
+        | Certificate::TwoStepKInduction {
             k,
             clauses,
             simple_path,
         } => {
-            if *k == 0 || *k > 16 {
-                return Err("folded k-induction depth out of fast-replay range".into());
+            let folded = matches!(cert, Certificate::TwoStepKInduction { .. });
+            let cap = if folded { 16 } else { 32 };
+            if *k == 0 || *k > cap {
+                return Err("k-induction depth out of fast-replay range".into());
             }
-            let inv = remap_clauses(clauses, &latch_map, true)
-                .ok_or_else(|| "folded k-induction invariant remap failed".to_string())?;
-            certify::check_kind_folded_paths(
-                trial_aig,
-                &inv,
-                *simple_path,
-                *k as usize,
-                &new_sat,
-                &stop_fn,
-            )
-            .map(|_| ())
+            let inv = remap_clauses(clauses, &latch_map, folded)
+                .ok_or_else(|| "k-induction invariant remap failed".to_string())?;
+            let res = if folded {
+                certify::check_kind_folded_paths(
+                    trial_aig,
+                    &inv,
+                    *simple_path,
+                    *k as usize,
+                    &new_sat,
+                    &stop_fn,
+                )
+            } else {
+                certify::check_kind_paths(
+                    trial_aig,
+                    &inv,
+                    *simple_path,
+                    *k as usize,
+                    &new_sat,
+                    &stop_fn,
+                )
+            };
+            res.map(|_| ())
         }
         Certificate::Trace { .. } => Err("trace certificate is not a safety proof".into()),
     }
@@ -305,6 +295,109 @@ fn prioritize_winner(
     }
 }
 
+/// Mutable state shared across Tier 1 (certificate replay) and Tier 2
+/// (scheduled portfolio) assumption-deletion checks.
+struct DropChecker<'a> {
+    s: &'a Session,
+    isolated: &'a str,
+    active_cert: Option<Certificate>,
+    active_aig: Option<Aig>,
+    active_engines: Vec<Arc<dyn Engine>>,
+    winner_engine: Option<String>,
+    trial_timeout: Duration,
+    replay_timeout: Duration,
+}
+
+impl DropChecker<'_> {
+    /// Returns `true` iff the isolated model remains formally `Safe` after
+    /// dropping every assumption symbol in `trial_drop`.
+    fn verify_drop(&mut self, trial_drop: &[String]) -> bool {
+        if self.s.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let reduced_btor = drop_assumptions(self.isolated, trial_drop);
+        let mut trial_aig_cache: Option<Aig> = None;
+
+        // Tier 1: Millisecond certificate replay on the reduced AIG.
+        if let (Some(cert), Some(orig_aig)) = (self.active_cert.as_ref(), self.active_aig.as_ref())
+        {
+            if let Ok(trial_m) = informal_ir::parse(&reduced_btor) {
+                if let Ok(trial_aig) = informal_aig::btor::from_btor2(&trial_m) {
+                    if try_replay_certificate(
+                        cert,
+                        orig_aig,
+                        &trial_aig,
+                        self.replay_timeout,
+                        &self.s.stop,
+                    )
+                    .is_ok()
+                    {
+                        return true;
+                    }
+                    trial_aig_cache = Some(trial_aig);
+                }
+            }
+        }
+
+        // Tier 2: Scheduled portfolio fallback prioritizing the original winner.
+        if self.active_engines.is_empty() || self.s.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let seq = PC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = self
+            .s
+            .workdir
+            .join(format!("pcore_{}_{seq}.btor2", std::process::id()));
+        if std::fs::write(&path, &reduced_btor).is_err() {
+            return false;
+        }
+        let mut plan = informal_engine::selector::plan_for_model(
+            &self.active_engines,
+            &path,
+            ModelFormat::Btor2,
+            !self.s.engine_filter.is_empty(),
+            self.s.effort,
+            self.trial_timeout,
+        );
+        prioritize_winner(
+            &mut plan.schedule,
+            &self.active_engines,
+            self.winner_engine.as_deref(),
+        );
+        let req = CheckRequest {
+            model: path.clone(),
+            format: ModelFormat::Btor2,
+            timeout: self.trial_timeout,
+            effort: self.s.effort,
+            max_depth: None,
+        };
+        let run = portfolio::run_scheduled(
+            &plan.schedule,
+            &req,
+            None,
+            Some(self.s.stop.as_ref()),
+            None,
+            plan.config,
+        );
+        let _ = std::fs::remove_file(&path);
+        if matches!(portfolio::verdict(&run), Verdict::Safe) {
+            if let Some(new_cert) = run.winner.as_ref().and_then(|w| w.certificate.clone()) {
+                let new_aig = trial_aig_cache.or_else(|| {
+                    informal_ir::parse(&reduced_btor)
+                        .ok()
+                        .and_then(|tm| informal_aig::btor::from_btor2(&tm).ok())
+                });
+                if let Some(aig) = new_aig {
+                    self.active_cert = Some(new_cert);
+                    self.active_aig = Some(aig);
+                }
+            }
+            return true;
+        }
+        false
+    }
+}
+
 /// Computes the minimal [`ProofCore`] (needed/unused assumptions and tight
 /// state/input cone) for property `prop_idx` in session `s`.
 pub fn compute_proof_core(s: &Session, prop_idx: usize) -> Result<ProofCore, String> {
@@ -315,7 +408,21 @@ pub fn compute_proof_core(s: &Session, prop_idx: usize) -> Result<ProofCore, Str
     let task = &p.task;
     let check_sym = s.check_name(prop_idx);
     let btor = s.task_model(task)?;
-    let isolated = only_target(&btor, &check_sym);
+    let self_helpers: Vec<String> = s
+        .props
+        .iter()
+        .filter(|q| {
+            q.enabled
+                && q.kind == Kind::Assume
+                && &q.task == task
+                && q.from_assert.as_deref() == Some(check_sym.as_str())
+        })
+        .map(|q| target_name(&q.name))
+        .collect();
+    let mut isolated = only_target(&btor, &check_sym);
+    if !self_helpers.is_empty() {
+        isolated = drop_assumptions(&isolated, &self_helpers);
+    }
     let m = informal_ir::parse(&isolated).map_err(|e| format!("proof_core parse: {e}"))?;
 
     let mut state_deps: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -329,7 +436,7 @@ pub fn compute_proof_core(s: &Session, prop_idx: usize) -> Result<ProofCore, Str
     }
 
     let mut target_roots: Vec<u32> = Vec::new();
-    let mut user_constraints: Vec<(String, u32)> = Vec::new();
+    let mut user_constraints: Vec<(String, Vec<u32>)> = Vec::new();
     let mut system_constraint_roots: Vec<u32> = Vec::new();
 
     for l in m.lines() {
@@ -341,8 +448,12 @@ pub fn compute_proof_core(s: &Session, prop_idx: usize) -> Result<ProofCore, Str
                 let arg = l.args.first().map(|a| a.unsigned_abs() as u32).unwrap_or(0);
                 match l.symbol.as_deref() {
                     Some(sym) if !sym.starts_with("informal_") => {
-                        if !user_constraints.iter().any(|(n, _)| n == sym) {
-                            user_constraints.push((sym.to_string(), arg));
+                        if let Some((_, roots)) =
+                            user_constraints.iter_mut().find(|(n, _)| n == sym)
+                        {
+                            roots.push(arg);
+                        } else {
+                            user_constraints.push((sym.to_string(), vec![arg]));
                         }
                     }
                     _ => system_constraint_roots.push(arg),
@@ -352,37 +463,65 @@ pub fn compute_proof_core(s: &Session, prop_idx: usize) -> Result<ProofCore, Str
         }
     }
 
-    // 1. Target + system (reset/clock) cone without user assumptions.
+    // 1. Fixpoint transitive cone from `(target + system constraints)` across user assumptions.
+    let non_const = |id: u32| {
+        m.line(id).is_some_and(|l| {
+            !matches!(
+                l.op,
+                Op::Zero | Op::One | Op::Ones | Op::Const | Op::Constd | Op::Consth
+            )
+        })
+    };
     let mut base_roots = target_roots.clone();
     base_roots.extend(&system_constraint_roots);
-    let (_, _, target_cone_nodes) = cone_from_roots(&m, &base_roots, &state_deps);
+    let mut cone: HashSet<u32> = cone_from_roots(&m, &base_roots, &state_deps)
+        .2
+        .into_iter()
+        .filter(|&id| non_const(id))
+        .collect();
 
-    let mut unused_assumptions: Vec<String> = Vec::new();
-    let mut candidates: Vec<(String, u32)> = Vec::new();
-    for (sym, arg) in user_constraints {
-        let (_, _, assump_nodes) = cone_from_roots(&m, &[arg], &state_deps);
-        let intersects = assump_nodes.iter().any(|id| target_cone_nodes.contains(id));
-        if !intersects {
-            unused_assumptions.push(sym);
-        } else {
-            candidates.push((sym, arg));
+    let mut remaining: Vec<(String, Vec<u32>, HashSet<u32>)> = user_constraints
+        .into_iter()
+        .map(|(sym, args)| {
+            let nodes = cone_from_roots(&m, &args, &state_deps)
+                .2
+                .into_iter()
+                .filter(|&id| non_const(id))
+                .collect();
+            (sym, args, nodes)
+        })
+        .collect();
+    let mut candidates: Vec<(String, Vec<u32>)> = Vec::new();
+    loop {
+        let mut progressed = false;
+        let mut next_rem = Vec::with_capacity(remaining.len());
+        for (sym, args, nodes) in remaining {
+            if nodes.iter().any(|id| cone.contains(id)) {
+                cone.extend(nodes);
+                candidates.push((sym, args));
+                progressed = true;
+            } else {
+                next_rem.push((sym, args, nodes));
+            }
+        }
+        remaining = next_rem;
+        if !progressed {
+            break;
         }
     }
 
-    // 2. Two-tier greedy deletion check on intersecting user assumptions.
-    let mut dropped: Vec<String> = unused_assumptions.clone();
+    // 2. Verify bulk drop of remaining disjoint assumptions, then greedy deletion on candidates.
+    let mut unused_assumptions: Vec<String> = Vec::new();
+    let mut dropped: Vec<String> = Vec::new();
     let mut needed_assumptions: Vec<String> = Vec::new();
     let mut needed_roots: Vec<u32> = Vec::new();
 
-    if !candidates.is_empty() {
-        let mut active_cert: Option<Certificate> = p.certificate.clone();
-        let mut active_aig: Option<Aig> = if active_cert.is_some() {
-            informal_aig::btor::from_btor2(&m).ok()
-        } else {
-            None
-        };
-        let active_engines = s.active_engines();
-        let winner_engine: Option<String> = match &p.status {
+    if !remaining.is_empty() || !candidates.is_empty() {
+        let active_cert = p.certificate.clone();
+        let active_aig = active_cert
+            .as_ref()
+            .and_then(|_| informal_aig::btor::from_btor2(&m).ok());
+        let winner_engine = match &p.status {
             Status::Proven { engine, .. } | Status::Unreachable { engine, .. }
                 if !engine.is_empty() =>
             {
@@ -391,100 +530,38 @@ pub fn compute_proof_core(s: &Session, prop_idx: usize) -> Result<ProofCore, Str
             _ => None,
         };
         let trial_timeout = s.time_limit.min(Duration::from_secs(3));
-        let replay_timeout = trial_timeout.min(Duration::from_secs(1));
         let _ = std::fs::create_dir_all(&s.workdir);
+        let mut checker = DropChecker {
+            s,
+            isolated: &isolated,
+            active_cert,
+            active_aig,
+            active_engines: s.active_engines(),
+            winner_engine,
+            trial_timeout,
+            replay_timeout: trial_timeout.min(Duration::from_secs(1)),
+        };
 
-        for (sym, arg) in candidates {
-            if s.stop.load(Ordering::SeqCst) {
-                needed_assumptions.push(sym);
-                needed_roots.push(arg);
-                continue;
+        if !remaining.is_empty() {
+            let bulk: Vec<String> = remaining.iter().map(|(sym, _, _)| sym.clone()).collect();
+            if checker.verify_drop(&bulk) {
+                dropped.extend(bulk.iter().cloned());
+                unused_assumptions.extend(bulk);
+            } else {
+                candidates.extend(remaining.into_iter().map(|(sym, args, _)| (sym, args)));
             }
+        }
+
+        for (sym, args) in candidates {
             let mut trial_drop = dropped.clone();
             trial_drop.push(sym.clone());
-            let reduced_btor = drop_assumptions(&isolated, &trial_drop);
-            let mut trial_aig_cache: Option<Aig> = None;
-
-            // Tier 1: Millisecond certificate replay on the reduced AIG.
-            if let (Some(cert), Some(orig_aig)) = (active_cert.as_ref(), active_aig.as_ref()) {
-                if let Ok(trial_m) = informal_ir::parse(&reduced_btor) {
-                    if let Ok(trial_aig) = informal_aig::btor::from_btor2(&trial_m) {
-                        if try_replay_certificate(
-                            cert,
-                            orig_aig,
-                            &trial_aig,
-                            replay_timeout,
-                            &s.stop,
-                        )
-                        .is_ok()
-                        {
-                            dropped.push(sym.clone());
-                            unused_assumptions.push(sym);
-                            continue;
-                        }
-                        trial_aig_cache = Some(trial_aig);
-                    }
-                }
+            if checker.verify_drop(&trial_drop) {
+                dropped.push(sym.clone());
+                unused_assumptions.push(sym);
+            } else {
+                needed_assumptions.push(sym);
+                needed_roots.extend(args);
             }
-
-            // Tier 2: Scheduled portfolio fallback prioritizing the original winner.
-            if !active_engines.is_empty() && !s.stop.load(Ordering::SeqCst) {
-                let seq = PC_SEQ.fetch_add(1, Ordering::Relaxed);
-                let path = s
-                    .workdir
-                    .join(format!("pcore_{}_{seq}.btor2", std::process::id()));
-                if std::fs::write(&path, &reduced_btor).is_ok() {
-                    let mut plan = informal_engine::selector::plan_for_model(
-                        &active_engines,
-                        &path,
-                        ModelFormat::Btor2,
-                        !s.engine_filter.is_empty(),
-                        s.effort,
-                        trial_timeout,
-                    );
-                    prioritize_winner(
-                        &mut plan.schedule,
-                        &active_engines,
-                        winner_engine.as_deref(),
-                    );
-                    let req = CheckRequest {
-                        model: path.clone(),
-                        format: ModelFormat::Btor2,
-                        timeout: trial_timeout,
-                        effort: s.effort,
-                        max_depth: None,
-                    };
-                    let run = portfolio::run_scheduled(
-                        &plan.schedule,
-                        &req,
-                        None,
-                        Some(s.stop.as_ref()),
-                        None,
-                        plan.config,
-                    );
-                    let _ = std::fs::remove_file(&path);
-                    if matches!(portfolio::verdict(&run), Verdict::Safe) {
-                        if let Some(new_cert) =
-                            run.winner.as_ref().and_then(|w| w.certificate.clone())
-                        {
-                            let new_aig = trial_aig_cache.or_else(|| {
-                                informal_ir::parse(&reduced_btor)
-                                    .ok()
-                                    .and_then(|tm| informal_aig::btor::from_btor2(&tm).ok())
-                            });
-                            if let Some(aig) = new_aig {
-                                active_cert = Some(new_cert);
-                                active_aig = Some(aig);
-                            }
-                        }
-                        dropped.push(sym.clone());
-                        unused_assumptions.push(sym);
-                        continue;
-                    }
-                }
-            }
-            needed_assumptions.push(sym);
-            needed_roots.push(arg);
         }
     }
 
@@ -537,21 +614,11 @@ mod tests {
         let sv = dir.join("dut.sv");
         std::fs::write(
             &sv,
-            "\
-module pcore_dut(
-    input  logic clk,
-    input  logic a,
-    input  logic b,
-    output logic q
-);
-    logic q_r = 1'b0;
-    always_ff @(posedge clk) begin
-        if (a && b)
-            q_r <= 1'b1;
-    end
-    assign q = q_r;
-endmodule
-",
+            "module pcore_dut(input logic clk, input logic a, input logic b, output logic q);\n\
+             logic q_r = 1'b0;\n\
+             always_ff @(posedge clk) if (a && b) q_r <= 1'b1;\n\
+             assign q = q_r;\n\
+             endmodule\n",
         )
         .unwrap();
 

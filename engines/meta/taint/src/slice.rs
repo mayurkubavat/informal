@@ -178,6 +178,7 @@ fn emit_two_copy(
 
     // 2. Copy B: duplicate ONLY nodes in `cone.tainted_nodes` (and constraints touching them).
     let mut copy_b: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut first_step_id: Option<u32> = None;
     let map_arg = |arg: i64, map: &BTreeMap<u32, u32>| -> i64 {
         let abs = arg.unsigned_abs() as u32;
         let mapped = map.get(&abs).copied().unwrap_or(abs);
@@ -256,19 +257,88 @@ fn emit_two_copy(
                     copy_b.insert(line.id, id_b);
                     // Non-root uninitialized states duplicated into Copy B (e.g. in full
                     // two-copy or when tainted via `next`) must start equal to Copy A:
-                    // `r_B(0) == r_A(0)`.
+                    // `r_B(0) == r_A(0)`. Gate `eq(r_A, r_B)` with a single lazy 1-bit
+                    // `taint_first_step` latch (`init 1`, `next 0`) instead of `Init::Expr`.
                     if line.op == Op::State
                         && !cone.roots.contains(&line.id)
                         && !states_with_init.contains(&line.id)
                     {
-                        let init_id = next_id;
+                        let fs_id = match first_step_id {
+                            Some(id) => id,
+                            None => {
+                                let z1 = next_id;
+                                next_id += 1;
+                                write_line(&mut out, z1, Op::Zero, Some(bool_sort), &[], &[], None);
+                                let o1 = next_id;
+                                next_id += 1;
+                                write_line(&mut out, o1, Op::One, Some(bool_sort), &[], &[], None);
+                                let fs = next_id;
+                                next_id += 1;
+                                write_line(
+                                    &mut out,
+                                    fs,
+                                    Op::State,
+                                    Some(bool_sort),
+                                    &[],
+                                    &[],
+                                    Some("taint_first_step"),
+                                );
+                                let fs_init = next_id;
+                                next_id += 1;
+                                write_line(
+                                    &mut out,
+                                    fs_init,
+                                    Op::Init,
+                                    Some(bool_sort),
+                                    &[i64::from(fs), i64::from(o1)],
+                                    &[],
+                                    None,
+                                );
+                                let fs_next = next_id;
+                                next_id += 1;
+                                write_line(
+                                    &mut out,
+                                    fs_next,
+                                    Op::Next,
+                                    Some(bool_sort),
+                                    &[i64::from(fs), i64::from(z1)],
+                                    &[],
+                                    None,
+                                );
+                                first_step_id = Some(fs);
+                                fs
+                            }
+                        };
+                        let eq_id = next_id;
                         next_id += 1;
                         write_line(
                             &mut out,
-                            init_id,
-                            Op::Init,
-                            line.sort,
-                            &[i64::from(id_b), i64::from(line.id)],
+                            eq_id,
+                            Op::Eq,
+                            Some(bool_sort),
+                            &[i64::from(line.id), i64::from(id_b)],
+                            &[],
+                            None,
+                        );
+                        let imp_id = next_id;
+                        next_id += 1;
+                        write_line(
+                            &mut out,
+                            imp_id,
+                            Op::Implies,
+                            Some(bool_sort),
+                            &[i64::from(fs_id), i64::from(eq_id)],
+                            &[],
+                            None,
+                        );
+                        let con_id = next_id;
+                        next_id += 1;
+                        write_line(
+                            &mut out,
+                            con_id,
+                            Op::Constraint,
+                            None,
+                            &[i64::from(imp_id)],
                             &[],
                             None,
                         );

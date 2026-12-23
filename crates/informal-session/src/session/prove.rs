@@ -169,11 +169,17 @@ impl Session {
         Ok(targets)
     }
 
-    /// Properties a Stop kept from running.
-    pub(super) fn mark_stopped(&mut self, which: &[usize], tracker: Option<&Tracker>, base: usize) {
+    /// Marks `which` as undetermined with `reason`, clearing stale per-run state.
+    fn mark_undetermined(
+        &mut self,
+        which: &[usize],
+        tracker: Option<&Tracker>,
+        base: usize,
+        reason: &str,
+    ) {
         for (offset, &i) in which.iter().enumerate() {
             let status = Status::Undetermined {
-                reason: "stopped".into(),
+                reason: reason.into(),
             };
             self.props[i].status = status.clone();
             self.props[i].trace = None;
@@ -188,6 +194,11 @@ impl Session {
         self.publish_snapshot();
     }
 
+    /// Properties a Stop kept from running.
+    pub(super) fn mark_stopped(&mut self, which: &[usize], tracker: Option<&Tracker>, base: usize) {
+        self.mark_undetermined(which, tracker, base, "stopped");
+    }
+
     /// Properties skipped because `total_time_limit` expired.
     pub(super) fn mark_total_timeout(
         &mut self,
@@ -195,21 +206,13 @@ impl Session {
         tracker: Option<&Tracker>,
         base: usize,
     ) {
-        for (offset, &i) in which.iter().enumerate() {
-            let status = Status::Undetermined {
-                reason: "total time limit".into(),
-            };
-            self.props[i].status = status.clone();
-            self.props[i].trace = None;
-            self.props[i].witness_trace = None;
-            self.props[i].engines.clear();
-            self.props[i].stats = None;
-            self.props[i].certificate = None;
-            if let Some(t) = tracker {
-                t.finished(base + offset, &status, &[]);
-            }
-        }
-        self.publish_snapshot();
+        self.mark_undetermined(which, tracker, base, "total time limit");
+    }
+
+    fn note_bounded_liveness(&self, name: &str, bound: u32) {
+        self.log(&format!(
+            "{name}: bounded liveness check found no lasso within {bound} model steps (stem+loop step bound, not an unbounded liveness or safety cycle proof)"
+        ));
     }
 
     /// Prove `targets`, all of `task`, on that task's model: the
@@ -276,23 +279,22 @@ impl Session {
             };
             self.props[i].witness_trace = None;
         }
+        let halted = |s: &Session| {
+            s.stop.load(Ordering::SeqCst) || batch_deadline.is_some_and(|dl| Instant::now() >= dl)
+        };
         if let (Ok((btor, _)), false, true) = (&lowered, conflict, self.preconditions) {
-            if targets[..reached].iter().any(|&i| {
-                matches!(self.props[i].status, Status::Proven { .. })
-                    && self.props[i].kind == Kind::Assert
-            }) {
+            let elig =
+                |p: &Property| matches!(p.status, Status::Proven { .. }) && p.kind == Kind::Assert;
+            if targets[..reached].iter().any(|&i| elig(&self.props[i])) {
                 if let Some(t) = tracker {
                     t.emit_phase("vacuity");
                 }
             }
             for &i in &targets[..reached] {
-                if self.stop.load(Ordering::SeqCst)
-                    || batch_deadline.is_some_and(|dl| Instant::now() >= dl)
-                {
+                if halted(self) {
                     break;
                 }
-                let proven = matches!(self.props[i].status, Status::Proven { .. });
-                if proven && self.props[i].kind == Kind::Assert {
+                if elig(&self.props[i]) {
                     self.props[i].vacuity = self.check_precondition(i, btor, engines);
                 }
             }
@@ -311,56 +313,43 @@ impl Session {
         }
         let run_witnesses = self.witnesses || self.effort == Effort::Max;
         if let (Ok((btor, _)), false, true) = (&lowered, conflict, run_witnesses) {
-            if targets[..reached].iter().any(|&i| {
-                matches!(self.props[i].status, Status::Proven { .. })
+            let elig = |p: &Property| {
+                matches!(p.status, Status::Proven { .. })
                     && !matches!(
-                        self.props[i].vacuity,
+                        p.vacuity,
                         Some(Vacuity::Vacuous | Vacuity::VacuousEnvironment)
                     )
-                    && self.props[i].kind == Kind::Assert
-            }) {
+                    && p.kind == Kind::Assert
+            };
+            if targets[..reached].iter().any(|&i| elig(&self.props[i])) {
                 if let Some(t) = tracker {
                     t.emit_phase("witness");
                 }
             }
             for &i in &targets[..reached] {
-                if self.stop.load(Ordering::SeqCst)
-                    || batch_deadline.is_some_and(|dl| Instant::now() >= dl)
-                {
+                if halted(self) {
                     break;
                 }
-                let proven = matches!(self.props[i].status, Status::Proven { .. });
-                let vacuous = matches!(
-                    self.props[i].vacuity,
-                    Some(Vacuity::Vacuous | Vacuity::VacuousEnvironment)
-                );
-                if proven && !vacuous && self.props[i].kind == Kind::Assert {
+                if elig(&self.props[i]) {
                     self.props[i].witness_trace = self.check_witness_cover(i, btor, engines);
                 }
             }
         }
         let run_proof_core = self.with_proof_core || self.effort == Effort::Max;
         if run_proof_core && !conflict {
-            if targets[..reached].iter().any(|&i| {
-                matches!(
-                    self.props[i].status,
-                    Status::Proven { .. } | Status::Unreachable { .. }
-                )
-            }) {
+            let elig = |p: &Property| {
+                matches!(p.status, Status::Proven { .. } | Status::Unreachable { .. })
+            };
+            if targets[..reached].iter().any(|&i| elig(&self.props[i])) {
                 if let Some(t) = tracker {
                     t.emit_phase("proof_core");
                 }
             }
             for &i in &targets[..reached] {
-                if self.stop.load(Ordering::SeqCst)
-                    || batch_deadline.is_some_and(|dl| Instant::now() >= dl)
-                {
+                if halted(self) {
                     break;
                 }
-                if matches!(
-                    self.props[i].status,
-                    Status::Proven { .. } | Status::Unreachable { .. }
-                ) {
+                if elig(&self.props[i]) {
                     self.props[i].proof_core = crate::proof_core::compute_proof_core(self, i).ok();
                 }
             }
@@ -399,7 +388,8 @@ impl Session {
                 .filter(|l| l.split_whitespace().nth(1) == Some(op))
                 .count()
         };
-        let bads = has("bad") + has("justice");
+        let has_justice = has("justice") > 0;
+        let bads = has("bad") + usize::from(has_justice);
         let plan = informal_engine::selector::plan_for_btor_with_effort(
             engines,
             &text,
@@ -449,28 +439,26 @@ impl Session {
                 })
                 .unwrap_or_else(|| portfolio::verdict(&o));
             let ms = o.wall_ms;
+            let eng = "informal-bmc".to_string();
             let mut status = match (&verdict, kind) {
-                (Verdict::Safe, Kind::Cover) => Status::Unreachable {
-                    engine: "informal-bmc".into(),
-                    ms,
-                },
-                (Verdict::Safe, _) => Status::Proven {
-                    engine: "informal-bmc".into(),
-                    ms,
-                },
+                (Verdict::Safe, Kind::Cover) => Status::Unreachable { engine: eng, ms },
+                (Verdict::Safe, _) => Status::Proven { engine: eng, ms },
                 (Verdict::Unsafe { depth }, Kind::Cover) => Status::Covered {
-                    engine: "informal-bmc".into(),
+                    engine: eng,
                     depth: *depth,
                     ms,
                 },
                 (Verdict::Unsafe { depth }, _) => Status::Cex {
-                    engine: "informal-bmc".into(),
+                    engine: eng,
                     depth: *depth,
                     ms,
                 },
                 (Verdict::Unknown { reason }, Kind::Assert) if reason.starts_with("bound") => {
+                    if has_justice {
+                        self.note_bounded_liveness(&self.props[i].name, bound);
+                    }
                     Status::BoundedProven {
-                        engine: "informal-bmc".into(),
+                        engine: eng,
                         bound,
                         ms,
                     }
@@ -594,6 +582,9 @@ impl Session {
                         })
                         .map(|r| (b, r.engine.clone()))
                 }) {
+                    if has_justice {
+                        self.note_bounded_liveness(&self.props[i].name, bound);
+                    }
                     Status::BoundedProven {
                         engine: bmc_eng,
                         bound,

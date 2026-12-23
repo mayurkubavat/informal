@@ -3,7 +3,7 @@
 
 use super::{
     is_internal_helper, is_model_reset_constraint, is_x_source_input, sanitize_ident, strip_top,
-    DualMiterInputs, DualTarget,
+    DualMiterInputs, DualTarget, SecXMeta,
 };
 use informal_ir::{Model, Op};
 use std::collections::{HashMap, HashSet};
@@ -16,18 +16,7 @@ pub(super) fn build_dual_rail_miter_btor2(
     strict_dual_rail: bool,
     target: &DualTarget,
 ) -> Result<String, String> {
-    let DualMiterInputs {
-        m_spec,
-        spec_top,
-        m_imp,
-        imp_top,
-        input_pairs,
-        state_pairs,
-        lec,
-        skip_steps,
-        spec_half_cycle,
-        imp_half_cycle,
-    } = *inp;
+    #[derive(Default)]
     struct DrBuilder {
         out: String,
         next_id: u32,
@@ -44,6 +33,7 @@ pub(super) fn build_dual_rail_miter_btor2(
         m: &'a Model,
         top: &'a str,
         side: &'a str,
+        x_meta: Option<&'a SecXMeta>,
         lec: bool,
         align_to_half: bool,
         half_en: Option<u32>,
@@ -54,20 +44,13 @@ pub(super) fn build_dual_rail_miter_btor2(
         other_val: Option<&'a HashMap<u32, u32>>,
     }
 
-    type DualRailMaps = (HashMap<u32, u32>, HashMap<u32, u32>);
+    type DualRailMaps = (HashMap<u32, u32>, HashMap<u32, u32>, HashSet<u32>);
 
     impl DrBuilder {
         fn new() -> Self {
             let mut b = Self {
-                out: String::new(),
                 next_id: 1,
-                bv_sorts: HashMap::new(),
-                zeros: HashMap::new(),
-                ones: HashMap::new(),
-                sort1: 0,
-                pending_next: Vec::new(),
-                constraints: Vec::new(),
-                trace_outputs: Vec::new(),
+                ..Self::default()
             };
             b.sort1 = b.bv_sort(1);
             b
@@ -76,6 +59,13 @@ pub(super) fn build_dual_rail_miter_btor2(
             let id = self.next_id;
             self.next_id += 1;
             id
+        }
+        fn state_init(&mut self, srt: u32, name: &str, init_val: u32) -> u32 {
+            let st = self.alloc();
+            let _ = writeln!(self.out, "{st} state {srt} {name}");
+            let ini = self.alloc();
+            let _ = writeln!(self.out, "{ini} init {srt} {st} {init_val}");
+            st
         }
         fn bv_sort(&mut self, w: u32) -> u32 {
             if let Some(&s) = self.bv_sorts.get(&w) {
@@ -126,6 +116,7 @@ pub(super) fn build_dual_rail_miter_btor2(
                 m,
                 top,
                 side,
+                x_meta,
                 lec,
                 align_to_half,
                 half_en,
@@ -143,6 +134,7 @@ pub(super) fn build_dual_rail_miter_btor2(
             }
             let mut val_map: HashMap<u32, u32> = HashMap::new();
             let mut x_map: HashMap<u32, u32> = HashMap::new();
+            let mut known_uninit: HashSet<u32> = HashSet::new();
 
             let v_of = |arg: i64, vm: &HashMap<u32, u32>| -> Result<i64, String> {
                 let base = arg.unsigned_abs() as u32;
@@ -269,61 +261,38 @@ pub(super) fn build_dual_rail_miter_btor2(
                     Op::Input => {
                         let raw = l.symbol.as_deref().unwrap_or("in");
                         let rel = strip_top(raw, Some(top));
-                        if is_x_source_input(rel) {
+                        let (vid, xid) = if is_x_source_input(rel) {
                             let nid = self.alloc();
                             let _ = writeln!(self.out, "{nid} input {srt} {side}.{rel}");
-                            let ox = self.ones(w);
-                            val_map.insert(l.id, nid);
-                            x_map.insert(l.id, ox);
-                        } else if let (Some(sh), Some(ov)) = (shared_in, other_val) {
-                            if let Some(&spec_in) = sh.get(&l.id) {
-                                val_map.insert(l.id, ov[&spec_in]);
-                                let zx = self.zero(w);
-                                x_map.insert(l.id, zx);
-                            } else {
-                                let nid = self.alloc();
-                                let _ = writeln!(self.out, "{nid} input {srt} {side}.{rel}");
-                                val_map.insert(l.id, nid);
-                                let zx = self.zero(w);
-                                x_map.insert(l.id, zx);
-                            }
+                            (nid, self.ones(w))
+                        } else if let Some(&spec_in) = shared_in.and_then(|sh| sh.get(&l.id)) {
+                            (other_val.unwrap()[&spec_in], self.zero(w))
                         } else {
-                            let sym = if let Some(snames) = shared_in_names {
-                                if let Some(&srel) = snames.get(&l.id) {
-                                    format!("shared.{srel}")
-                                } else {
-                                    format!("{side}.{rel}")
-                                }
-                            } else {
-                                format!("{side}.{rel}")
-                            };
+                            let sym = shared_in_names
+                                .and_then(|sn| sn.get(&l.id))
+                                .map_or_else(|| format!("{side}.{rel}"), |s| format!("shared.{s}"));
                             let nid = self.alloc();
                             let _ = writeln!(self.out, "{nid} input {srt} {sym}");
-                            val_map.insert(l.id, nid);
-                            let zx = self.zero(w);
-                            x_map.insert(l.id, zx);
-                        }
+                            (nid, self.zero(w))
+                        };
+                        val_map.insert(l.id, vid);
+                        x_map.insert(l.id, xid);
                     }
                     Op::State => {
                         if lec {
-                            if let Some(kp) = kp_states_by_name {
-                                if let Some(&kp_rel) = kp.get(&l.id) {
-                                    let nid = self.alloc();
-                                    let _ =
-                                        writeln!(self.out, "{nid} input {srt} keypoint.{kp_rel}");
-                                    val_map.insert(l.id, nid);
-                                    let zx = self.zero(w);
-                                    x_map.insert(l.id, zx);
-                                    continue;
-                                }
+                            if let Some(&kp_rel) = kp_states_by_name.and_then(|kp| kp.get(&l.id)) {
+                                let nid = self.alloc();
+                                let _ = writeln!(self.out, "{nid} input {srt} keypoint.{kp_rel}");
+                                val_map.insert(l.id, nid);
+                                let zx = self.zero(w);
+                                x_map.insert(l.id, zx);
+                                continue;
                             }
-                            if let (Some(skp), Some(ov)) = (shared_kp, other_val) {
-                                if let Some(&spec_st) = skp.get(&l.id) {
-                                    val_map.insert(l.id, ov[&spec_st]);
-                                    let zx = self.zero(w);
-                                    x_map.insert(l.id, zx);
-                                    continue;
-                                }
+                            if let Some(&spec_st) = shared_kp.and_then(|kp| kp.get(&l.id)) {
+                                val_map.insert(l.id, other_val.unwrap()[&spec_st]);
+                                let zx = self.zero(w);
+                                x_map.insert(l.id, zx);
+                                continue;
                             }
                         }
                         let raw = l.symbol.as_deref().unwrap_or("st");
@@ -333,10 +302,15 @@ pub(super) fn build_dual_rail_miter_btor2(
                         let st_x = self.alloc();
                         let _ = writeln!(self.out, "{st_x} state {srt} {side}.{rel}_x");
                         if !init_states.contains(&l.id) {
-                            let ix_val = if is_internal_helper(rel) {
-                                self.zero(w)
-                            } else {
+                            let is_x_uninit = match x_meta {
+                                Some(xm) => xm.is_uninit_x(raw),
+                                None => !is_internal_helper(rel),
+                            };
+                            let ix_val = if is_x_uninit {
                                 self.ones(w)
+                            } else {
+                                known_uninit.insert(l.id);
+                                self.zero(w)
                             };
                             let ix = self.alloc();
                             let _ = writeln!(self.out, "{ix} init {srt} {st_x} {ix_val}");
@@ -461,11 +435,20 @@ pub(super) fn build_dual_rail_miter_btor2(
                             .and_then(|s| m.width(s))
                             .unwrap_or(1);
                         let asrt = self.bv_sort(aw);
-                        let nv = self.binop(l.op.name(), srt, av, bv);
                         let ax_or_bx = self.binop("or", asrt, ax, bx);
-                        // IEEE 1800-2023 §11.4.5: `==` / `!=` yield `1'bx` whenever any
-                        // bit of either operand is X/Z, even if another known bit differs.
-                        let nx = self.unop("redor", self.sort1, ax_or_bx as i64);
+                        let v_diff = self.binop("xor", asrt, av, bv);
+                        let known_diff_bits =
+                            self.binop("and", asrt, -(ax_or_bx as i64), v_diff as i64);
+                        let known_diff = self.unop("redor", self.sort1, known_diff_bits as i64);
+                        let any_x = self.unop("redor", self.sort1, ax_or_bx as i64);
+                        // IEEE 1800-2023 §11.4.5: a known bit mismatch unambiguously resolves
+                        // `==` to `1'b0` and `!=` to `1'b1`; otherwise any X/Z yields `1'bx`.
+                        let nx = self.binop("and", self.sort1, any_x as i64, -(known_diff as i64));
+                        let nv = if l.op == Op::Eq {
+                            self.binop("and", srt, -(any_x as i64), -(known_diff as i64))
+                        } else {
+                            known_diff
+                        };
                         val_map.insert(l.id, nv);
                         x_map.insert(l.id, nx);
                     }
@@ -493,6 +476,19 @@ pub(super) fn build_dual_rail_miter_btor2(
                             }
                             _ => any_x,
                         };
+                        val_map.insert(l.id, nv);
+                        x_map.insert(l.id, nx);
+                    }
+                    Op::Sll | Op::Srl | Op::Sra => {
+                        let (av, bv) = (v_of(l.args[0], &val_map)?, v_of(l.args[1], &val_map)?);
+                        let (ax, bx) = (x_of(l.args[0], &x_map)?, x_of(l.args[1], &x_map)?);
+                        // IEEE 1800-2023 §11.4.10: unknown shift amount yields all-X; known shift
+                        // amount shifts both value and X-mask (0-fill sll/srl, sign-bit X-fill sra).
+                        let nv = self.binop(l.op.name(), srt, av, bv);
+                        let ax_shifted = self.binop(l.op.name(), srt, ax, bv);
+                        let b_has_x = self.unop("redor", self.sort1, bx);
+                        let ox = self.ones(w);
+                        let nx = self.ite(srt, b_has_x as i64, ox as i64, ax_shifted as i64);
                         val_map.insert(l.id, nv);
                         x_map.insert(l.id, nx);
                     }
@@ -552,44 +548,43 @@ pub(super) fn build_dual_rail_miter_btor2(
                 }
             }
 
-            Ok((val_map, x_map))
+            Ok((val_map, x_map, known_uninit))
         }
     }
 
-    let imp_to_shared_in: HashMap<u32, u32> = input_pairs.iter().map(|&(s, i, _)| (i, s)).collect();
-    let spec_shared_in_name: HashMap<u32, &str> = input_pairs
+    let imp_to_shared_in: HashMap<u32, u32> =
+        inp.input_pairs.iter().map(|&(s, i, _)| (i, s)).collect();
+    let spec_shared_in_name: HashMap<u32, &str> = inp
+        .input_pairs
         .iter()
         .map(|(s, _, n)| (*s, n.as_str()))
         .collect();
-    let spec_kp_state: HashMap<u32, &str> = state_pairs
+    let spec_kp_state: HashMap<u32, &str> = inp
+        .state_pairs
         .iter()
         .map(|(s, _, n)| (*s, n.as_str()))
         .collect();
     let imp_to_spec_state: HashMap<u32, u32> =
-        state_pairs.iter().map(|&(s, i, _)| (i, s)).collect();
+        inp.state_pairs.iter().map(|&(s, i, _)| (i, s)).collect();
 
     let mut b = DrBuilder::new();
-    let align_spec_to_half = !lec && !spec_half_cycle && imp_half_cycle;
-    let align_imp_to_half = !lec && spec_half_cycle && !imp_half_cycle;
-    let any_half_cycle = !lec && (spec_half_cycle || imp_half_cycle);
-    let half_en: Option<u32> = if any_half_cycle {
+    let align_spec_to_half = !inp.lec && !inp.spec_half_cycle && inp.imp_half_cycle;
+    let align_imp_to_half = !inp.lec && inp.spec_half_cycle && !inp.imp_half_cycle;
+    let any_half_cycle = !inp.lec && (inp.spec_half_cycle || inp.imp_half_cycle);
+    let half_en: Option<u32> = any_half_cycle.then(|| {
         let o1 = b.ones(1);
-        let st = b.alloc();
-        let _ = writeln!(b.out, "{st} state {} informal_sec_half_en", b.sort1);
-        let ini = b.alloc();
-        let _ = writeln!(b.out, "{ini} init {} {st} {o1}", b.sort1);
+        let st = b.state_init(b.sort1, "informal_sec_half_en", o1);
         let inv = b.unop("not", b.sort1, st as i64);
         b.pending_next.push((b.sort1, st, inv as i64));
-        Some(st)
-    } else {
-        None
-    };
+        st
+    });
 
-    let (spec_vmap, spec_xmap) = b.emit_side(&DrEmitSideOpts {
-        m: m_spec,
-        top: spec_top,
+    let (spec_vmap, spec_xmap, spec_known_uninit) = b.emit_side(&DrEmitSideOpts {
+        m: inp.m_spec,
+        top: inp.spec_top,
         side: "spec",
-        lec,
+        x_meta: inp.spec_x_meta,
+        lec: inp.lec,
         align_to_half: align_spec_to_half,
         half_en,
         shared_in: None,
@@ -598,11 +593,12 @@ pub(super) fn build_dual_rail_miter_btor2(
         shared_kp: None,
         other_val: None,
     })?;
-    let (imp_vmap, imp_xmap) = b.emit_side(&DrEmitSideOpts {
-        m: m_imp,
-        top: imp_top,
+    let (imp_vmap, imp_xmap, imp_known_uninit) = b.emit_side(&DrEmitSideOpts {
+        m: inp.m_imp,
+        top: inp.imp_top,
         side: "imp",
-        lec,
+        x_meta: inp.imp_x_meta,
+        lec: inp.lec,
         align_to_half: align_imp_to_half,
         half_en,
         shared_in: Some(&imp_to_shared_in),
@@ -612,9 +608,76 @@ pub(super) fn build_dual_rail_miter_btor2(
         other_val: Some(&spec_vmap),
     })?;
 
+    // Tie matched known uninitialized states (`(* anyconst *)`, `informal_past_*`,
+    // `informal_was_*`, `informal_clkdata_*`, etc.) at step 0 (`first_step => spec_v == imp_v`).
+    if !inp.lec {
+        let mut step0_ties: Vec<(u32, u32)> = Vec::new();
+        for &(s_st, i_st, _) in inp.state_pairs {
+            if spec_known_uninit.contains(&s_st) && imp_known_uninit.contains(&i_st) {
+                let w_s = inp
+                    .m_spec
+                    .line(s_st)
+                    .and_then(|l| l.sort)
+                    .and_then(|s| inp.m_spec.width(s));
+                let w_i = inp
+                    .m_imp
+                    .line(i_st)
+                    .and_then(|l| l.sort)
+                    .and_then(|s| inp.m_imp.width(s));
+                if w_s.is_some() && w_s == w_i {
+                    step0_ties.push((spec_vmap[&s_st], imp_vmap[&i_st]));
+                }
+            }
+        }
+        let imp_helpers: HashMap<&str, (u32, u32)> = inp
+            .m_imp
+            .with_op(Op::State)
+            .filter(|l| imp_known_uninit.contains(&l.id) && !imp_to_spec_state.contains_key(&l.id))
+            .filter_map(|l| {
+                let rel = strip_top(l.symbol.as_deref()?, Some(inp.imp_top));
+                is_internal_helper(rel).then(|| {
+                    let w = l.sort.and_then(|s| inp.m_imp.width(s))?;
+                    Some((rel, (l.id, w)))
+                })?
+            })
+            .collect();
+        for l_s in inp
+            .m_spec
+            .with_op(Op::State)
+            .filter(|l| spec_known_uninit.contains(&l.id) && !spec_kp_state.contains_key(&l.id))
+        {
+            let Some(rel_s) = l_s
+                .symbol
+                .as_deref()
+                .map(|s| strip_top(s, Some(inp.spec_top)))
+            else {
+                continue;
+            };
+            if is_internal_helper(rel_s) {
+                if let (Some(ws), Some(&(i_st, wi))) = (
+                    l_s.sort.and_then(|s| inp.m_spec.width(s)),
+                    imp_helpers.get(rel_s),
+                ) {
+                    if ws == wi {
+                        step0_ties.push((spec_vmap[&l_s.id], imp_vmap[&i_st]));
+                    }
+                }
+            }
+        }
+        if !step0_ties.is_empty() {
+            let (z1, o1) = (b.zero(1), b.ones(1));
+            let fs = b.state_init(b.sort1, "informal_sec_first_step", o1);
+            b.pending_next.push((b.sort1, fs, z1 as i64));
+            for (s0, s1) in step0_ties {
+                let eq = b.binop("eq", b.sort1, s0 as i64, s1 as i64);
+                let imp_c = b.binop("implies", b.sort1, fs as i64, eq as i64);
+                b.constraints.push(imp_c as i64);
+            }
+        }
+    }
+
     let v_ref = |arg: i64, vm: &HashMap<u32, u32>| -> i64 {
-        let base = arg.unsigned_abs() as u32;
-        let mapped = vm[&base] as i64;
+        let mapped = vm[&(arg.unsigned_abs() as u32)] as i64;
         if arg < 0 {
             -mapped
         } else {
@@ -628,71 +691,49 @@ pub(super) fn build_dual_rail_miter_btor2(
     let mut spec_x = x_ref(target.spec_ref, &spec_xmap);
     let imp_v = v_ref(target.imp_ref, &imp_vmap);
     let imp_x = x_ref(target.imp_ref, &imp_xmap);
-    b.trace_outputs
-        .push((spec_v, format!("spec.{}", target.spec_sig)));
-    b.trace_outputs
-        .push((spec_x, format!("spec.{}_x", target.spec_sig)));
-    b.trace_outputs
-        .push((imp_v, format!("imp.{}", target.imp_sig)));
-    b.trace_outputs
-        .push((imp_x, format!("imp.{}_x", target.imp_sig)));
+    b.trace_outputs.extend([
+        (spec_v, format!("spec.{}", target.spec_sig)),
+        (spec_x, format!("spec.{}_x", target.spec_sig)),
+        (imp_v, format!("imp.{}", target.imp_sig)),
+        (imp_x, format!("imp.{}_x", target.imp_sig)),
+    ]);
 
     let sort_tgt = b.bv_sort(target.width);
-    if !lec && target.latency > 0 {
+    if !inp.lec && target.latency > 0 {
         let z_tgt = b.zero(target.width);
+        let tag = sanitize_ident(&target.spec_sig);
         for stage in 0..target.latency {
-            let st_v = b.alloc();
-            let _ = writeln!(
-                b.out,
-                "{st_v} state {sort_tgt} spec._sec_dly_{}_{stage}",
-                sanitize_ident(&target.spec_sig)
-            );
-            let iv = b.alloc();
-            let _ = writeln!(b.out, "{iv} init {sort_tgt} {st_v} {z_tgt}");
-            let st_x = b.alloc();
-            let _ = writeln!(
-                b.out,
-                "{st_x} state {sort_tgt} spec._sec_dlyx_{}_{stage}",
-                sanitize_ident(&target.spec_sig)
-            );
-            let ix = b.alloc();
-            let _ = writeln!(b.out, "{ix} init {sort_tgt} {st_x} {z_tgt}");
-            let (nv, nx) = if let Some(en) = half_en {
-                (
+            let st_v = b.state_init(sort_tgt, &format!("spec._sec_dly_{tag}_{stage}"), z_tgt);
+            let st_x = b.state_init(sort_tgt, &format!("spec._sec_dlyx_{tag}_{stage}"), z_tgt);
+            let (nv, nx) = match half_en {
+                Some(en) => (
                     b.ite(sort_tgt, en as i64, spec_v, st_v as i64) as i64,
                     b.ite(sort_tgt, en as i64, spec_x, st_x as i64) as i64,
-                )
-            } else {
-                (spec_v, spec_x)
+                ),
+                None => (spec_v, spec_x),
             };
             b.pending_next.push((sort_tgt, st_v, nv));
             b.pending_next.push((sort_tgt, st_x, nx));
-            spec_v = st_v as i64;
-            spec_x = st_x as i64;
+            (spec_v, spec_x) = (st_v as i64, st_x as i64);
         }
     }
 
-    let latency_steps = if any_half_cycle {
-        target.latency * 2
+    let latency_steps = target.latency * if any_half_cycle { 2 } else { 1 };
+    let warmup = if inp.lec {
+        0
     } else {
-        target.latency
+        inp.skip_steps + latency_steps
     };
-    let warmup = if lec { 0 } else { skip_steps + latency_steps };
-    let mut gate_ref: Option<i64> = None;
-    if warmup > 0 {
-        let z1 = b.zero(1);
-        let o1 = b.ones(1);
+    let gate_ref = (warmup > 0).then(|| {
+        let (z1, o1) = (b.zero(1), b.ones(1));
         let mut cur = o1 as i64;
         for step in 0..warmup {
-            let st = b.alloc();
-            let _ = writeln!(b.out, "{st} state {} informal_sec_warmup_{step}", b.sort1);
-            let ini = b.alloc();
-            let _ = writeln!(b.out, "{ini} init {} {st} {z1}", b.sort1);
+            let st = b.state_init(b.sort1, &format!("informal_sec_warmup_{step}"), z1);
             b.pending_next.push((b.sort1, st, cur));
             cur = st as i64;
         }
-        gate_ref = Some(cur);
-    }
+        cur
+    });
 
     let spec_known = b.unop("not", sort_tgt, spec_x);
     let val_xor = b.binop("xor", sort_tgt, spec_v, imp_v);
@@ -709,18 +750,12 @@ pub(super) fn build_dual_rail_miter_btor2(
         b.unop("redor", b.sort1, masked as i64) as i64
     };
 
-    let bad_cond = match gate_ref {
-        None => diff,
-        Some(g) => b.binop("and", b.sort1, g, diff) as i64,
-    };
-
-    let pending_next = std::mem::take(&mut b.pending_next);
-    for (srt, st, nxt) in pending_next {
+    let bad_cond = gate_ref.map_or(diff, |g| b.binop("and", b.sort1, g, diff) as i64);
+    for (srt, st, nxt) in std::mem::take(&mut b.pending_next) {
         let nid = b.alloc();
         let _ = writeln!(b.out, "{nid} next {srt} {st} {nxt}");
     }
-    let constraints = std::mem::take(&mut b.constraints);
-    for c in constraints {
+    for c in std::mem::take(&mut b.constraints) {
         let nid = b.alloc();
         let _ = writeln!(b.out, "{nid} constraint {c}");
     }

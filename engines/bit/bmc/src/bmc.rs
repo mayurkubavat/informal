@@ -84,15 +84,33 @@ impl Engine for Bmc {
             if let Some(m) = eff_max {
                 last = last.min(m);
             }
+            // When unrolling multiple frames in one batch on a constrained
+            // model, guard each frame's bad output by its prefix constraints
+            // `pref_ok[f]` instead of asserting future-frame constraints up
+            // front, so an unsatisfiable constraint at frame `f + 1` cannot
+            // mask a genuine CEX at frame `f`.
+            let guarded = last > k && !g.constraints.is_empty();
             let mut bads = Vec::new();
+            let mut pref_ok = None;
             for f in k..=last {
                 // A deep step adds many frames before its one SAT call; check
                 // `should_stop` inside frame encoding too so large designs
                 // abort cleanly at deadline.
-                if u.add_frame_until(true, &|| ctx.should_stop()).is_none() {
+                if u.add_frame_until(!guarded, &|| ctx.should_stop()).is_none() {
                     break;
                 }
-                bads.push(u.bad(f));
+                let raw_bad = u.bad(f);
+                if guarded {
+                    let ck = u.constraints_lit(f);
+                    let next_ok = match pref_ok {
+                        None => ck,
+                        Some(prev) => u.and_lit(prev, ck),
+                    };
+                    pref_ok = Some(next_ok);
+                    bads.push(u.and_lit(next_ok, raw_bad));
+                } else {
+                    bads.push(raw_bad);
+                }
             }
             if bads.len() < last + 1 - k || ctx.should_stop() {
                 break unknown(ctx.stop_reason());
@@ -131,6 +149,12 @@ impl Engine for Bmc {
                     }
                     if assume != bads[0] || bads.len() > 1 {
                         u.sat.add_clause(&[-assume]);
+                    }
+                    if let Some(ok) = pref_ok {
+                        u.sat.add_clause(&[ok]);
+                        if eff_max.is_none() && u.sat.solve(&[]) == Answer::Unsat {
+                            break unknown(format!("constraints unsatisfiable by bound {last}"));
+                        }
                     }
                 }
                 Answer::Unknown => break unknown(ctx.stop_reason()),

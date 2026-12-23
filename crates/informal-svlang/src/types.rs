@@ -561,10 +561,19 @@ pub struct RtlProperty {
     /// property given by command that names an unknown signal, say).
     #[serde(default)]
     pub error: Option<String>,
-    /// A liveness property (`req |-> s_eventually gnt`): its target in the
-    /// model is a `justice` line, not a `bad`.
+    /// A liveness property (`req |-> s_eventually gnt`, `s_until`, `s_eventually [m:n]`,
+    /// `strong(seq)`): has a `justice` target line in the model.
     #[serde(default)]
     pub liveness: bool,
+    /// `true` when the property carries a safety check (`bad` or `constraint` line
+    /// in the model). For dual-obligation properties (`s_until`, `s_eventually [m:n]`,
+    /// `strong(seq)`), both `safety` and `liveness` are `true`.
+    #[serde(default)]
+    pub safety: bool,
+    /// `true` when the RTL concurrent property has an enclosing procedural enabling
+    /// condition (`if`/`case` inside an `always` block, IEEE 1800-2023 §16.14.6).
+    #[serde(default)]
+    pub has_proc_enable: bool,
     /// The property as written in the RTL: what stands between the
     /// parentheses of `assert property ( ... )`, on one line. `None` when
     /// it cannot be read from the source (code from a macro, say).
@@ -595,6 +604,41 @@ pub fn split_trace(btor2: &str) -> (&str, &str) {
     }
 }
 
+/// One emitted Btor2 node representing an X source or symbolic constant state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Btor2XSource {
+    /// Emitted Btor2 node ID (`1`-based).
+    pub node: u32,
+    /// Exact emitted Btor2 symbol name.
+    pub symbol: String,
+    /// Bit width of the Btor2 node.
+    pub width: u32,
+}
+
+/// Structured manifest of X sources emitted into [`Lowered::btor2`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Btor2XSources {
+    /// Uninitialized Btor2 `state` nodes (registers and latches with no known `init`).
+    #[serde(default)]
+    pub uninit_states: Vec<Btor2XSource>,
+    /// Free Btor2 `input` nodes synthesized for `x`/`z` bits in constants (`<prefix>_x_<n>`).
+    #[serde(default)]
+    pub x_const_inputs: Vec<Btor2XSource>,
+    /// Free Btor2 `input` nodes synthesized for plain undriven slices (`<sig>_undriven`).
+    #[serde(default)]
+    pub undriven_inputs: Vec<Btor2XSource>,
+}
+
+impl Btor2XSources {
+    /// Returns `true` when there are no uninitialized states, X-constant inputs,
+    /// or plain undriven inputs.
+    pub fn is_empty(&self) -> bool {
+        self.uninit_states.is_empty()
+            && self.x_const_inputs.is_empty()
+            && self.undriven_inputs.is_empty()
+    }
+}
+
 /// A design lowered to Btor2.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Lowered {
@@ -618,4 +662,12 @@ pub struct Lowered {
     /// period of the fastest one.
     #[serde(default)]
     pub half_cycle: bool,
+    /// Structured manifest of uninitialized states, X-constant inputs, and undriven inputs
+    /// emitted in [`Self::btor2`].
+    #[serde(default)]
+    pub x_sources: Btor2XSources,
+    /// Deterministic symbolic constant `state` nodes (`(* anyconst *)`, `next(s) == s`, no `init`)
+    /// emitted in [`Self::btor2`], kept separate from genuine uninitialized 4-state RTL flops/latches.
+    #[serde(default)]
+    pub anyconst_states: Vec<Btor2XSource>,
 }

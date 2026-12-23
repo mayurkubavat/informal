@@ -55,6 +55,7 @@ pub(crate) struct Loaded {
     pub(crate) property_hash: u64,
     pub(crate) folded: Option<Folded>,
     pub(crate) merged: Vec<(informal_aig::Lit, informal_aig::Lit)>,
+    pub(crate) lowered_expr_inits: bool,
 }
 
 /// Stage-1 shared base: parsed from disk, hashed, COI-simplified, and
@@ -68,6 +69,7 @@ struct BaseLoaded {
     property_hash: u64,
     merged: Vec<(informal_aig::Lit, informal_aig::Lit)>,
     can_fold: bool,
+    lowered_expr_inits: bool,
 }
 
 fn has_free_clock(g: &Aig) -> bool {
@@ -85,6 +87,15 @@ fn load_base(req: &CheckRequest, ctx: &RunContext, tier: u8) -> Result<BaseLoade
     if g.bads.is_empty() {
         return Err("model has no bad-state property".into());
     }
+    // Lower symbolic `Init::Expr` latches once at preparation time so every
+    // bit-level prover (IC3, IC3-MT, IC3-INN, GLA, IMC, CAR, Swarm) handles
+    // symbolic Btor2 initializers seamlessly without aborting.
+    let lowered_expr_inits = g.latches.iter().any(|l| matches!(l.init, Init::Expr(_)));
+    let g = if lowered_expr_inits {
+        informal_aig::aiger::lower_expr_inits(&g)
+    } else {
+        g
+    };
     // Always compute design & property hashes so cached `Prepared` slots carry
     // stable identities for both `INFORMAL_INV_STORE` and `LemmaHub`.
     let design_hash = store::design_hash(&g);
@@ -184,6 +195,7 @@ fn load_base(req: &CheckRequest, ctx: &RunContext, tier: u8) -> Result<BaseLoade
         property_hash,
         merged,
         can_fold,
+        lowered_expr_inits,
     })
 }
 
@@ -239,6 +251,7 @@ fn derive_loaded(base: &BaseLoaded, fold: bool, ctx: &RunContext) -> Result<Load
                     ok,
                 }),
                 merged: base.merged.clone(),
+                lowered_expr_inits: base.lowered_expr_inits,
             });
         }
     }
@@ -250,6 +263,7 @@ fn derive_loaded(base: &BaseLoaded, fold: bool, ctx: &RunContext) -> Result<Load
         property_hash: base.property_hash,
         folded: None,
         merged: base.merged.clone(),
+        lowered_expr_inits: base.lowered_expr_inits,
     })
 }
 
@@ -282,6 +296,9 @@ pub struct Prepared {
     /// What latch correspondence merged, as equalities between literals
     /// of the loaded model's latches (see [`crate::certify::equalities`]).
     pub merged: Vec<(informal_aig::Lit, informal_aig::Lit)>,
+    /// True when symbolic [`Init::Expr`] latches were lowered via
+    /// [`informal_aig::aiger::lower_expr_inits`] before simplification.
+    pub lowered_expr_inits: bool,
 }
 
 impl std::ops::Deref for Prepared {
@@ -466,6 +483,7 @@ fn build_prepared(ctx: &RunContext, base: &BaseLoaded, fold: bool) -> Result<Pre
         property_hash,
         folded,
         merged,
+        lowered_expr_inits,
     } = derive_loaded(base, fold, ctx)?;
     if ctx.should_stop() {
         return Err(ctx.stop_reason().to_string());
@@ -483,6 +501,7 @@ fn build_prepared(ctx: &RunContext, base: &BaseLoaded, fold: bool) -> Result<Pre
         property_hash,
         folded,
         merged,
+        lowered_expr_inits,
     })
 }
 

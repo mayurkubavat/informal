@@ -349,7 +349,7 @@ endmodule
             env.conflict(),
             "contradictory assumptions must flag conflict: {env:?}"
         );
-        assert_eq!(env.conflict_set, ["m_always_en", "m_stop_at_2"]);
+        assert_eq!(env.conflict_set, ["m_always_en", "m_stop_at_2", "reset"]);
         let p = sess
             .props
             .iter()
@@ -366,7 +366,7 @@ endmodule
         sh_conf
             .eval("check_assumptions -depth 20 -conflict")
             .unwrap(),
-        "m_always_en m_stop_at_2"
+        "m_always_en m_stop_at_2 reset"
     );
 
     // 3. Automated over-constraint detection B: reachable dead-state / trap-state detection

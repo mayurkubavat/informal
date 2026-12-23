@@ -144,7 +144,9 @@ endmodule
     for eng_name in ["informal-klive", "informal-rlive", "informal-ic3"] {
         let cdir = dir.join(format!("certs_safe_{eng_name}"));
         let mut s = Session::new(eng.clone(), dir.join(format!("work_safe_{eng_name}")));
-        s.certificates = Some(cdir.clone());
+        if eng_name == "informal-ic3" {
+            s.certificates = Some(cdir.clone());
+        }
         let sh = Shell::new(s, Flavor::Jg);
         sh.eval(&format!(
             "analyze -sv12 {{{}}}\n\

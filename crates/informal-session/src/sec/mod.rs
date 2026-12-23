@@ -32,7 +32,7 @@ pub use prove::{format_report, prove_sec};
 use crate::session::Session;
 use informal_ir::{Model, Op, Sort};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -289,12 +289,36 @@ pub(super) fn tick_reset_for_clocks(
 
 pub(super) fn is_internal_helper(rel: &str) -> bool {
     let leaf = rel.rsplit('.').next().unwrap_or(rel);
-    rel.starts_with("informal_")
-        || leaf.starts_with("informal_")
+    let has_prefixed_helper = |s: &str| {
+        ["informal_", "svlang_"].iter().any(|pfx| {
+            s.strip_prefix(pfx).is_some_and(|rest| {
+                rest.starts_with("sva_")
+                    || rest.starts_with("past_")
+                    || rest.starts_with("was_")
+                    || rest.starts_with("clk_")
+                    || rest.starts_with("clkdata_")
+                    || rest.starts_with("x_")
+                    || rest.starts_with("meminit_")
+                    || rest.starts_with("sec_")
+                    || matches!(
+                        rest,
+                        "init_step" | "step" | "clock" | "clock_phase" | "reset" | "partial_init"
+                    )
+            })
+        })
+    };
+    has_prefixed_helper(rel)
+        || has_prefixed_helper(leaf)
         || leaf.starts_with("_sva_")
         || leaf.starts_with("_past_")
         || leaf.starts_with("_was_")
         || leaf.starts_with("_clk_")
+        || leaf.starts_with("_clkdata_")
+        || rel.contains("._sva_")
+        || rel.contains("._past_")
+        || rel.contains("._was_")
+        || rel.contains("._clk_")
+        || rel.contains("._clkdata_")
 }
 
 pub(super) fn sanitize_ident(raw: &str) -> String {
@@ -432,6 +456,29 @@ pub(super) struct DualTarget {
     pub(super) latency: u32,
 }
 
+pub(super) struct SecXMeta {
+    pub(super) uninit_syms: HashSet<String>,
+    pub(super) anyconst_syms: HashSet<String>,
+}
+
+impl SecXMeta {
+    pub(super) fn from_lowered(l: &informal_svlang::Lowered) -> Self {
+        Self {
+            uninit_syms: l
+                .x_sources
+                .uninit_states
+                .iter()
+                .map(|x| x.symbol.clone())
+                .collect(),
+            anyconst_syms: l.anyconst_states.iter().map(|x| x.symbol.clone()).collect(),
+        }
+    }
+
+    pub(super) fn is_uninit_x(&self, raw: &str) -> bool {
+        !self.anyconst_syms.contains(raw) && self.uninit_syms.contains(raw)
+    }
+}
+
 pub(super) struct DualMiterInputs<'a> {
     pub(super) m_spec: &'a Model,
     pub(super) spec_top: &'a str,
@@ -439,6 +486,8 @@ pub(super) struct DualMiterInputs<'a> {
     pub(super) imp_top: &'a str,
     pub(super) input_pairs: &'a [(u32, u32, String)],
     pub(super) state_pairs: &'a [(u32, u32, String)],
+    pub(super) spec_x_meta: Option<&'a SecXMeta>,
+    pub(super) imp_x_meta: Option<&'a SecXMeta>,
     pub(super) lec: bool,
     pub(super) skip_steps: u32,
     pub(super) spec_half_cycle: bool,
@@ -496,4 +545,94 @@ pub(super) fn find_state_line(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn design_with_output(top: &str, out_port: &str) -> informal_svlang::Design {
+        informal_svlang::Design {
+            ok: true,
+            tops: vec![top.to_string()],
+            hierarchy: vec![informal_svlang::Scope {
+                path: top.to_string(),
+                name: top.to_string(),
+                module: top.to_string(),
+                signals: vec![informal_svlang::ScopeSignal {
+                    name: out_port.to_string(),
+                    width: 8,
+                    kind: "port".to_string(),
+                    dir: Some("output".to_string()),
+                }],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn inf_h2_lec_one_sided_next_errors_and_does_not_cut() {
+        // Spec defines `next` on state `q` (`q' = d`); Imp leaves `q` without `next`.
+        let spec_btor = "\
+1 sort bitvec 8
+2 input 1 top.d
+3 state 1 top.q
+4 next 1 3 2
+; informal-trace-outputs
+5 output 3 top.y
+";
+        let imp_btor = "\
+1 sort bitvec 8
+2 input 1 top.d
+3 state 1 top.q
+; informal-trace-outputs
+4 output 3 top.y
+";
+        let work =
+            std::env::temp_dir().join(format!("informal-inf-h2-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        let mut s = Session::new(Vec::new(), work.clone());
+        let d_spec = design_with_output("top", "y");
+        let d_imp = design_with_output("top", "y");
+        let setup = SecSetup {
+            spec_top: Some("top".into()),
+            imp_top: Some("top".into()),
+            lec: true,
+            ..Default::default()
+        };
+
+        for (lhs, rhs, tag) in [
+            (spec_btor, imp_btor, "spec_has_next_imp_missing"),
+            (imp_btor, spec_btor, "imp_has_next_spec_missing"),
+        ] {
+            let checks = prove_sec_from_btor(
+                &mut s,
+                &setup,
+                "top",
+                "top",
+                &d_spec,
+                &d_imp,
+                lhs,
+                rhs,
+                None,
+                Some(Duration::from_secs(5)),
+            )
+            .expect("prove_sec_from_btor");
+            let reg_chk = checks
+                .iter()
+                .find(|c| c.name == "lec_reg_q")
+                .unwrap_or_else(|| panic!("{tag}: expected lec_reg_q check, got {checks:?}"));
+            assert!(
+                matches!(reg_chk.status, SecStatus::Error(_)),
+                "{tag}: one-sided Op::Next must emit SecStatus::Error, got {reg_chk:?}"
+            );
+            assert!(
+                !checks.iter().all(|c| c.status == SecStatus::Proven),
+                "{tag}: one-sided Op::Next must NOT prove all LEC checks: {checks:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&work);
+    }
 }

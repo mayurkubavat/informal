@@ -147,6 +147,14 @@ pub struct Aig {
     pub bads: Vec<Lit>,
     /// Global invariant constraints that must hold at every cycle of a trace.
     pub constraints: Vec<Lit>,
+    /// Optional symbol names for [`Self::bads`] (`b<k>` in AIGER 1.9).
+    pub bad_names: Vec<Option<String>>,
+    /// Optional symbol names for [`Self::constraints`] (`c<k>` in AIGER 1.9).
+    pub constraint_names: Vec<Option<String>>,
+    /// Optional symbol names for [`Self::justice`] (`j<k>` in AIGER 1.9).
+    pub justice_names: Vec<Option<String>>,
+    /// Optional symbol names for [`Self::fairness`] (`f<k>` in AIGER 1.9).
+    pub fairness_names: Vec<Option<String>>,
     /// Names for inputs and latches, by variable (when known).
     pub names: HashMap<u32, String, Fixed>,
     /// Named Btor2 `output` lines (bits LSB first), kept only so a trace

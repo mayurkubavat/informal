@@ -388,6 +388,38 @@ impl Session {
         }
     }
 
+    /// True when `p` is an `assume -from_assert` helper for a top-module RTL
+    /// liveness assertion whose standalone source text carries an explicit
+    /// leading clock and no enclosing procedural enabling guard, so it can be
+    /// recompiled directly by svlang as a command `assume property`.
+    fn is_top_rtl_liveness_helper(&self, p: &Property) -> bool {
+        if !p.enabled || p.kind != Kind::Assume || !p.rtl_from_assert || p.macro_call.is_some() {
+            return false;
+        }
+        let Some(orig) = p.from_assert.as_deref() else {
+            return false;
+        };
+        let Some(top) = self.design.top.as_deref() else {
+            return false;
+        };
+        let in_top = orig
+            .strip_prefix(top)
+            .and_then(|r| r.strip_prefix('.'))
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains('.'));
+        if !in_top
+            || p.expr.trim().is_empty()
+            || !has_leading_clock(&p.expr)
+            || self.check_names(&p.expr).is_err()
+        {
+            return false;
+        }
+        self.elab.as_ref().is_some_and(|d| {
+            d.properties
+                .iter()
+                .any(|f| target_name(&f.name) == orig && f.liveness && !f.has_proc_enable)
+        })
+    }
+
     /// The enabled properties given by command, each as the name of its
     /// check and a whole directive on its clock: its own clocking event, or
     /// the first declared clock.
@@ -395,7 +427,7 @@ impl Session {
         let mut out = Vec::new();
         let given = |p: &&Property| {
             !p.rtl
-                && !p.rtl_from_assert
+                && (!p.rtl_from_assert || self.is_top_rtl_liveness_helper(p))
                 && !p.miter_backed
                 && p.copy_of.is_none()
                 && p.enabled
@@ -403,7 +435,7 @@ impl Session {
         };
         for p in self.props.iter().filter(given) {
             let expr = p.expr.trim();
-            let clocked = if expr.starts_with('@') {
+            let clocked = if has_leading_clock(expr) {
                 expr.to_string()
             } else {
                 let c = self.clocks.first().ok_or_else(|| {
@@ -432,7 +464,8 @@ impl Session {
         &self,
         task: &str,
     ) -> Result<(String, Vec<informal_svlang::RtlProperty>), String> {
-        self.lower_opts(task, false, false)
+        self.lower_opts_full(task, false, false)
+            .map(|l| (l.btor2, l.properties))
     }
 
     pub(crate) fn lower_for_coverage(
@@ -441,15 +474,23 @@ impl Session {
         branch_covers: bool,
         toggle_covers: bool,
     ) -> Result<(String, Vec<informal_svlang::RtlProperty>), String> {
-        self.lower_opts(task, branch_covers, toggle_covers)
+        self.lower_opts_full(task, branch_covers, toggle_covers)
+            .map(|l| (l.btor2, l.properties))
     }
 
-    fn lower_opts(
+    /// Lowers `task` and returns the full [`informal_svlang::Lowered`] payload
+    /// (including `x_sources` and `anyconst_states`) with task assumptions and
+    /// abstractions applied to `btor2`.
+    pub(crate) fn lower_for_xprop(&self, task: &str) -> Result<informal_svlang::Lowered, String> {
+        self.lower_opts_full(task, false, false)
+    }
+
+    fn lower_opts_full(
         &self,
         task: &str,
         branch_covers: bool,
         toggle_covers: bool,
-    ) -> Result<(String, Vec<informal_svlang::RtlProperty>), String> {
+    ) -> Result<informal_svlang::Lowered, String> {
         let req = informal_svlang::Request {
             files: self.design.files.clone(),
             defines: self.design.defines.clone(),
@@ -538,7 +579,7 @@ impl Session {
             return Err("stopped".into());
         }
         let cancel = Some(self.stop.as_ref());
-        let l = match self.compiled.as_deref() {
+        let mut l = match self.compiled.as_deref() {
             Some(c) if c.matches_request(&req) && c.is_fresh() => {
                 informal_svlang::lower_from_compiled_cancel(c, &req, cancel)
             }
@@ -553,7 +594,7 @@ impl Session {
         if l.ok {
             let disabled = self.disabled_rtl_assumptions(task);
             let mut btor2 = if disabled.is_empty() {
-                l.btor2
+                std::mem::take(&mut l.btor2)
             } else {
                 let of = match task {
                     EMBEDDED => String::new(),
@@ -570,7 +611,11 @@ impl Session {
                 .props
                 .iter()
                 .filter(|p| {
-                    p.enabled && p.kind == Kind::Assume && p.task == task && p.rtl_from_assert
+                    p.enabled
+                        && p.kind == Kind::Assume
+                        && p.task == task
+                        && p.rtl_from_assert
+                        && !self.is_top_rtl_liveness_helper(p)
                 })
                 .filter_map(|p| {
                     p.from_assert
@@ -579,7 +624,7 @@ impl Session {
                 })
                 .collect();
             if !rtl_helpers.is_empty() {
-                btor2 = inject_rtl_assert_assumptions(&btor2, &rtl_helpers);
+                btor2 = inject_rtl_assert_assumptions(&btor2, &rtl_helpers)?;
             }
             if !self.counter_abstractions.is_empty() {
                 self.log(&format!(
@@ -603,7 +648,8 @@ impl Session {
                     self.design.top.as_deref(),
                 )?;
             }
-            Ok((btor2, l.properties))
+            l.btor2 = btor2;
+            Ok(l)
         } else {
             Err(format!("svlang: {}", l.errors.join("; ")))
         }
@@ -663,10 +709,16 @@ impl Session {
 }
 
 /// Injects `constraint <-bad_arg> <assume_sym>` lines for RTL assertions promoted via
-/// `assume -from_assert`, bumping trailing `; informal-trace-outputs` IDs to stay monotonic.
-fn inject_rtl_assert_assumptions(btor: &str, helpers: &[(String, String)]) -> String {
+/// `assume -from_assert`, emitting one constraint per matching `bad` line (`INF-H7`),
+/// failing closed on uncompiled `justice` liveness targets (`MC-8`), and bumping trailing
+/// `; informal-trace-outputs` IDs to stay monotonic.
+fn inject_rtl_assert_assumptions(
+    btor: &str,
+    helpers: &[(String, String)],
+) -> Result<String, String> {
     let (core, trace_sec) = informal_svlang::split_trace(btor);
-    let mut bad_args: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    let mut bad_args: std::collections::HashMap<&str, Vec<i64>> = std::collections::HashMap::new();
+    let mut justice_syms: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut max_core_id: u32 = 0;
     for l in core.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -675,22 +727,35 @@ fn inject_rtl_assert_assumptions(btor: &str, helpers: &[(String, String)]) -> St
         }
         if w.get(1) == Some(&"bad") {
             if let (Some(Ok(arg)), Some(&sym)) = (w.get(2).map(|s| s.parse::<i64>()), w.get(3)) {
-                bad_args.insert(sym, arg);
+                bad_args.entry(sym).or_default().push(arg);
+            }
+        } else if let Some(("justice", sym)) = super::target_of(l) {
+            if !sym.is_empty() {
+                justice_syms.insert(sym);
             }
         }
     }
     let mut extra = String::new();
     let mut added: u32 = 0;
     for (orig_sym, assume_sym) in helpers {
-        if let Some(&bad_arg) = bad_args.get(orig_sym.as_str()) {
-            added += 1;
-            let cid = max_core_id + added;
-            let hold_arg = -bad_arg;
-            extra.push_str(&format!("{cid} constraint {hold_arg} {assume_sym}\n"));
+        if justice_syms.contains(orig_sym.as_str()) {
+            return Err(format!(
+                "assume -from_assert on liveness property '{orig_sym}' is not supported by raw bad-negation; declare an assume property instead"
+            ));
+        }
+        if let Some(args) = bad_args.get(orig_sym.as_str()) {
+            for &bad_arg in args {
+                added += 1;
+                extra.push_str(&format!(
+                    "{} constraint {} {assume_sym}\n",
+                    max_core_id + added,
+                    -bad_arg
+                ));
+            }
         }
     }
     if added == 0 {
-        return btor.to_string();
+        return Ok(btor.to_string());
     }
     let mut out = String::with_capacity(btor.len() + extra.len() + 64);
     out.push_str(core);
@@ -698,19 +763,78 @@ fn inject_rtl_assert_assumptions(btor: &str, helpers: &[(String, String)]) -> St
         out.push('\n');
     }
     out.push_str(&extra);
-    if !trace_sec.is_empty() {
-        for l in trace_sec.lines() {
-            let w: Vec<&str> = l.split_whitespace().collect();
-            if w.get(1) == Some(&"output") {
-                if let Some(Ok(oid)) = w.first().map(|s| s.parse::<u32>()) {
-                    let new_id = oid + added;
-                    out.push_str(&format!("{new_id} {}\n", w[1..].join(" ")));
-                    continue;
-                }
+    for l in trace_sec.lines() {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if w.get(1) == Some(&"output") {
+            if let Some(Ok(oid)) = w.first().map(|s| s.parse::<u32>()) {
+                out.push_str(&format!("{} {}\n", oid + added, w[1..].join(" ")));
+                continue;
             }
-            out.push_str(l);
-            out.push('\n');
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// True iff `expr` begins with `@(...)`, optionally preceded by `disable iff (...)`.
+fn has_leading_clock(expr: &str) -> bool {
+    let is_id = |s: &str| {
+        s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let s = expr.trim_start();
+    if s.starts_with('@') {
+        return true;
+    }
+    let Some(r) = s.strip_prefix("disable").filter(|r| !is_id(r)) else {
+        return false;
+    };
+    let Some(r) = r.trim_start().strip_prefix("iff").filter(|r| !is_id(r)) else {
+        return false;
+    };
+    let r = r.trim_start();
+    if !r.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (idx, ch) in r.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 1 => return r[idx + 1..].trim_start().starts_with('@'),
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
         }
     }
-    out
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{has_leading_clock, inject_rtl_assert_assumptions};
+
+    #[test]
+    fn inject_rtl_assert_assumptions_emits_all_multi_bad_and_rejects_justice() {
+        assert!(has_leading_clock("@(posedge clk) a"));
+        assert!(has_leading_clock("disable iff (!rst_n) @(posedge clk) a"));
+        assert!(!has_leading_clock(
+            "disable iff (rst) req |-> @(posedge clk_b) s_eventually gnt"
+        ));
+        assert!(!has_leading_clock("s_eventually gnt"));
+        let btor = "1 sort bitvec 1\n2 input 1 top.x\n3 input 1 top.y\n\
+            4 bad 2 top.a_multi\n5 bad 3 top.a_multi\n6 justice 1 2 top.a_live\n\
+            ; informal-trace-outputs\n7 output 2 top.out_x\n";
+        let out = inject_rtl_assert_assumptions(btor, &[("top.a_multi".into(), "m_multi".into())])
+            .unwrap();
+        assert!(out.contains("7 constraint -2 m_multi\n"), "{out}");
+        assert!(out.contains("8 constraint -3 m_multi\n"), "{out}");
+        assert!(out.contains("9 output 2 top.out_x\n"), "{out}");
+        let err = inject_rtl_assert_assumptions(btor, &[("top.a_live".into(), "m_live".into())])
+            .unwrap_err();
+        assert!(
+            err.contains("liveness") && err.contains("top.a_live"),
+            "{err}"
+        );
+    }
 }

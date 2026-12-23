@@ -17,7 +17,7 @@ use crate::miter::{
 };
 use crate::session::{glob, Session};
 use informal_engine::{LemmaHub, Verdict};
-use informal_ir::Op;
+use informal_ir::{Op, Sort};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -138,18 +138,41 @@ pub fn prove(
         Some(t) => s.task_name(t)?,
         None => s.current_task.clone(),
     };
-    let (full_btor, _) = s.lower_for_coverage(&task_name, false, false)?;
-    let m = parse_full_model(&full_btor)?;
+    let lowered = s.lower_for_xprop(&task_name)?;
+    let m = parse_full_model(&lowered.btor2)?;
     let top = s.design.top.clone();
 
-    // 1. Identify X-source inputs (`informal_x_*`, `*_undriven`, plus user `-x_source`).
+    let x_in_syms: HashSet<&str> = lowered
+        .x_sources
+        .x_const_inputs
+        .iter()
+        .chain(&lowered.x_sources.undriven_inputs)
+        .filter(|x| !x.symbol.is_empty())
+        .map(|x| x.symbol.as_str())
+        .collect();
+    let uninit_syms: HashSet<&str> = lowered
+        .x_sources
+        .uninit_states
+        .iter()
+        .filter(|x| !x.symbol.is_empty())
+        .map(|x| x.symbol.as_str())
+        .collect();
+    let anyconst_syms: HashSet<&str> = lowered
+        .anyconst_states
+        .iter()
+        .filter(|x| !x.symbol.is_empty())
+        .map(|x| x.symbol.as_str())
+        .collect();
+
+    // 1. Identify X-source inputs by symbol (immune to abstraction renumbering) + user `-x_source`.
     let mut diverging_inputs: HashSet<u32> = HashSet::new();
     let mut diverging_nodes: HashMap<u32, String> = HashMap::new();
     for l in m.lines().filter(|l| l.op == Op::Input) {
-        if let Some(sym) = l.symbol.as_deref() {
-            if sym.starts_with("informal_x_") || sym.ends_with("_undriven") {
-                diverging_inputs.insert(l.id);
-            }
+        let sym_match = l.symbol.as_deref().is_some_and(|sym| {
+            x_in_syms.contains(sym) || sym.starts_with("informal_x_") || sym.ends_with("_undriven")
+        });
+        if sym_match {
+            diverging_inputs.insert(l.id);
         }
     }
     for src_name in &s.xprop.x_sources {
@@ -165,24 +188,35 @@ pub fn prove(
         }
     }
 
-    // 2. Tie waived source flops (`-waiver -source`) or internal helper flops so they don't inject X.
+    // 2. Tie non-X states (`(* anyconst *)`, internal helpers, 2-state) and waived sources.
+    //    For SV designs, `lowered.x_sources.uninit_states` is authoritative for BitVec states
+    //    (covering 4-state flops, latches, and computed-clock flops); uninitialized `Sort::Array`
+    //    memories also diverge unless explicitly waived.
+    let has_sv_files = s.design.files.iter().any(|p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_none_or(|e| !e.eq_ignore_ascii_case("btor") && !e.eq_ignore_ascii_case("btor2"))
+    });
     let mut tied_uninit_states: HashSet<u32> = HashSet::new();
     for l in m.lines().filter(|l| l.op == Op::State) {
-        let Some(sym) = l.symbol.as_deref() else {
-            continue;
+        let sym = l.symbol.as_deref();
+        let is_anyconst = sym.is_some_and(|name| anyconst_syms.contains(name));
+        let is_array = matches!(l.sort.and_then(|sid| m.sort(sid)), Some(Sort::Array { .. }));
+        let is_uninit_x =
+            !is_anyconst && (sym.is_some_and(|name| uninit_syms.contains(name)) || is_array);
+        let waived_src = sym.is_some_and(|name| {
+            s.xprop
+                .waivers
+                .iter()
+                .filter(|w| w.source_only)
+                .any(|w| glob(&w.pattern, name) || name.contains(w.pattern.as_str()))
+        });
+        let should_tie = if has_sv_files {
+            !is_uninit_x || waived_src
+        } else {
+            is_anyconst || waived_src || (!is_uninit_x && sym.is_some_and(is_xprop_internal_helper))
         };
-        let internal = sym.starts_with("informal_")
-            || sym.contains("._sva_")
-            || sym.contains("._past_")
-            || sym.contains("._was_")
-            || sym.contains("._clk_");
-        let waived_src = s
-            .xprop
-            .waivers
-            .iter()
-            .filter(|w| w.source_only)
-            .any(|w| glob(&w.pattern, sym) || sym.contains(w.pattern.as_str()));
-        if internal || waived_src {
+        if should_tie {
             tied_uninit_states.insert(l.id);
         }
     }
@@ -335,6 +369,33 @@ pub fn prove(
     s.xprop.items = items;
     s.xprop.initialized = true;
     Ok(())
+}
+
+fn is_xprop_internal_helper(sym: &str) -> bool {
+    let leaf = sym.rsplit('.').next().unwrap_or(sym);
+    let has_prefixed = |s: &str| {
+        ["informal_", "svlang_"].iter().any(|pfx| {
+            s.strip_prefix(pfx).is_some_and(|rest| {
+                rest.starts_with("sva_")
+                    || rest.starts_with("past_")
+                    || rest.starts_with("was_")
+                    || rest.starts_with("clk_")
+                    || rest.starts_with("clkdata_")
+                    || rest.starts_with("meminit_")
+                    || matches!(
+                        rest,
+                        "init_step" | "step" | "clock" | "clock_phase" | "reset" | "partial_init"
+                    )
+            })
+        })
+    };
+    has_prefixed(sym)
+        || has_prefixed(leaf)
+        || sym.contains("._sva_")
+        || sym.contains("._past_")
+        || sym.contains("._was_")
+        || sym.contains("._clk_")
+        || sym.contains("._clkdata_")
 }
 
 /// Formats a tabular summary report of `check_xprop` items and verdicts.

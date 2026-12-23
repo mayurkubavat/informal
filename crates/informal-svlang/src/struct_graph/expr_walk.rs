@@ -373,6 +373,17 @@ impl<'a> Builder<'a> {
                     self.collect_expr_deps_with_parity(arena, e, None, out);
                 }
             }
+            ExprKind::Tagged { value, .. } => {
+                if let Some(v) = value {
+                    self.collect_expr_deps_with_parity(arena, *v, None, out);
+                }
+            }
+            ExprKind::Matches { expr, guard, .. } => {
+                self.collect_expr_deps_with_parity(arena, *expr, None, out);
+                if let Some(g) = guard {
+                    self.collect_expr_deps_with_parity(arena, *g, None, out);
+                }
+            }
         }
     }
 

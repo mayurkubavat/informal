@@ -115,6 +115,18 @@ impl TraceData {
 /// Replay `w` on the model at `model` (Btor2 or AIGER) and return structured
 /// [`TraceData`] that can be written as both VCD and FST without re-simulating.
 pub fn replay_witness(model: &Path, w: &Witness, prop: &str, clock: &str) -> Result<TraceData> {
+    replay_witness_multi(model, w, prop, &[clock])
+}
+
+/// Replay `w` on `model`, promoting all declared `clocks` to the top of the
+/// trace and annotating liveness lasso comments with per-clock-domain rising
+/// edge counts across the stem and loop.
+pub fn replay_witness_multi(
+    model: &Path,
+    w: &Witness,
+    prop: &str,
+    clocks: &[&str],
+) -> Result<TraceData> {
     let g = informal_aig::load(model).with_context(|| format!("loading {}", model.display()))?;
     let frames = simulate(&g, w)?;
     let bad = |f: usize| g.bads.iter().any(|&b| lit(&frames[f], b));
@@ -125,34 +137,39 @@ pub fn replay_witness(model: &Path, w: &Witness, prop: &str, clock: &str) -> Res
         );
     }
 
-    // Named inputs and latches, grouped into words by `name[i]`.
-    // A design on both clock edges: one frame is half a clock cycle, and
-    // the model's clock phase register gives the clock's level in it.
     let half_cycle = g.latches.iter().any(|l| {
         g.names
             .get(&var(l.lit))
             .is_some_and(|n| split_index(n).0 == HALF_CYCLE)
     });
-    let clock_leaf = clock.rsplit('.').next().unwrap_or(clock);
-    let mut clock_input = None;
+    let mut clock_leaves: Vec<&str> = Vec::new();
+    for &c in clocks {
+        let leaf = c.rsplit('.').next().unwrap_or(c);
+        if !leaf.is_empty() && !clock_leaves.contains(&leaf) {
+            clock_leaves.push(leaf);
+        }
+    }
+    if clock_leaves.is_empty() {
+        clock_leaves.push("clk");
+    }
+    let mut clock_inputs: Vec<Option<u32>> = vec![None; clock_leaves.len()];
     let mut words: BTreeMap<String, Vec<(usize, u32)>> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
-    let named = g
+    for v in g
         .inputs
         .iter()
         .map(|&i| var(i))
-        .chain(g.latches.iter().map(|l| var(l.lit)));
-    for v in named {
+        .chain(g.latches.iter().map(|l| var(l.lit)))
+    {
         let Some(n) = g.names.get(&v) else { continue };
         let (base, idx) = split_index(n);
-        // The clock input itself: the clock lane shows it.
-        if half_cycle
-            && base
-                .split_once('.')
-                .is_some_and(|(_, leaf)| leaf == clock_leaf)
-        {
-            clock_input = Some(v);
-            continue;
+        if half_cycle {
+            if let Some(ci) = clock_leaves.iter().position(|&leaf| {
+                base == leaf || base.split_once('.').is_some_and(|(_, l)| l == leaf)
+            }) {
+                clock_inputs[ci] = Some(v);
+                continue;
+            }
         }
         if !words.contains_key(base) {
             order.push(base.to_string());
@@ -163,31 +180,39 @@ pub fn replay_witness(model: &Path, w: &Witness, prop: &str, clock: &str) -> Res
         .iter()
         .find_map(|n| n.split_once('.').map(|(t, _)| t.to_string()))
         .unwrap_or_else(|| "top".into());
+    let bit_lane = |v: u32| -> Vec<Vec<Option<bool>>> {
+        (0..frames.len())
+            .map(|f| vec![Some(frames[f][v as usize])])
+            .collect()
+    };
     let mut vars = vec![TraceVar {
         scope: vec![top.clone()],
-        name: clock_leaf.to_string(),
-        // One step per clock cycle: the clock is drawn, rising with each
-        // frame. Otherwise the model drives the clock input, and the lane
-        // shows its level in each frame.
-        bits: match clock_input {
-            Some(v) => (0..frames.len())
-                .map(|f| vec![Some(frames[f][v as usize])])
-                .collect(),
-            None => Vec::new(),
-        },
+        name: clock_leaves[0].to_string(),
+        bits: clock_inputs[0].map_or_else(Vec::new, bit_lane),
     }];
-    for base in &order {
-        let bits_of = &words[base];
-        let width = bits_of.iter().map(|&(i, _)| i + 1).max().unwrap_or(1);
-        let mut parts: Vec<String> = base.split('.').map(str::to_string).collect();
+    for (&leaf, inp) in clock_leaves.iter().zip(&clock_inputs).skip(1) {
+        if let Some(v) = *inp {
+            vars.push(TraceVar {
+                scope: vec![top.clone()],
+                name: leaf.to_string(),
+                bits: bit_lane(v),
+            });
+        }
+    }
+    let split_scope = |full: &str, remap_sva: bool| -> (Vec<String>, String) {
+        let mut parts: Vec<String> = full.split('.').map(str::to_string).collect();
         let leaf = parts.pop().unwrap_or_default();
-        // FPV helpers: the harness's own, and svlang's tick counters for
-        // properties written in the RTL.
-        if leaf.starts_with("informal_") || leaf.starts_with("_sva_") {
+        if remap_sva && (leaf.starts_with("informal_") || leaf.starts_with("_sva_")) {
             parts = vec!["informal".into()];
         } else if parts.is_empty() {
             parts.push(top.clone());
         }
+        (parts, leaf)
+    };
+    for base in &order {
+        let bits_of = &words[base];
+        let width = bits_of.iter().map(|&(i, _)| i + 1).max().unwrap_or(1);
+        let (scope, name) = split_scope(base, true);
         let bits = (0..frames.len())
             .map(|f| {
                 let mut b = vec![None; width];
@@ -197,35 +222,20 @@ pub fn replay_witness(model: &Path, w: &Witness, prop: &str, clock: &str) -> Res
                 b
             })
             .collect();
-        vars.push(TraceVar {
-            scope: parts,
-            name: leaf,
-            bits,
-        });
+        vars.push(TraceVar { scope, name, bits });
     }
-    // Combinational nets the model names with `output` lines (the slang
-    // lowering's trace section), unless an input or register already has
-    // the name. Their values come from the replay like everything else.
     for (n, bits_of) in &g.outputs {
         if words.contains_key(n.as_str()) || bits_of.is_empty() {
             continue;
         }
-        let mut parts: Vec<String> = n.split('.').map(str::to_string).collect();
-        let leaf = parts.pop().unwrap_or_default();
-        if leaf.starts_with("informal_") {
+        let (scope, name) = split_scope(n, false);
+        if name.starts_with("informal_") {
             continue;
-        }
-        if parts.is_empty() {
-            parts.push(top.clone());
         }
         let bits = (0..frames.len())
             .map(|f| bits_of.iter().map(|&b| Some(lit(&frames[f], b))).collect())
             .collect();
-        vars.push(TraceVar {
-            scope: parts,
-            name: leaf,
-            bits,
-        });
+        vars.push(TraceVar { scope, name, bits });
     }
     vars.push(TraceVar {
         scope: vec!["informal".into()],
@@ -233,24 +243,39 @@ pub fn replay_witness(model: &Path, w: &Witness, prop: &str, clock: &str) -> Res
         bits: (0..frames.len()).map(|f| vec![Some(bad(f))]).collect(),
     });
     let mut notes = Vec::new();
-    // A liveness counterexample: the frame the loop starts in. The last
-    // frame has that frame's state again, and the trace goes round from
-    // there for ever.
     let pick = g.inputs.iter().find(|&&i| {
         g.names
             .get(&var(i))
             .is_some_and(|n| n == informal_aig::l2s::SAVE)
     });
     if let Some(&pick) = pick {
-        if let Some(start) = informal_aig::l2s::lasso(
-            &(0..frames.len())
-                .map(|f| frames[f][var(pick) as usize])
-                .collect::<Vec<_>>(),
-        ) {
-            notes.push(format!(
-                "liveness: frame {} has the state of frame {start} again; the frames from {start} on repeat for ever",
-                frames.len() - 1
-            ));
+        let picks: Vec<bool> = (0..frames.len())
+            .map(|f| frames[f][var(pick) as usize])
+            .collect();
+        if let Some(start) = informal_aig::l2s::lasso(&picks) {
+            let last = frames.len() - 1;
+            let mut note = format!(
+                "liveness: frame {last} has the state of frame {start} again; the frames from {start} on repeat for ever"
+            );
+            if half_cycle {
+                let domains: Vec<String> = clock_leaves
+                    .iter()
+                    .zip(&clock_inputs)
+                    .filter_map(|(&leaf, &inp)| {
+                        let v = inp? as usize;
+                        let rise = |f: usize| !frames[f][v] && frames[f + 1][v];
+                        Some(format!(
+                            "{leaf}: stem={} loop={}",
+                            (0..start).filter(|&f| rise(f)).count(),
+                            (start..last).filter(|&f| rise(f)).count()
+                        ))
+                    })
+                    .collect();
+                if !domains.is_empty() {
+                    let _ = write!(note, " (posedge cycles: {})", domains.join(", "));
+                }
+            }
+            notes.push(note);
         }
     }
     Ok(TraceData {
@@ -321,9 +346,7 @@ fn simulate(g: &Aig, w: &Witness) -> Result<Vec<Vec<bool>>> {
     for (f, frame) in w.frames[..=w.depth].iter().enumerate() {
         let mut val = vec![false; g.nodes.len()];
         if f == 0 && has_expr_init {
-            // Evaluate frame 0 in topological order over latch `Init::Expr`
-            // dependencies so chained initializers (even forward references)
-            // resolve to their exact cycle-0 values in O(|nodes|).
+            // Evaluate frame 0 in topological order over latch `Init::Expr` dependencies.
             let mut latch_of = vec![None; g.nodes.len()];
             for (i, l) in g.latches.iter().enumerate() {
                 let v = var(l.lit) as usize;
@@ -338,30 +361,21 @@ fn simulate(g: &Aig, w: &Witness) -> Result<Vec<Vec<bool>>> {
                 }
                 stack.push((root, false));
                 while let Some((u, post)) = stack.pop() {
-                    if visit[u] == 2 {
+                    if visit[u] == 2 || (!post && visit[u] == 1) {
                         continue;
                     }
                     if post {
-                        match g.nodes[u] {
-                            Node::Latch => {
-                                if let Some(i) = latch_of[u] {
-                                    if let Init::Expr(e) = g.latches[i].init {
-                                        let b = lit(&val, e);
-                                        val[u] = b;
-                                        state[i] = b;
-                                    }
+                        if let Node::Latch = g.nodes[u] {
+                            if let Some(i) = latch_of[u] {
+                                if let Init::Expr(e) = g.latches[i].init {
+                                    let b = lit(&val, e);
+                                    (val[u], state[i]) = (b, b);
                                 }
                             }
-                            Node::And(a, b) => {
-                                val[u] = lit(&val, a) && lit(&val, b);
-                            }
-                            _ => {}
+                        } else if let Node::And(a, b) = g.nodes[u] {
+                            val[u] = lit(&val, a) && lit(&val, b);
                         }
                         visit[u] = 2;
-                        continue;
-                    }
-                    if visit[u] == 1 {
-                        // Cyclic `Init::Expr` guard: keep witness/default seed.
                         continue;
                     }
                     match g.nodes[u] {
@@ -373,26 +387,21 @@ fn simulate(g: &Aig, w: &Witness) -> Result<Vec<Vec<bool>>> {
                             val[u] = named(frame, u as u32);
                             visit[u] = 2;
                         }
-                        Node::Latch => {
-                            if let Some(i) = latch_of[u] {
-                                match g.latches[i].init {
-                                    Init::Expr(e) => {
-                                        visit[u] = 1;
-                                        stack.push((u, true));
-                                        let dep = var(e) as usize;
-                                        if visit[dep] == 0 {
-                                            stack.push((dep, false));
-                                        }
-                                    }
-                                    _ => {
-                                        val[u] = state[i];
-                                        visit[u] = 2;
-                                    }
+                        Node::Latch => match latch_of[u].map(|i| (i, g.latches[i].init)) {
+                            Some((_, Init::Expr(e))) => {
+                                visit[u] = 1;
+                                stack.push((u, true));
+                                let dep = var(e) as usize;
+                                if visit[dep] == 0 {
+                                    stack.push((dep, false));
                                 }
-                            } else {
+                            }
+                            Some((i, _)) => {
+                                val[u] = state[i];
                                 visit[u] = 2;
                             }
-                        }
+                            None => visit[u] = 2,
+                        },
                         Node::And(a, b) => {
                             visit[u] = 1;
                             stack.push((u, true));
@@ -652,39 +661,36 @@ mod tests {
     fn fst_roundtrip_and_windowed_streaming_across_blocks() {
         // Synthetic 1,000-cycle multi-signal trace split across 64-frame FST VC blocks (16 blocks).
         let frames = 1000usize;
-        let mut vars = vec![TraceVar {
-            scope: vec!["dut".into()],
-            name: "clk".into(),
-            bits: Vec::new(),
-        }];
-        vars.push(TraceVar {
-            scope: vec!["dut".into()],
-            name: "cnt".into(),
-            bits: (0..frames)
-                .map(|f| {
-                    let v = (f * 3 + 1) & 0xff;
-                    (0..8).map(|b| Some(((v >> b) & 1) == 1)).collect()
-                })
-                .collect(),
-        });
-        vars.push(TraceVar {
-            scope: vec!["dut".into(), "sub".into()],
-            name: "flag".into(),
-            bits: (0..frames).map(|f| vec![Some((f / 17) % 2 == 1)]).collect(),
-        });
-        vars.push(TraceVar {
-            scope: vec!["dut".into()],
-            name: "maybe_x".into(),
-            bits: (0..frames)
-                .map(|f| {
-                    if f % 100 == 0 {
-                        vec![None, Some(true)]
-                    } else {
-                        vec![Some(false), Some(true)]
-                    }
-                })
-                .collect(),
-        });
+        let vars = vec![
+            TraceVar {
+                scope: vec!["dut".into()],
+                name: "clk".into(),
+                bits: Vec::new(),
+            },
+            TraceVar {
+                scope: vec!["dut".into()],
+                name: "cnt".into(),
+                bits: (0..frames)
+                    .map(|f| {
+                        (0..8)
+                            .map(|b| Some((((f * 3 + 1) >> b) & 1) == 1))
+                            .collect()
+                    })
+                    .collect(),
+            },
+            TraceVar {
+                scope: vec!["dut".into(), "sub".into()],
+                name: "flag".into(),
+                bits: (0..frames).map(|f| vec![Some((f / 17) % 2 == 1)]).collect(),
+            },
+            TraceVar {
+                scope: vec!["dut".into()],
+                name: "maybe_x".into(),
+                bits: (0..frames)
+                    .map(|f| vec![(f % 100 != 0).then_some(false), Some(true)])
+                    .collect(),
+            },
+        ];
         let data = TraceData {
             prop: "a_deep".into(),
             frames,
@@ -762,26 +768,16 @@ mod tests {
 
     #[test]
     fn chained_init_expr_latches_resolve_in_topological_order() {
-        // Latch A (defined first) initializes from Latch B, which initializes
-        // from Latch C (Init::One), negated through an inverted literal:
-        //   C = 1, B = !C = 0, A = !B = 1.
-        // Without topological/fixpoint evaluation, A would see stale B=0 or
-        // inverted chains would fail to propagate.
         let mut g = Aig::new();
-        let l_a = g.latch(Init::Zero);
-        let l_b = g.latch(Init::Zero);
-        let l_c = g.latch(Init::One);
-        // Also chain through an AND gate: D = A & C (defined before A's init!).
+        let (l_a, l_b, l_c) = (g.latch(Init::Zero), g.latch(Init::Zero), g.latch(Init::One));
+        // Chain through an AND gate D = A & C (defined before A's init) and
+        // forward-referencing chained Init::Expr: C=1, B=!C=0, A=!B=1, D=1.
         let a_and_c = g.and(l_a, l_c);
         let l_d = g.latch(Init::Expr(a_and_c));
-        // Wire forward-referencing chained Init::Expr:
-        // A depends on !B, B depends on !C, C = 1 => C=1, B=0, A=1, D=1.
         g.latches[0].init = Init::Expr(informal_aig::neg(l_b));
         g.latches[1].init = Init::Expr(informal_aig::neg(l_c));
-        // Also test a 3-hop positive chain: E -> F -> G -> One (all defined in reverse order).
-        let l_e = g.latch(Init::Zero);
-        let l_f = g.latch(Init::Zero);
-        let l_g = g.latch(Init::One);
+        // 3-hop positive chain E -> F -> G -> One (defined in reverse order).
+        let (l_e, l_f, l_g) = (g.latch(Init::Zero), g.latch(Init::Zero), g.latch(Init::One));
         g.latches[4].init = Init::Expr(l_f);
         g.latches[5].init = Init::Expr(l_g);
         g.bads.push(l_e);

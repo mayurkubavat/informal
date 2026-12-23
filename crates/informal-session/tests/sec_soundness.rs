@@ -92,7 +92,8 @@ endmodule
 fn bug3_dualrail_eq_with_x_and_div_mod_by_zero_are_not_proven() {
     let dir = temp_dir("dualrail-eq-div0");
 
-    // 1. IEEE 1800-2023 §11.4.5: `(2'b00 == 2'b1x)` evaluates to `1'bx`, NOT `1'b0`.
+    // 1. IEEE 1800-2023 §11.4.5: `(2'b00 == 2'b0x)` evaluates to `1'bx`, NOT `1'b0`
+    // (whereas `2'b00 == 2'b1x` has a known bit-1 mismatch and evaluates to known `1'b0`).
     let spec_eq = dir.join("spec_eq.sv");
     let imp_eq = dir.join("imp_eq.sv");
     std::fs::write(
@@ -103,7 +104,7 @@ module eq_x (
   output logic       y
 );
   logic [1:0] rhs;
-  assign rhs = 2'b1x;
+  assign rhs = 2'b0x;
   assign y = (2'b00 == rhs) | (a[0] & 1'b0);
 endmodule
 "#,
@@ -133,7 +134,7 @@ endmodule
         prove_sec(&mut s, None, Some(Duration::from_secs(20))).expect("prove eq");
         assert!(
             matches!(s.sec.checks[0].status, SecStatus::Cex { .. }),
-            "(2'b00 == 2'b1x) vs 1'b0 must fail strict dual_rail, got {:?}",
+            "(2'b00 == 2'b0x) vs 1'b0 must fail strict dual_rail, got {:?}",
             s.sec.checks[0]
         );
     }

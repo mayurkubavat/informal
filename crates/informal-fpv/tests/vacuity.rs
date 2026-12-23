@@ -50,7 +50,10 @@ fn conflicting_rtl_assumptions_make_proofs_vacuous() {
     sh.eval("prove -all").unwrap();
     let env = sh.session.borrow().environment.clone().unwrap();
     assert!(env.conflict(), "{env:?}");
-    assert_eq!(env.conflict_set, ["conflict.m_on", "conflict.m_stop"]);
+    assert_eq!(
+        env.conflict_set,
+        ["conflict.m_on", "conflict.m_stop", "reset"]
+    );
     assert_eq!(
         a_le(&sh, "conflict.a_le"),
         ("proven", Some(Vacuity::VacuousEnvironment))
@@ -168,7 +171,7 @@ fn conflict_set_leaves_out_bystanders() {
         .unwrap();
     assert_eq!(
         sh.eval("check_assumptions -depth 20 -conflict").unwrap(),
-        "m_on m_stop"
+        "m_on m_stop reset"
     );
     // No conflict, no set.
     sh.eval("assume -disable m_stop").unwrap();
@@ -393,7 +396,7 @@ fn contradictory_fairness_is_vacuous() {
     assert_eq!(fairness(&sh), Fairness::VacuousConstraints);
     assert_eq!(
         sorted(sh.eval("check_assumptions -live -conflict").unwrap()),
-        ["m_on", "m_stop"]
+        ["m_on", "m_stop", "reset"]
     );
 }
 

@@ -1,8 +1,8 @@
 //! Two-value word-level BTOR2 dual-design miter builder for SEC and LEC.
 
 use super::{
-    is_internal_helper, is_model_reset_constraint, sanitize_ident, strip_top, DualMiterInputs,
-    DualTarget,
+    is_internal_helper, is_model_reset_constraint, sanitize_ident, state_sort_key, strip_top,
+    DualMiterInputs, DualTarget, StateSortKey,
 };
 use informal_ir::{Entry, Model, Op, Sort};
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,8 @@ pub(super) fn build_dual_miter_btor2(
         imp_top,
         input_pairs,
         state_pairs,
+        spec_x_meta,
+        imp_x_meta,
         lec,
         skip_steps,
         spec_half_cycle,
@@ -368,23 +370,58 @@ pub(super) fn build_dual_miter_btor2(
         }
     }
 
-    // 3. In SEC mode, tie matched uninitialized BitVec registers at step 0 (`first_step -> s0 == s1`).
+    // 3. In SEC mode, tie matched uninitialized BitVec/Array states (and matched uninitialized
+    //    internal helpers such as `informal_past_*` / `informal_was_*` / `informal_clkdata_*`)
+    //    at step 0 (`first_step -> s0 == s1`).
     if !lec {
         let mut step0_ties = Vec::new();
         for &(s_st, i_st, _) in state_pairs {
             if !spec_init_states.contains(&s_st) && !imp_init_states.contains(&i_st) {
-                let w_s = m_spec
+                let sk_s = m_spec
                     .line(s_st)
                     .and_then(|l| l.sort)
-                    .and_then(|sid| m_spec.width(sid));
-                let w_i = m_imp
+                    .and_then(|sid| state_sort_key(m_spec, sid));
+                let sk_i = m_imp
                     .line(i_st)
                     .and_then(|l| l.sort)
-                    .and_then(|sid| m_imp.width(sid));
-                if let (Some(ws), Some(wi)) = (w_s, w_i) {
-                    if ws == wi {
+                    .and_then(|sid| state_sort_key(m_imp, sid));
+                if let (Some(sk), Some(ik)) = (sk_s, sk_i) {
+                    if sk == ik {
                         step0_ties.push((map_s[&s_st], map_i[&i_st]));
                     }
+                }
+            }
+        }
+        let imp_uninit_helpers: HashMap<&str, (u32, StateSortKey)> = m_imp
+            .with_op(Op::State)
+            .filter(|l| !imp_init_states.contains(&l.id) && !imp_to_spec_state.contains_key(&l.id))
+            .filter_map(|l| {
+                let raw = l.symbol.as_deref()?;
+                let rel = strip_top(raw, Some(imp_top));
+                if !is_internal_helper(rel) || imp_x_meta.is_some_and(|xm| xm.is_uninit_x(raw)) {
+                    return None;
+                }
+                let sk = l.sort.and_then(|sid| state_sort_key(m_imp, sid))?;
+                Some((rel, (l.id, sk)))
+            })
+            .collect();
+        for l_s in m_spec
+            .with_op(Op::State)
+            .filter(|l| !spec_init_states.contains(&l.id) && !spec_kp_state.contains_key(&l.id))
+        {
+            let Some(raw_s) = l_s.symbol.as_deref() else {
+                continue;
+            };
+            let rel_s = strip_top(raw_s, Some(spec_top));
+            if !is_internal_helper(rel_s) || spec_x_meta.is_some_and(|xm| xm.is_uninit_x(raw_s)) {
+                continue;
+            }
+            if let (Some(sk_s), Some(&(i_st, sk_i))) = (
+                l_s.sort.and_then(|sid| state_sort_key(m_spec, sid)),
+                imp_uninit_helpers.get(rel_s),
+            ) {
+                if sk_s == sk_i {
+                    step0_ties.push((map_s[&l_s.id], map_i[&i_st]));
                 }
             }
         }
