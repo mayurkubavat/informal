@@ -583,3 +583,189 @@ fn reset_non_resettable_regs_flag_parsing_and_preservation() {
         NonResettableRegs::X
     );
 }
+
+#[test]
+fn analyze_clear_resets_all_compile_unit_state_without_leaks() {
+    let dir = std::env::temp_dir().join(format!("informal-analyze-clear-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let v1 = dir.join("v1");
+    let v1_inc = v1.join("inc");
+    let v1_lib = v1.join("lib");
+    let v2 = dir.join("v2");
+    let v2_inc = v2.join("inc");
+    std::fs::create_dir_all(&v1_inc).unwrap();
+    std::fs::create_dir_all(&v1_lib).unwrap();
+    std::fs::create_dir_all(&v2_inc).unwrap();
+
+    let v1_lib_file = v1.join("lib_cell.sv");
+    std::fs::write(&v1_lib_file, "module v1_lib_cell; endmodule\n").unwrap();
+    std::fs::write(v1_lib.join("leaf_v1.v"), "module leaf_v1; endmodule\n").unwrap();
+    std::fs::write(v1_inc.join("cfg.svh"), "`define CFG_VAL 4'd1\n").unwrap();
+    let v1_sv = v1.join("old_top.sv");
+    std::fs::write(
+        &v1_sv,
+        "`include \"cfg.svh\"\n\
+         module sub_m(input logic a, output logic b); assign b = a; endmodule\n\
+         module old_top #(parameter int P = 4) (input logic clk, input logic d, output logic [P-1:0] q);\n\
+             logic s;\n\
+             sub_m u_sub(.a(d), .b(s));\n\
+             leaf_v1 u_leaf();\n\
+             assign q = {{(P-1){1'b0}}, s};\n\
+         endmodule\n",
+    )
+    .unwrap();
+    let v1_f = v1.join("v1.f");
+    std::fs::write(
+        &v1_f,
+        format!(
+            "+incdir+{}\n+define+OLD_MACRO=1\n-y {}\n-v {}\n+libext+.v\n-timescale 1ns/1ps\n-pvalue+P=8\n{}\n",
+            v1_inc.display(),
+            v1_lib.display(),
+            v1_lib_file.display(),
+            v1_sv.display(),
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(v2_inc.join("cfg2.svh"), "`define CFG2_VAL 2'd3\n").unwrap();
+    let v2_sv = v2.join("new_top.sv");
+    std::fs::write(
+        &v2_sv,
+        "`ifdef OLD_MACRO\n\
+         THIS_MUST_NOT_COMPILE_AFTER_ANALYZE_CLEAR\n\
+         `endif\n\
+         `ifdef STALE_PRE_CLEAR\n\
+         THIS_MUST_NOT_COMPILE_EITHER\n\
+         `endif\n\
+         `include \"cfg2.svh\"\n\
+         module new_top #(parameter int P = 2) (input logic clk, output logic [P-1:0] y);\n\
+             assign y = `CFG2_VAL;\n\
+         endmodule\n",
+    )
+    .unwrap();
+    let v2_f = v2.join("v2.f");
+    std::fs::write(
+        &v2_f,
+        format!(
+            "+incdir+{}\n+define+NEW_MACRO=2\n-top new_top\n{}\n",
+            v2_inc.display(),
+            v2_sv.display(),
+        ),
+    )
+    .unwrap();
+
+    let sh = shell(Flavor::Jg);
+    // Lowering switches are session preferences and should survive `analyze -clear`.
+    sh.eval("set_lowering isunknown_is_false on").unwrap();
+    sh.eval(&format!(
+        "analyze -sv -bbox_m {{leaf_v1}} -f {}",
+        v1_f.display()
+    ))
+    .unwrap();
+    sh.eval("elaborate -top old_top -bbox_i u_sub -bbox_mul 16 -bbox_a 32 -bbox_a_bits 256")
+        .unwrap();
+    {
+        let s = sh.session.borrow();
+        assert!(s.elaborated);
+        assert!(s.elab.is_some());
+        assert!(!s.design.hierarchy.is_empty());
+        assert!(!s.hierarchy.is_empty());
+        assert_eq!(s.design.top.as_deref(), Some("old_top"));
+        assert!(!s.design.defines.is_empty());
+        assert!(!s.design.incdirs.is_empty());
+        assert!(!s.design.params.is_empty());
+        assert_eq!(s.design.bbox_instances, ["u_sub"]);
+        assert_eq!(s.design.bbox_mul, Some(16));
+        assert_eq!(s.design.bbox_a, Some(32));
+        assert_eq!(s.design.bbox_a_bits, Some(256));
+        assert_eq!(s.design.analyze_bbox, ["leaf_v1"]);
+        assert_eq!(s.design.bbox, ["leaf_v1"]);
+    }
+
+    // 1. Standalone `analyze -clear` resets every compile-unit field and elaboration cache.
+    sh.eval("analyze -clear").unwrap();
+    {
+        let s = sh.session.borrow();
+        assert!(s.design.files.is_empty());
+        assert!(s.design.defines.is_empty());
+        assert!(s.design.incdirs.is_empty());
+        assert!(s.design.library_dirs.is_empty());
+        assert!(s.design.library_files.is_empty());
+        assert!(s.design.library_exts.is_empty());
+        assert!(s.design.timescale.is_none());
+        assert!(s.design.top.is_none());
+        assert!(s.design.params.is_empty());
+        assert!(s.design.analyze_bbox.is_empty());
+        assert!(s.design.bbox.is_empty());
+        assert!(s.design.bbox_instances.is_empty());
+        assert!(s.design.bbox_mul.is_none());
+        assert!(s.design.bbox_a.is_none());
+        assert!(s.design.bbox_a_bits.is_none());
+        assert!(s.design.hierarchy.is_empty());
+        assert!(!s.elaborated);
+        assert!(s.elab.is_none());
+        assert!(s.hierarchy.is_empty());
+        assert!(s.compiled.is_none());
+        assert!(s.fast_gate.is_none());
+        assert!(s.design.isunknown_is_false);
+    }
+
+    // 2. Re-populate session 1, then switch designs in a single `analyze ... -clear ...` command.
+    sh.eval(&format!(
+        "analyze -sv -bbox_m {{leaf_v1}} -f {}",
+        v1_f.display()
+    ))
+    .unwrap();
+    sh.eval("elaborate -top old_top -bbox_i u_sub -bbox_mul 16")
+        .unwrap();
+    assert_eq!(sh.session.borrow().design.top.as_deref(), Some("old_top"));
+
+    sh.eval(&format!(
+        "analyze -sv +define+STALE_PRE_CLEAR=1 -clear -sv -f {}",
+        v2_f.display()
+    ))
+    .unwrap();
+    {
+        let s = sh.session.borrow();
+        assert_eq!(s.design.files, [std::fs::canonicalize(&v2_sv).unwrap()]);
+        assert_eq!(s.design.incdirs, [std::fs::canonicalize(&v2_inc).unwrap()]);
+        assert_eq!(
+            s.design.defines,
+            [("NEW_MACRO".to_string(), Some("2".to_string()))]
+        );
+        assert_eq!(s.design.top.as_deref(), Some("new_top"));
+        assert!(s.design.params.is_empty());
+        assert!(s.design.analyze_bbox.is_empty());
+        assert!(s.design.bbox.is_empty());
+        assert!(s.design.bbox_instances.is_empty());
+        assert!(s.design.bbox_mul.is_none());
+        assert!(s.design.library_dirs.is_empty());
+        assert!(s.design.library_files.is_empty());
+        assert!(s.design.library_exts.is_empty());
+        assert!(s.design.timescale.is_none());
+        assert!(!s.elaborated);
+        assert!(s.elab.is_none());
+    }
+
+    // Elaborating without `-top` must use `new_top` (not stale `old_top`), without stale defines or `P=8`.
+    assert_eq!(sh.eval("elaborate").unwrap(), "new_top");
+    assert!(sh.session.borrow().elaborated);
+
+    // 3. Even if `analyze -clear <missing>` fails, cleared state must not retain `elaborated == true` or stale top.
+    assert!(sh
+        .eval(&format!(
+            "analyze -clear -sv {}",
+            dir.join("does_not_exist.sv").display()
+        ))
+        .is_err());
+    {
+        let s = sh.session.borrow();
+        assert!(!s.elaborated);
+        assert!(s.design.top.is_none());
+        assert!(s.design.defines.is_empty());
+        assert!(s.design.incdirs.is_empty());
+        assert!(s.design.files.is_empty());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

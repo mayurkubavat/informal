@@ -240,15 +240,28 @@ pub(super) fn jg_analyze(s: &mut Session, a: &[String]) -> Result<Value, String>
             i += 1;
         } else if w == "-clear" {
             s.design.files.clear();
+            s.design.defines.clear();
+            s.design.incdirs.clear();
             s.design.library_dirs.clear();
             s.design.library_files.clear();
             s.design.library_exts.clear();
             s.design.timescale = None;
+            s.design.top = None;
+            s.design.params.clear();
             s.design.analyze_bbox.clear();
             s.design.bbox.clear();
+            s.design.bbox_instances.clear();
+            s.design.bbox_mul = None;
+            s.design.bbox_a = None;
+            s.design.bbox_a_bits = None;
+            s.design.hierarchy.clear();
+            s.elaborated = false;
+            s.elab = None;
+            s.hierarchy.clear();
             s.compiled = None;
             s.fast_gate = None;
             s.lp.invalidate_design();
+            words.clear();
         } else {
             words.push(a[i].clone());
         }
