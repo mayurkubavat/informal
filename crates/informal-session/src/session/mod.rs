@@ -461,64 +461,8 @@ pub(super) fn trace_model(model: &Path) -> PathBuf {
     model.with_extension("trace.btor2")
 }
 
-/// The name of the property a model line is the target of: a `bad` line
-/// (`<id> bad <node> <name>`) or a `justice` line (`<id> justice <n>
-/// <nodes> <name>`, a liveness property). `None` for any other line, and
-/// `Some("")` for a target with no name.
-pub(super) fn target_of(line: &str) -> Option<(&str, &str)> {
-    let w: Vec<&str> = line.split_whitespace().collect();
-    match w.get(1).copied() {
-        Some("bad") => Some(("bad", w.get(3).copied().unwrap_or(""))),
-        Some("justice") => {
-            let n: usize = w.get(2)?.parse().ok()?;
-            Some(("justice", w.get(3 + n).copied().unwrap_or("")))
-        }
-        _ => None,
-    }
-}
-
-/// True when the model has a target (see [`target_of`]) named `name`.
-pub(super) fn has_target(btor: &str, name: &str) -> bool {
-    btor.lines()
-        .any(|l| target_of(l).is_some_and(|(_, n)| n == name))
-}
-
-/// Drop named `constraint` and `fair` lines whose symbol is in `drop_syms`.
-pub(crate) fn drop_assumptions(btor: &str, drop_syms: &[String]) -> String {
-    btor.lines()
-        .filter(|l| {
-            let mut w = l.split_whitespace();
-            let _id = w.next();
-            match w.next() {
-                Some("constraint" | "fair") => {
-                    let _arg = w.next();
-                    match w.next() {
-                        Some(sym) => !drop_syms.iter().any(|d| d == sym),
-                        None => true,
-                    }
-                }
-                _ => true,
-            }
-        })
-        .flat_map(|l| [l, "\n"])
-        .collect()
-}
-
-/// The model with `keep` as its only target. Fairness lines only matter to
-/// a liveness target, so they go with the others when `keep` is a `bad`
-/// (an external engine may not read them).
-pub(crate) fn only_target(btor: &str, keep: &str) -> String {
-    let liveness = btor
-        .lines()
-        .any(|l| target_of(l) == Some(("justice", keep)));
-    btor.lines()
-        .filter(|l| match target_of(l) {
-            Some((_, name)) => name == keep,
-            None => liveness || l.split_whitespace().nth(1) != Some("fair"),
-        })
-        .flat_map(|l| [l, "\n"])
-        .collect()
-}
+use elaborate::transforms::has_target;
+pub(crate) use elaborate::transforms::{drop_assumptions, only_target};
 
 /// A property's full name in `task`: `<task>::<name>`, or the name alone
 /// in the embedded task.

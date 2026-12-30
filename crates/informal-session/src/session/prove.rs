@@ -454,7 +454,9 @@ impl Session {
             let reserve = timeout
                 .mul_f64(0.30)
                 .clamp(Duration::from_millis(300), Duration::from_secs(30));
-            timeout.saturating_sub(reserve).max(Duration::from_millis(300))
+            timeout
+                .saturating_sub(reserve)
+                .max(Duration::from_millis(300))
         } else {
             timeout
         };

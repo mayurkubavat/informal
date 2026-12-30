@@ -110,8 +110,7 @@ impl Session {
         let mut by_helpers: BTreeMap<Vec<String>, Vec<(usize, HashSet<u32>)>> = BTreeMap::new();
         let mut seen_checks: HashSet<&str> = HashSet::new();
         for &(slot_idx, prop_idx, prep) in items {
-            if self.props[prop_idx].bound.is_some()
-                || self.is_liveness_prop(&self.props[prop_idx])
+            if self.props[prop_idx].bound.is_some() || self.is_liveness_prop(&self.props[prop_idx])
             {
                 continue;
             }
@@ -244,8 +243,7 @@ impl Session {
             targets.len(),
             workers,
         );
-        let p1_total =
-            p1_cap.saturating_mul(targets.len().max(1) as u32) / (workers.max(1) as u32);
+        let p1_total = p1_cap.saturating_mul(targets.len().max(1) as u32) / (workers.max(1) as u32);
         let mut pass0_total = Duration::from_secs(3)
             .min(p1_total / 2)
             .min(self.time_limit / 2);
@@ -490,9 +488,7 @@ impl Session {
                     .mul_f64(ratio)
                     .max(Duration::from_secs(2).min(self.time_limit)),
             };
-            let cluster_cap = base_share
-                .min(Duration::from_secs(30))
-                .min(self.time_limit);
+            let cluster_cap = base_share.min(Duration::from_secs(30)).min(self.time_limit);
             let Some(cluster_budget) = budget_for(ctx.batch_deadline, cluster_cap) else {
                 break;
             };

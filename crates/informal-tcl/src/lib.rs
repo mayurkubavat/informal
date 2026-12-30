@@ -1,84 +1,16 @@
 //! A real Tcl 8.6 interpreter, embedded through the C API.
 //!
-//! JasperGold and VC Formal scripts are ordinary Tcl (procs, `foreach`,
-//! `expr`, `source`, namespaces), so the compatibility layer runs them in
-//! the real interpreter rather than a look-alike, and only adds the tool
-//! commands. Commands are Rust closures that take their words as strings
-//! and return a string result or an error message.
+//! Formal verification scripts are ordinary Tcl (procs, `foreach`, `expr`,
+//! `source`, namespaces), so the compatibility layer runs them in the real
+//! interpreter rather than a look-alike, and only adds the tool commands.
+//! Commands are Rust closures that take their words as strings and return a
+//! string result or an error message.
 
 #![warn(missing_docs)]
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+mod ffi_safe;
+
 use std::path::Path;
-use std::rc::Rc;
-
-#[allow(non_camel_case_types)]
-mod ffi {
-    use super::*;
-
-    #[repr(C)]
-    pub struct Tcl_Interp {
-        _private: [u8; 0],
-    }
-    #[repr(C)]
-    pub struct Tcl_Obj {
-        _private: [u8; 0],
-    }
-
-    pub type ObjCmdProc = unsafe extern "C" fn(
-        data: *mut c_void,
-        interp: *mut Tcl_Interp,
-        objc: c_int,
-        objv: *const *mut Tcl_Obj,
-    ) -> c_int;
-    pub type CmdDeleteProc = unsafe extern "C" fn(data: *mut c_void);
-
-    pub const TCL_OK: c_int = 0;
-    pub const TCL_ERROR: c_int = 1;
-    pub const TCL_GLOBAL_ONLY: c_int = 1;
-    pub const TCL_EVAL_GLOBAL: c_int = 0x020000;
-
-    extern "C" {
-        pub fn Tcl_FindExecutable(argv0: *const c_char);
-        pub fn Tcl_CreateInterp() -> *mut Tcl_Interp;
-        pub fn Tcl_DeleteInterp(interp: *mut Tcl_Interp);
-        pub fn Tcl_Init(interp: *mut Tcl_Interp) -> c_int;
-        pub fn Tcl_EvalEx(
-            interp: *mut Tcl_Interp,
-            script: *const c_char,
-            len: c_int,
-            flags: c_int,
-        ) -> c_int;
-        pub fn Tcl_EvalFile(interp: *mut Tcl_Interp, path: *const c_char) -> c_int;
-        pub fn Tcl_GetStringResult(interp: *mut Tcl_Interp) -> *const c_char;
-        pub fn Tcl_ResetResult(interp: *mut Tcl_Interp);
-        pub fn Tcl_SetObjResult(interp: *mut Tcl_Interp, obj: *mut Tcl_Obj);
-        pub fn Tcl_NewStringObj(bytes: *const c_char, len: c_int) -> *mut Tcl_Obj;
-        pub fn Tcl_NewListObj(objc: c_int, objv: *const *mut Tcl_Obj) -> *mut Tcl_Obj;
-        pub fn Tcl_GetStringFromObj(obj: *mut Tcl_Obj, len: *mut c_int) -> *const c_char;
-        pub fn Tcl_GetVar2(
-            interp: *mut Tcl_Interp,
-            name: *const c_char,
-            index: *const c_char,
-            flags: c_int,
-        ) -> *const c_char;
-        pub fn Tcl_SetVar2(
-            interp: *mut Tcl_Interp,
-            name: *const c_char,
-            index: *const c_char,
-            value: *const c_char,
-            flags: c_int,
-        ) -> *const c_char;
-        pub fn Tcl_CreateObjCommand(
-            interp: *mut Tcl_Interp,
-            name: *const c_char,
-            proc_: ObjCmdProc,
-            data: *mut c_void,
-            delete: Option<CmdDeleteProc>,
-        ) -> *mut c_void;
-        pub fn Tcl_CommandComplete(cmd: *const c_char) -> c_int;
-    }
-}
 
 /// What a command returns to Tcl.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,31 +63,7 @@ impl std::error::Error for TclError {}
 
 /// One Tcl interpreter. Not `Send`: Tcl interpreters belong to one thread.
 pub struct Interp {
-    raw: *mut ffi::Tcl_Interp,
-}
-
-fn cstr(s: &str) -> CString {
-    // Tcl strings cannot hold NUL; replace rather than fail.
-    CString::new(s.replace('\0', "\\0")).expect("NUL removed")
-}
-
-unsafe fn obj_string(obj: *mut ffi::Tcl_Obj) -> String {
-    let mut len: c_int = 0;
-    let p = ffi::Tcl_GetStringFromObj(obj, &mut len);
-    let bytes = std::slice::from_raw_parts(p as *const u8, len as usize);
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-unsafe fn new_obj(s: &str) -> *mut ffi::Tcl_Obj {
-    ffi::Tcl_NewStringObj(s.as_ptr() as *const c_char, s.len() as c_int)
-}
-
-thread_local! {
-    /// The interpreter running the innermost Rust command, for
-    /// [`caller_location`]. Commands can nest (a command that evaluates
-    /// Tcl which calls another), so the previous value is restored after.
-    static CURRENT: std::cell::Cell<*mut ffi::Tcl_Interp> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
+    raw: ffi_safe::RawInterp,
 }
 
 /// Where the Rust command now running was called from: the script file and
@@ -164,29 +72,10 @@ thread_local! {
 /// outside a command callback, or when the call did not come from a file
 /// (a console line, `eval` of a built string).
 pub fn caller_location() -> Option<(String, u32)> {
-    let raw = CURRENT.with(|c| c.get());
-    if raw.is_null() {
-        return None;
-    }
     // The evaluated `info frame` runs one level below the command, so -1
-    // is the command's own frame. The interp result is reset by the
-    // command's return value afterwards, so clobbering it here is fine.
-    let script = "info frame -1";
-    let code = unsafe {
-        ffi::Tcl_EvalEx(
-            raw,
-            script.as_ptr() as *const c_char,
-            script.len() as c_int,
-            0,
-        )
-    };
-    let text = unsafe { CStr::from_ptr(ffi::Tcl_GetStringResult(raw)) }
-        .to_string_lossy()
-        .into_owned();
-    unsafe { ffi::Tcl_ResetResult(raw) };
-    if code != ffi::TCL_OK {
-        return None;
-    }
+    // is the command's own frame. Interpreter result state is preserved across
+    // this query via `Tcl_SaveInterpState`/`Tcl_RestoreInterpState`.
+    let text = ffi_safe::eval_in_current_preserving_result("info frame -1")?;
     let dict = list_words(&text);
     let get = |k: &str| {
         dict.chunks(2)
@@ -201,24 +90,7 @@ pub fn caller_location() -> Option<(String, u32)> {
 /// The script being sourced (`info script`) while a Rust command runs;
 /// `None` outside a command or when no `source` is in progress.
 pub fn current_script() -> Option<String> {
-    let raw = CURRENT.with(|c| c.get());
-    if raw.is_null() {
-        return None;
-    }
-    let script = "info script";
-    let code = unsafe {
-        ffi::Tcl_EvalEx(
-            raw,
-            script.as_ptr() as *const c_char,
-            script.len() as c_int,
-            0,
-        )
-    };
-    let text = unsafe { CStr::from_ptr(ffi::Tcl_GetStringResult(raw)) }
-        .to_string_lossy()
-        .into_owned();
-    unsafe { ffi::Tcl_ResetResult(raw) };
-    (code == ffi::TCL_OK && !text.is_empty()).then_some(text)
+    ffi_safe::eval_in_current_preserving_result("info script").filter(|text| !text.is_empty())
 }
 
 /// Split a Tcl list the simple way `info frame` needs: words separated by
@@ -275,187 +147,51 @@ fn list_words(s: &str) -> Vec<String> {
     out
 }
 
-/// A registered command, with a flag that is set while it runs: a command
-/// that reaches itself again (through `eval` or `source`) must not get a
-/// second `&mut` to its closure.
-struct Slot {
-    busy: std::cell::Cell<bool>,
-    cmd: std::cell::UnsafeCell<Command>,
-}
-
-unsafe extern "C" fn trampoline(
-    data: *mut c_void,
-    interp: *mut ffi::Tcl_Interp,
-    objc: c_int,
-    objv: *const *mut ffi::Tcl_Obj,
-) -> c_int {
-    let raw = data as *const Slot;
-    // Hold our own strong reference for the duration of the call so that a
-    // command deleting or re-registering itself (which invokes `drop_command`
-    // synchronously) cannot free `Slot` while `cmd(&args)` or `slot.busy` is
-    // still in use.
-    Rc::increment_strong_count(raw);
-    let slot = Rc::from_raw(raw);
-    let args: Vec<String> = (0..objc as usize)
-        .map(|i| obj_string(*objv.add(i)))
-        .collect();
-    if slot.busy.replace(true) {
-        ffi::Tcl_SetObjResult(
-            interp,
-            new_obj(&format!("{}: called from inside itself", args[0])),
-        );
-        return ffi::TCL_ERROR;
-    }
-    let prev = CURRENT.with(|c| c.replace(interp));
-    // A panic must not unwind into C.
-    let out = {
-        // SAFETY: `busy` was clear, so this is the only reference to the closure.
-        let cmd = &mut *slot.cmd.get();
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cmd(&args)))
-            .unwrap_or_else(|_| Err(format!("internal error in command {}", args[0])))
-    };
-    slot.busy.set(false);
-    CURRENT.with(|c| c.set(prev));
-    drop(slot);
-    match out {
-        Ok(Value::Str(s)) => {
-            ffi::Tcl_SetObjResult(interp, new_obj(&s));
-            ffi::TCL_OK
-        }
-        Ok(Value::List(items)) => {
-            let objs: Vec<_> = items.iter().map(|s| new_obj(s)).collect();
-            ffi::Tcl_SetObjResult(
-                interp,
-                ffi::Tcl_NewListObj(objs.len() as c_int, objs.as_ptr()),
-            );
-            ffi::TCL_OK
-        }
-        Err(e) => {
-            ffi::Tcl_SetObjResult(interp, new_obj(&e));
-            ffi::TCL_ERROR
-        }
-    }
-}
-
-unsafe extern "C" fn drop_command(data: *mut c_void) {
-    drop(Rc::from_raw(data as *const Slot));
-}
-
 impl Interp {
     /// A fresh interpreter with the Tcl library loaded (so `parray`,
     /// `auto_load` and friends work when the library is installed).
     pub fn new() -> Self {
-        static INIT: std::sync::Once = std::sync::Once::new();
-        INIT.call_once(|| {
-            let exe = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.to_str().map(cstr))
-                .unwrap_or_else(|| cstr("informal"));
-            unsafe { ffi::Tcl_FindExecutable(exe.as_ptr()) };
-        });
-        let raw = unsafe { ffi::Tcl_CreateInterp() };
-        assert!(!raw.is_null(), "Tcl_CreateInterp failed");
-        // A missing init.tcl only loses library procs, not the core language.
-        if unsafe { ffi::Tcl_Init(raw) } != ffi::TCL_OK {
-            unsafe { ffi::Tcl_ResetResult(raw) };
+        Self {
+            raw: ffi_safe::RawInterp::new(),
         }
-        Interp { raw }
     }
 
     /// Define (or replace) a command.
     pub fn register(&self, name: &str, cmd: Command) {
-        let data = Rc::into_raw(Rc::new(Slot {
-            busy: std::cell::Cell::new(false),
-            cmd: std::cell::UnsafeCell::new(cmd),
-        })) as *mut c_void;
-        let name = cstr(name);
-        unsafe {
-            ffi::Tcl_CreateObjCommand(
-                self.raw,
-                name.as_ptr(),
-                trampoline,
-                data,
-                Some(drop_command),
-            )
-        };
-    }
-
-    fn finish(&self, code: c_int) -> Result<String, TclError> {
-        let result = unsafe { CStr::from_ptr(ffi::Tcl_GetStringResult(self.raw)) }
-            .to_string_lossy()
-            .into_owned();
-        if code == ffi::TCL_ERROR {
-            let info = self.get_var("errorInfo").unwrap_or_else(|| result.clone());
-            unsafe { ffi::Tcl_ResetResult(self.raw) };
-            return Err(TclError {
-                message: result,
-                info,
-            });
-        }
-        Ok(result)
+        self.raw.register(name, cmd);
     }
 
     /// Evaluate a script at global level.
     pub fn eval(&self, script: &str) -> Result<String, TclError> {
-        let code = unsafe {
-            ffi::Tcl_EvalEx(
-                self.raw,
-                script.as_ptr() as *const c_char,
-                script.len() as c_int,
-                ffi::TCL_EVAL_GLOBAL,
-            )
-        };
-        self.finish(code)
+        self.raw.eval_global(script)
     }
 
     /// `source` a file (sets `info script`, so relative paths inside work
-    /// the way the vendor tools resolve them).
+    /// the way Tcl scripts resolve them).
     pub fn eval_file(&self, path: &Path) -> Result<String, TclError> {
-        let p = cstr(&path.to_string_lossy());
-        let code = unsafe { ffi::Tcl_EvalFile(self.raw, p.as_ptr()) };
-        self.finish(code)
+        self.raw.eval_file(path)
     }
 
     /// Read a global Tcl variable, returning `None` if it is unset.
     pub fn get_var(&self, name: &str) -> Option<String> {
-        let n = cstr(name);
-        let p = unsafe {
-            ffi::Tcl_GetVar2(self.raw, n.as_ptr(), std::ptr::null(), ffi::TCL_GLOBAL_ONLY)
-        };
-        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+        self.raw.get_var(name)
     }
 
     /// Set a global Tcl variable to `value`.
     pub fn set_var(&self, name: &str, value: &str) {
-        let (n, v) = (cstr(name), cstr(value));
-        unsafe {
-            ffi::Tcl_SetVar2(
-                self.raw,
-                n.as_ptr(),
-                std::ptr::null(),
-                v.as_ptr(),
-                ffi::TCL_GLOBAL_ONLY,
-            )
-        };
+        self.raw.set_var(name, value);
     }
 
     /// True when `script` is a complete command (no open braces or quotes);
     /// the REPL keeps reading lines until it is.
     pub fn is_complete(script: &str) -> bool {
-        let s = cstr(script);
-        unsafe { ffi::Tcl_CommandComplete(s.as_ptr()) != 0 }
+        ffi_safe::RawInterp::is_complete(script)
     }
 }
 
 impl Default for Interp {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Drop for Interp {
-    fn drop(&mut self) {
-        unsafe { ffi::Tcl_DeleteInterp(self.raw) };
     }
 }
 
@@ -503,22 +239,106 @@ mod tests {
         i.register(
             "again",
             Box::new(|_| {
-                let interp = CURRENT.with(|c| c.get());
-                let script = "again";
-                let code = unsafe {
-                    ffi::Tcl_EvalEx(
-                        interp,
-                        script.as_ptr() as *const c_char,
-                        script.len() as c_int,
-                        0,
-                    )
-                };
-                Ok(Value::Str(format!("inner {}", code == ffi::TCL_ERROR)))
+                let inner = ffi_safe::eval_in_current("again").expect("active interp");
+                let msg = inner.expect_err("reentrant call must fail");
+                assert!(msg.contains("called from inside itself"), "{msg}");
+                Ok(Value::Str("inner true".into()))
             }),
         );
         assert_eq!(i.eval("again").unwrap(), "inner true");
         // And it is callable again afterwards.
         assert_eq!(i.eval("again").unwrap(), "inner true");
+    }
+
+    #[test]
+    fn nested_distinct_commands_restore_current_interp_and_reentrancy_fails_cleanly() {
+        let i = Interp::new();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let calls_outer = Rc::clone(&calls);
+        let calls_inner = Rc::clone(&calls);
+
+        i.register(
+            "outer",
+            Box::new(move |_| {
+                calls_outer.borrow_mut().push("outer-start");
+                let res = ffi_safe::eval_in_current("inner").expect("active interp");
+                assert_eq!(res.unwrap(), "inner-ok");
+                // After inner returns, CURRENT must still point to this interpreter
+                // and re-entering outer must still be rejected cleanly.
+                let reenter = ffi_safe::eval_in_current("outer").expect("active interp");
+                assert!(reenter
+                    .unwrap_err()
+                    .contains("outer: called from inside itself"));
+                calls_outer.borrow_mut().push("outer-end");
+                Ok(Value::Str("outer-ok".into()))
+            }),
+        );
+        i.register(
+            "inner",
+            Box::new(move |_| {
+                calls_inner.borrow_mut().push("inner");
+                assert!(ffi_safe::has_current_interp());
+                Ok(Value::Str("inner-ok".into()))
+            }),
+        );
+
+        assert_eq!(i.eval("outer").unwrap(), "outer-ok");
+        assert!(!ffi_safe::has_current_interp());
+        assert_eq!(*calls.borrow(), ["outer-start", "inner", "outer-end"]);
+        // Subsequent invocations succeed with clean state.
+        assert_eq!(i.eval("outer").unwrap(), "outer-ok");
+    }
+
+    #[test]
+    fn panicking_command_restores_busy_and_current_guards() {
+        let i = Interp::new();
+        let attempt = Rc::new(RefCell::new(0_u32));
+        let attempt_cb = Rc::clone(&attempt);
+
+        i.register(
+            "flaky",
+            Box::new(move |_| {
+                let mut n = attempt_cb.borrow_mut();
+                *n += 1;
+                if *n == 1 {
+                    panic!("boom inside callback");
+                }
+                Ok(Value::Str(format!("recovered-{}", *n)))
+            }),
+        );
+
+        let err = i.eval("flaky").unwrap_err();
+        assert_eq!(err.message, "internal error in command flaky");
+        assert!(
+            !ffi_safe::has_current_interp(),
+            "CURRENT must be restored after caught panic"
+        );
+        // Subsequent call must succeed, proving `Slot::busy` was cleared on unwind.
+        assert_eq!(i.eval("flaky").unwrap(), "recovered-2");
+        assert!(!ffi_safe::has_current_interp());
+    }
+
+    #[test]
+    fn caller_location_and_current_script_preserve_interp_result() {
+        let i = Interp::new();
+        i.register(
+            "probe",
+            Box::new(|_| {
+                assert!(ffi_safe::set_current_result_for_test("preexisting-result"));
+                let _ = caller_location();
+                assert_eq!(
+                    ffi_safe::get_current_result_for_test().as_deref(),
+                    Some("preexisting-result")
+                );
+                let _ = current_script();
+                assert_eq!(
+                    ffi_safe::get_current_result_for_test().as_deref(),
+                    Some("preexisting-result")
+                );
+                Ok(Value::Str("preserved".into()))
+            }),
+        );
+        assert_eq!(i.eval("probe").unwrap(), "preserved");
     }
 
     #[test]
@@ -586,17 +406,8 @@ mod tests {
         i.register(
             "self_del",
             Box::new(|_| {
-                let interp = CURRENT.with(|c| c.get());
-                let script = "rename self_del {}";
-                let code = unsafe {
-                    ffi::Tcl_EvalEx(
-                        interp,
-                        script.as_ptr() as *const c_char,
-                        script.len() as c_int,
-                        0,
-                    )
-                };
-                assert_eq!(code, ffi::TCL_OK);
+                let res = ffi_safe::eval_in_current("rename self_del {}").expect("active interp");
+                assert!(res.is_ok());
                 Ok(Value::Str("deleted".into()))
             }),
         );
@@ -630,5 +441,23 @@ mod tests {
             list_words(r"file {/tmp/a\{b\}/s.tcl} line 42"),
             vec!["file", r"/tmp/a\{b\}/s.tcl", "line", "42"]
         );
+    }
+
+    #[test]
+    fn empty_values_and_utf8_roundtrip_cleanly() {
+        let i = Interp::new();
+        assert_eq!(i.eval("").unwrap(), "");
+        i.register("empty_str", Box::new(|_| Ok(Value::Str(String::new()))));
+        i.register("empty_list", Box::new(|_| Ok(Value::List(Vec::new()))));
+        i.register(
+            "echo_utf8",
+            Box::new(|args| Ok(Value::Str(args[1..].join("|")))),
+        );
+        assert_eq!(i.eval("empty_str").unwrap(), "");
+        assert_eq!(i.eval("llength [empty_list]").unwrap(), "0");
+        assert_eq!(i.eval("echo_utf8 αβγ 日本語").unwrap(), "αβγ|日本語");
+        i.set_var("utf8_var", "λ-calc");
+        assert_eq!(i.get_var("utf8_var").as_deref(), Some("λ-calc"));
+        assert_eq!(i.get_var("definitely_unset_var"), None);
     }
 }

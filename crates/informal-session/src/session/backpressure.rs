@@ -89,9 +89,7 @@ pub(super) fn pass1_sweep_cap(
             let fair = total.saturating_mul(w) / n;
             let floor = Duration::from_millis(150).min(fair.mul_f64(0.5));
             let scaled = total.mul_f64(0.25).saturating_mul(w) / n;
-            scaled
-                .clamp(floor, Duration::from_secs(2))
-                .min(time_limit)
+            scaled.clamp(floor, Duration::from_secs(2)).min(time_limit)
         }
         None => (time_limit / 10)
             .max(Duration::from_millis(250).min(time_limit / 2))
@@ -117,9 +115,7 @@ pub(super) fn pass2_medium_cap(
             let fair = rem.saturating_mul(w) / p;
             let floor = Duration::from_secs(2).min(fair.mul_f64(0.5));
             let scaled = rem.mul_f64(0.45).saturating_mul(w) / p;
-            scaled
-                .clamp(floor, Duration::from_secs(20))
-                .min(time_limit)
+            scaled.clamp(floor, Duration::from_secs(20)).min(time_limit)
         }
         None => (time_limit / 3)
             .clamp(Duration::from_secs(2), Duration::from_secs(20))
@@ -141,8 +137,8 @@ pub(super) fn pass3_fair_cap(
         .max(Duration::from_millis(50).min(time_limit));
     match rem_batch {
         Some(rem) => {
-            let share = rem.saturating_mul(workers.max(1) as u32)
-                / (remaining_targets.max(1) as u32);
+            let share =
+                rem.saturating_mul(workers.max(1) as u32) / (remaining_targets.max(1) as u32);
             share
                 .min(rem_prop)
                 .min(rem)
@@ -333,12 +329,7 @@ mod tests {
 
         // Pass 2: rem = 20s, pending = 3, workers = 1 -> 9s / 3 = 3s.
         assert_eq!(
-            pass2_medium_cap(
-                Some(Duration::from_secs(20)),
-                Duration::from_secs(60),
-                3,
-                1
-            ),
+            pass2_medium_cap(Some(Duration::from_secs(20)), Duration::from_secs(60), 3, 1),
             Duration::from_secs(3)
         );
         // Pass 2 without rem_batch: (time_limit / 3) clamped to [2s, 20s].
@@ -379,8 +370,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(vb, Duration::from_secs(2));
-        let vb_unbounded =
-            vacuity_budget(None, Duration::from_secs(3600), None).unwrap();
+        let vb_unbounded = vacuity_budget(None, Duration::from_secs(3600), None).unwrap();
         assert_eq!(vb_unbounded, Duration::from_secs(10));
         let expired = Instant::now() - Duration::from_millis(1);
         assert!(vacuity_budget(
@@ -401,12 +391,8 @@ mod tests {
         assert_eq!(p1_tight, Duration::from_millis(10));
         assert!(p1_tight * 100 <= Duration::from_secs(2));
 
-        let p2_tight = pass2_medium_cap(
-            Some(Duration::from_secs(5)),
-            Duration::from_secs(60),
-            20,
-            1,
-        );
+        let p2_tight =
+            pass2_medium_cap(Some(Duration::from_secs(5)), Duration::from_secs(60), 20, 1);
         assert_eq!(p2_tight, Duration::from_millis(125));
         assert!(p2_tight * 20 <= Duration::from_secs(5));
     }

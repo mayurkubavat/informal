@@ -200,13 +200,8 @@ impl Session {
                         "{}: proved via automatic {slots}-slot memory abstraction ({winner_eng})",
                         self.props[i].name
                     ));
-                    let stats = crate::stats::ProofStats::of_run(
-                        &status,
-                        &abs_o.profile,
-                        ms,
-                        None,
-                        usage,
-                    );
+                    let stats =
+                        crate::stats::ProofStats::of_run(&status, &abs_o.profile, ms, None, usage);
                     return Some(CheckOneOutcome {
                         status,
                         trace: None,
