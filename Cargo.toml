@@ -85,9 +85,9 @@ informal-repair = { path = "engines/meta/repair" }
 informal-phase = { path = "engines/meta/phase" }
 informal-hotcut = { path = "engines/meta/hotcut" }
 informal-svlang = { path = "crates/informal-svlang" }
-svlang = { git = "https://github.com/mayurkubavat/svlang.git", rev = "ddb90457e9e4e09bee86bcd73556ffa20295c09e" }
-svlang-lint = { git = "https://github.com/mayurkubavat/svlang.git", rev = "ddb90457e9e4e09bee86bcd73556ffa20295c09e" }
-svlang-model = { git = "https://github.com/mayurkubavat/svlang.git", rev = "ddb90457e9e4e09bee86bcd73556ffa20295c09e" }
+svlang = { git = "https://github.com/mayurkubavat/svlang.git", rev = "10878dda367098422b851e0428a740b8d3bf3f20" }
+svlang-lint = { git = "https://github.com/mayurkubavat/svlang.git", rev = "10878dda367098422b851e0428a740b8d3bf3f20" }
+svlang-model = { git = "https://github.com/mayurkubavat/svlang.git", rev = "10878dda367098422b851e0428a740b8d3bf3f20" }
 informal-bitwuzla = { path = "engines/word/wsmt" }
 informal-mcp = { path = "crates/informal-mcp" }
 informal-upf = { path = "crates/informal-upf" }
