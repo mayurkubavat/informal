@@ -1626,8 +1626,8 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sv-aiger"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-btor2",
  "sv-netlist",
@@ -1635,13 +1635,13 @@ dependencies = [
 
 [[package]]
 name = "sv-bigint"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 
 [[package]]
 name = "sv-btor2"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-netlist",
  "sv-semantic",
@@ -1649,8 +1649,8 @@ dependencies = [
 
 [[package]]
 name = "sv-checks"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-fxhash",
  "sv-scopes",
@@ -1659,8 +1659,8 @@ dependencies = [
 
 [[package]]
 name = "sv-expr"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-bigint",
  "sv-fxhash",
@@ -1670,13 +1670,13 @@ dependencies = [
 
 [[package]]
 name = "sv-fxhash"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 
 [[package]]
 name = "sv-ir"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-bigint",
  "sv-fxhash",
@@ -1685,13 +1685,13 @@ dependencies = [
 
 [[package]]
 name = "sv-lexer"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 
 [[package]]
 name = "sv-netlist"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-semantic",
  "sv-syntax",
@@ -1699,16 +1699,16 @@ dependencies = [
 
 [[package]]
 name = "sv-preprocessor"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-lexer",
 ]
 
 [[package]]
 name = "sv-scopes"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-fxhash",
  "sv-syntax",
@@ -1716,8 +1716,8 @@ dependencies = [
 
 [[package]]
 name = "sv-semantic"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-bigint",
  "sv-checks",
@@ -1732,13 +1732,13 @@ dependencies = [
 
 [[package]]
 name = "sv-source"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 
 [[package]]
 name = "sv-sva"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-expr",
  "sv-fxhash",
@@ -1748,8 +1748,8 @@ dependencies = [
 
 [[package]]
 name = "sv-syntax"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-lexer",
  "sv-preprocessor",
@@ -1757,8 +1757,8 @@ dependencies = [
 
 [[package]]
 name = "sv-yosys"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-netlist",
  "sv-semantic",
@@ -1766,8 +1766,8 @@ dependencies = [
 
 [[package]]
 name = "svlang"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "sv-aiger",
  "sv-btor2",
@@ -1782,8 +1782,8 @@ dependencies = [
 
 [[package]]
 name = "svlang-lint"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "regex",
  "svlang",
@@ -1792,8 +1792,8 @@ dependencies = [
 
 [[package]]
 name = "svlang-model"
-version = "0.10.5"
-source = "git+https://github.com/mayurkubavat/svlang.git?rev=d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e#d7a4f8e80857fd8220bcbb34c8bd190e4a1fe17e"
+version = "0.11.0"
+source = "git+https://github.com/mayurkubavat/svlang.git?rev=d3581020a9a5430ff85c2e26a01321374c20f610#d3581020a9a5430ff85c2e26a01321374c20f610"
 dependencies = [
  "svlang",
 ]
